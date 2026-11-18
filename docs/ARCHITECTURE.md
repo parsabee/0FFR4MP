@@ -6,10 +6,10 @@ reaches every engine service through that context. Nothing in it reaches past th
 
 This document walks through how it is built, with a pointer into the real code for each claim.
 To **start your own** game rather than read this one, see
-[GETTING_STARTED.md](https://github.com/parsabee/StickShiftEngine/blob/v0.2.0/docs/GETTING_STARTED.md). For the constraints behind these seams see
-[ARCHITECTURE.md](https://github.com/parsabee/StickShiftEngine/blob/v0.2.0/docs/ARCHITECTURE.md); for the diagrams see [DESIGN.md](https://github.com/parsabee/StickShiftEngine/blob/v0.2.0/docs/DESIGN.md).
+[GETTING_STARTED.md](https://github.com/parsabee/StickShiftEngine/blob/v0.2.2/docs/GETTING_STARTED.md). For the constraints behind these seams see
+[ARCHITECTURE.md](https://github.com/parsabee/StickShiftEngine/blob/v0.2.2/docs/ARCHITECTURE.md); for the diagrams see [DESIGN.md](https://github.com/parsabee/StickShiftEngine/blob/v0.2.2/docs/DESIGN.md).
 
-> Scope: the demo as built on engine v0.2.0. Everything described here exists in the
+> Scope: the demo as built on engine v0.2.2. Everything described here exists in the
 > code today. Where the demo deliberately *doesn't* use an engine facility (`EngineCtx::alpha`,
 > a non-default streaming axis), that is called out rather than glossed over.
 
@@ -18,7 +18,7 @@ To **start your own** game rather than read this one, see
 ## 1. The `Game` / `EngineCtx` boundary
 
 The engine owns the loop. A game is any type implementing
-[`stickshift_core::Game`](https://github.com/parsabee/StickShiftEngine/blob/v0.2.0/crates/stickshift-core/src/game.rs#L96) — three hooks, no more:
+[`stickshift_core::Game`](https://github.com/parsabee/StickShiftEngine/blob/v0.2.2/crates/stickshift-core/src/game.rs#L96) — three hooks, no more:
 
 | Hook | Called | The demo's implementation |
 |---|---|---|
@@ -26,12 +26,12 @@ The engine owns the loop. A game is any type implementing
 | `update(&mut EngineCtx, dt)` | 0..N times per frame, `dt` always `FIXED_DT` | [game.rs:673](../src/game.rs#L673) |
 | `render(&mut EngineCtx)` | exactly once per frame, after that frame's updates | [game.rs:794](../src/game.rs#L794) → [render.rs:49](../src/render.rs#L49) |
 
-[`EngineCtx`](https://github.com/parsabee/StickShiftEngine/blob/v0.2.0/crates/stickshift-core/src/context.rs#L89) is the only channel into the engine. It
+[`EngineCtx`](https://github.com/parsabee/StickShiftEngine/blob/v0.2.2/crates/stickshift-core/src/context.rs#L89) is the only channel into the engine. It
 is built fresh by the driver for each hook call and dropped immediately after, so a game cannot
-stash it across frames. Its whole surface is: the [`Scene`](https://github.com/parsabee/StickShiftEngine/blob/v0.2.0/crates/stickshift-scene/src/lib.rs#L167)
+stash it across frames. Its whole surface is: the [`Scene`](https://github.com/parsabee/StickShiftEngine/blob/v0.2.2/crates/stickshift-scene/src/lib.rs#L167)
 (`scene`/`scene_mut`), the ECS world (`world`/`world_mut`, delegating to the scene), the render
-seam (`renderer`), the [`Camera`](https://github.com/parsabee/StickShiftEngine/blob/v0.2.0/crates/stickshift-camera/src/camera.rs) (`camera`/`camera_mut`),
-the read-only `InputState` (`input`), the [`Audio`](https://github.com/parsabee/StickShiftEngine/blob/v0.2.0/crates/stickshift-audio/src/mixer.rs) layer
+seam (`renderer`), the [`Camera`](https://github.com/parsabee/StickShiftEngine/blob/v0.2.2/crates/stickshift-camera/src/camera.rs) (`camera`/`camera_mut`),
+the read-only `InputState` (`input`), the [`Audio`](https://github.com/parsabee/StickShiftEngine/blob/v0.2.2/crates/stickshift-audio/src/mixer.rs) layer
 (`audio`), a `PerfSnapshot` (`perf`), and the fixed-timestep interpolation factor (`alpha`). There
 is no accessor for a window, a platform handle, a Metal device, or game state — by design.
 
@@ -48,7 +48,7 @@ the collision test, the difficulty ramp, and the game-side ECS components
 
 **Backend injection.** `stickshift-core` must not depend on `metal`, so it does not construct the
 renderer. The *game binary* does: `main.rs` calls
-[`run_with_backend`](https://github.com/parsabee/StickShiftEngine/blob/v0.2.0/crates/stickshift-core/src/app.rs#L158) with a factory closure that builds a
+[`run_with_backend`](https://github.com/parsabee/StickShiftEngine/blob/v0.2.2/crates/stickshift-core/src/app.rs#L158) with a factory closure that builds a
 `stickshift_render::MetalRenderer` and boxes it as `dyn Renderer`
 ([main.rs:172](../src/main.rs#L172)). `metal` therefore reaches the process
 through `stickshift-render` and the game binary only, never through `stickshift-core` (ARCHITECTURE §2).
@@ -60,15 +60,15 @@ The `stickshift-render` dependency is even `cfg`-gated to macOS in
 ## 2. The fixed-timestep loop
 
 `FIXED_DT` is `1.0 / 60.0` and lives in exactly one place:
-[timestep.rs:50](https://github.com/parsabee/StickShiftEngine/blob/v0.2.0/crates/stickshift-core/src/timestep.rs#L50). `Game::update` is *always* called
+[timestep.rs:50](https://github.com/parsabee/StickShiftEngine/blob/v0.2.2/crates/stickshift-core/src/timestep.rs#L50). `Game::update` is *always* called
 with that constant — never a measured wall-clock delta.
 
 Each display frame, the driver banks the real elapsed time in the
-[`Accumulator`](https://github.com/parsabee/StickShiftEngine/blob/v0.2.0/crates/stickshift-core/src/timestep.rs#L77), which returns the whole number of
+[`Accumulator`](https://github.com/parsabee/StickShiftEngine/blob/v0.2.2/crates/stickshift-core/src/timestep.rs#L77), which returns the whole number of
 fixed steps to run and keeps the sub-step remainder. Both drivers then run the same
-[`drive_frame`](https://github.com/parsabee/StickShiftEngine/blob/v0.2.0/crates/stickshift-core/src/driver.rs#L226): `update × k`, then `render` once.
+[`drive_frame`](https://github.com/parsabee/StickShiftEngine/blob/v0.2.2/crates/stickshift-core/src/driver.rs#L226): `update × k`, then `render` once.
 `k` may be 0 (a display faster than the sim rate) or several (a slow frame catching up), capped
-at [`MAX_STEPS_PER_FRAME = 5`](https://github.com/parsabee/StickShiftEngine/blob/v0.2.0/crates/stickshift-core/src/timestep.rs#L68) so a stall slows the
+at [`MAX_STEPS_PER_FRAME = 5`](https://github.com/parsabee/StickShiftEngine/blob/v0.2.2/crates/stickshift-core/src/timestep.rs#L68) so a stall slows the
 simulation instead of wedging the loop.
 
 **Why `update` and `render` are separate hooks.** Because they run at different rates. `update`
@@ -82,7 +82,7 @@ nothing. (`EngineCtx::alpha`, the interpolation factor for lerping between fixed
 display there is nothing visible to gain, and ignoring it keeps the render pass a pure read.)
 
 **Two clocks, one loop.** The headless driver
-([headless.rs](https://github.com/parsabee/StickShiftEngine/blob/v0.2.0/crates/stickshift-core/src/headless.rs)) advances a **synthetic** clock by exactly
+([headless.rs](https://github.com/parsabee/StickShiftEngine/blob/v0.2.2/crates/stickshift-core/src/headless.rs)) advances a **synthetic** clock by exactly
 one `FIXED_DT` per frame, so every frame runs exactly one `update` and one `render` — it never
 reads wall time. The windowed entry reads a real monotonic clock. Only the clock source differs;
 the accumulator and `drive_frame` are shared.
@@ -90,7 +90,7 @@ the accumulator and `drive_frame` are shared.
 **Why runs are deterministic.** Under the headless driver, nothing that affects simulation is
 allowed to vary: the timestep is constant, the clock is synthetic, streaming decisions are a pure
 function of the focus position and the `StreamingConfig`
-([stickshift-scene](https://github.com/parsabee/StickShiftEngine/blob/v0.2.0/crates/stickshift-scene/src/lib.rs#L37)), every random choice the demo makes
+([stickshift-scene](https://github.com/parsabee/StickShiftEngine/blob/v0.2.2/crates/stickshift-scene/src/lib.rs#L37)), every random choice the demo makes
 comes from a seeded PRNG ([§6](#6-determinism-and-testing)), and the time of day advances by the
 same fixed `dt` ([§5](#the-time-of-day-a-demo-decision)). Same seed and same inputs ⇒ the
 same frames, on any machine, with or without a GPU.
@@ -100,7 +100,7 @@ same frames, on any machine, with or without a GPU.
 ## 3. Scene streaming and the floating-origin rebase
 
 The world is endless, so the demo never builds it — it streams it. The engine half is
-[`Scene::stream`](https://github.com/parsabee/StickShiftEngine/blob/v0.2.0/crates/stickshift-scene/src/lib.rs#L494): the *game* supplies a **focus point**
+[`Scene::stream`](https://github.com/parsabee/StickShiftEngine/blob/v0.2.2/crates/stickshift-scene/src/lib.rs#L494): the *game* supplies a **focus point**
 and a **spawn callback**; the scene owns the bookkeeping (which slots ahead are filled, which
 streamed entities have fallen behind).
 
@@ -109,11 +109,11 @@ The demo's focus is the player's position
 [`spawn_slot`](../src/game.rs#L394), called from `update` at
 [game.rs:783](../src/game.rs#L783). Per slot it spawns a road tile, an
 obstacle on a cadence (with a static physics body and a box collider), two roadside buildings and two guardrail segments, and on its own cadence a streetlight — reporting each via
-[`SpawnCtx::spawned`](https://github.com/parsabee/StickShiftEngine/blob/v0.2.0/crates/stickshift-scene/src/lib.rs#L667) so the scene despawns it, physics body and all, once it
-falls behind ([`Scene::despawn`](https://github.com/parsabee/StickShiftEngine/blob/v0.2.0/crates/stickshift-scene/src/lib.rs#L434)).
+[`SpawnCtx::spawned`](https://github.com/parsabee/StickShiftEngine/blob/v0.2.2/crates/stickshift-scene/src/lib.rs#L667) so the scene despawns it, physics body and all, once it
+falls behind ([`Scene::despawn`](https://github.com/parsabee/StickShiftEngine/blob/v0.2.2/crates/stickshift-scene/src/lib.rs#L434)).
 
 The loop creates the scene with the **engine-default** `StreamingConfig`
-([stickshift-scene:109](https://github.com/parsabee/StickShiftEngine/blob/v0.2.0/crates/stickshift-scene/src/lib.rs#L109)) — axis `-Z`, `spawn_interval` 6,
+([stickshift-scene:109](https://github.com/parsabee/StickShiftEngine/blob/v0.2.2/crates/stickshift-scene/src/lib.rs#L109)) — axis `-Z`, `spawn_interval` 6,
 `spawn_ahead` 60, `despawn_behind` 12, `rebase_threshold` 1000 — and the default axis is already
 the demo's travel direction. The demo keeps the axis, spacing and rebase threshold and, in `init`,
 sets only its reach with `Scene::set_config`: `spawn_ahead` **180** (`config::SPAWN_AHEAD`, three
@@ -174,7 +174,7 @@ fogged ground without a seam.
 
 ### The rebase, and what the game must carry through it
 
-[`Scene::maybe_rebase`](https://github.com/parsabee/StickShiftEngine/blob/v0.2.0/crates/stickshift-scene/src/lib.rs#L598) keeps world coordinates out of
+[`Scene::maybe_rebase`](https://github.com/parsabee/StickShiftEngine/blob/v0.2.2/crates/stickshift-scene/src/lib.rs#L598) keeps world coordinates out of
 float-precision trouble: once the focus is more than `rebase_threshold` from the origin, **every**
 `TransformComponent` is shifted by one offset back toward the origin, and the offset actually
 applied is returned. Relative positions are preserved exactly, so gameplay is unaffected. The
@@ -232,7 +232,7 @@ Every model the demo draws is a committed glTF file imported exactly once throug
 - [`load_textured_mesh`](../src/assets.rs#L251) — a single always-textured
   mesh (the road tile).
 
-Both go through [`AssetCache::load`](https://github.com/parsabee/StickShiftEngine/blob/v0.2.0/crates/stickshift-assets/src/lib.rs), which dedups by path so
+Both go through [`AssetCache::load`](https://github.com/parsabee/StickShiftEngine/blob/v0.2.2/crates/stickshift-assets/src/lib.rs), which dedups by path so
 one file is parsed and uploaded once (the engine's "upload once, reference by handle" rule). The *fit*
 functions turn a model's authored bounds into a placement transform:
 [`fit_transform`](../src/assets.rs#L223) scales a car so its longer horizontal
@@ -284,13 +284,13 @@ distance field that [`load_font`](../src/hud.rs#L99) parses by hand.
 ### Recording a frame
 
 The seam is two traits in `stickshift-render-api`, bundled for the game as one
-`&mut dyn Renderer` ([context.rs:48](https://github.com/parsabee/StickShiftEngine/blob/v0.2.0/crates/stickshift-core/src/context.rs#L48)):
+`&mut dyn Renderer` ([context.rs:48](https://github.com/parsabee/StickShiftEngine/blob/v0.2.2/crates/stickshift-core/src/context.rs#L48)):
 
-- [`RenderDevice`](https://github.com/parsabee/StickShiftEngine/blob/v0.2.0/crates/stickshift-render-api/src/device.rs#L100) — load-time resource ownership:
+- [`RenderDevice`](https://github.com/parsabee/StickShiftEngine/blob/v0.2.2/crates/stickshift-render-api/src/device.rs#L100) — load-time resource ownership:
   `create_mesh` / `create_texture` / `create_pipeline` (and their `destroy_*`), plus
   `surface_size` and `safe_area_insets`. Every call returns an **opaque handle** — a newtype over
   an id. No GPU type crosses the seam in either direction.
-- [`FrameRecorder`](https://github.com/parsabee/StickShiftEngine/blob/v0.2.0/crates/stickshift-render-api/src/recorder.rs#L68) — per-frame recording:
+- [`FrameRecorder`](https://github.com/parsabee/StickShiftEngine/blob/v0.2.2/crates/stickshift-render-api/src/recorder.rs#L68) — per-frame recording:
   `begin_frame` → `set_pipeline` / `bind_texture` / `draw_mesh` / `draw_overlay_quad` → `submit`.
   (`set_view_projection` is also on this trait, but the *driver* calls it, pushing the engine
   camera's matrix across the seam before `Game::render` runs — the game never does.)
@@ -321,7 +321,7 @@ any entity with the demo's `Obstacle` marker, a building carries `BuildingVarian
 ### The time of day (a demo decision)
 
 The engine has no idea what time of day it is. It accepts a
-[`SunSky`](https://github.com/parsabee/StickShiftEngine/blob/v0.2.0/crates/stickshift-render-api/src/sun.rs) — sun **elevation and azimuth in degrees**,
+[`SunSky`](https://github.com/parsabee/StickShiftEngine/blob/v0.2.2/crates/stickshift-render-api/src/sun.rs) — sun **elevation and azimuth in degrees**,
 colour, intensity, an ambient sky-fill level, and the sky gradient's zenith/horizon colours — and
 derives the light direction from the angles. Choosing *which* sun is the game's job, and in the
 demo the answer moves.
@@ -446,8 +446,8 @@ through the engine. It owns no game logic — it reads `CarRunner`'s state and t
 overlay quads.
 
 The seam is the **2D overlay**
-([overlay.rs](https://github.com/parsabee/StickShiftEngine/blob/v0.2.0/crates/stickshift-render-api/src/overlay.rs)): a game records
-[`OverlayQuad`](https://github.com/parsabee/StickShiftEngine/blob/v0.2.0/crates/stickshift-render-api/src/overlay.rs#L71)s during its frame with
+([overlay.rs](https://github.com/parsabee/StickShiftEngine/blob/v0.2.2/crates/stickshift-render-api/src/overlay.rs)): a game records
+[`OverlayQuad`](https://github.com/parsabee/StickShiftEngine/blob/v0.2.2/crates/stickshift-render-api/src/overlay.rs#L71)s during its frame with
 `draw_overlay_quad`, and the backend batches them and flushes them at `submit` in its own
 orthographic, depth-disabled, alpha-blended pass **after** every 3D draw. So the HUD composites
 on top regardless of record order — which is why
@@ -455,11 +455,11 @@ on top regardless of record order — which is why
 `render_frame` records. Coordinates are pixels with the origin top-left. A quad's fill is
 `Solid`, `Textured`, or `Sdf`.
 
-**Text is `Sdf` against the font atlas.** [`FontAtlas`](https://github.com/parsabee/StickShiftEngine/blob/v0.2.0/crates/stickshift-render-api/src/overlay.rs#L126)
+**Text is `Sdf` against the font atlas.** [`FontAtlas`](https://github.com/parsabee/StickShiftEngine/blob/v0.2.2/crates/stickshift-render-api/src/overlay.rs#L126)
 is plain data — glyph metrics in em units plus the uploaded atlas texture handle; the backend
-never parses a font. [`FontAtlas::layout`](https://github.com/parsabee/StickShiftEngine/blob/v0.2.0/crates/stickshift-render-api/src/overlay.rs#L180) walks a
+never parses a font. [`FontAtlas::layout`](https://github.com/parsabee/StickShiftEngine/blob/v0.2.2/crates/stickshift-render-api/src/overlay.rs#L180) walks a
 `&str` and hands one `OverlayQuad` per visible glyph to a callback, and
-[`measure`](https://github.com/parsabee/StickShiftEngine/blob/v0.2.0/crates/stickshift-render-api/src/overlay.rs#L158) returns a string's pixel width for
+[`measure`](https://github.com/parsabee/StickShiftEngine/blob/v0.2.2/crates/stickshift-render-api/src/overlay.rs#L158) returns a string's pixel width for
 centering. Because the metrics are in em units, one atlas serves any pixel size — the demo draws
 the score at 30 px and the banner headline at 64 px from the same texture.
 
@@ -469,7 +469,7 @@ stack (overflow is dropped rather than panicking — HUD text is short and cosme
 per-frame HUD path is heap-free.
 
 **Safe area.** Positions are derived from `surface_size` shrunk by
-[`safe_area_insets`](https://github.com/parsabee/StickShiftEngine/blob/v0.2.0/crates/stickshift-render-api/src/device.rs#L171) (`[top, right, bottom, left]`
+[`safe_area_insets`](https://github.com/parsabee/StickShiftEngine/blob/v0.2.2/crates/stickshift-render-api/src/device.rs#L171) (`[top, right, bottom, left]`
 in pixels), so the HUD stays clear of notches, rounded corners and home indicators. A desktop
 window reports zeros; an iOS host (planned for v0.9) would report real insets. The score sits at
 `inset + HUD_MARGIN`, and the game-over banner is centered in the *safe* rectangle, not the raw
@@ -481,7 +481,7 @@ once a run starts, and a partial dim behind the `GAME OVER` banner.
 
 ### Sound
 
-The engine's audio layer ([stickshift-audio](https://github.com/parsabee/StickShiftEngine/blob/v0.2.0/crates/stickshift-audio/src/mixer.rs), reached as
+The engine's audio layer ([stickshift-audio](https://github.com/parsabee/StickShiftEngine/blob/v0.2.2/crates/stickshift-audio/src/mixer.rs), reached as
 `ctx.audio()`) is five operations over an opaque handle: `load`, `play_once`, `play_looping`,
 `stop_looping`, `set_master_volume`. As with the sun, the engine has no idea *which* sound is which
 — that is entirely the demo's policy, and it is worth copying in three respects.
@@ -546,7 +546,7 @@ continuous oracle: CI runs it on every push to `main` and every pull request
 ([ci.yml](../.github/workflows/ci.yml)), and two unit tests pin both the run and the exact stdout
 contract line ([main.rs:221](../src/main.rs#L221)).
 
-**The headless harness.** [`Headless`](https://github.com/parsabee/StickShiftEngine/blob/v0.2.0/crates/stickshift-core/src/headless.rs#L92) is what makes
+**The headless harness.** [`Headless`](https://github.com/parsabee/StickShiftEngine/blob/v0.2.2/crates/stickshift-core/src/headless.rs#L92) is what makes
 gameplay testable at all. It owns the engine state a `Game` runs against — scene, input, perf,
 accumulator, a `NullRenderer`, and a **silent** `Audio` layer — runs `init` once, and steps frames on
 the synthetic clock. A test can seed input before a run (`input_mut`), step in chunks, and afterwards
@@ -577,7 +577,7 @@ Two things the demo deliberately does *not* do, so you don't go looking for them
 game-side AABB test over entity transforms
 ([`overlaps`](../src/game.rs#L280)), not a contact query against the obstacles' physics bodies;
 and player motion is **kinematic**, its transform written directly, never solved (the engine's
-[ARCHITECTURE §5](https://github.com/parsabee/StickShiftEngine/blob/v0.2.0/docs/ARCHITECTURE.md#5-physics-decision)).
+[ARCHITECTURE §5](https://github.com/parsabee/StickShiftEngine/blob/v0.2.2/docs/ARCHITECTURE.md#5-physics-decision)).
 
 ---
 
@@ -591,11 +591,11 @@ Five crates carry a self-scanning **guard test** that embeds the crate's own sou
 
 | Guard test | Crate |
 |---|---|
-| `boundary_tests::no_game_specific_symbols` ([lib.rs:140](https://github.com/parsabee/StickShiftEngine/blob/v0.2.0/crates/stickshift-core/src/lib.rs#L140)) | `stickshift-core` |
-| `tests::no_game_specific_symbols` ([lib.rs:1246](https://github.com/parsabee/StickShiftEngine/blob/v0.2.0/crates/stickshift-scene/src/lib.rs#L1246)) | `stickshift-scene` |
-| `guard_tests::no_game_specific_symbols` ([lib.rs:74](https://github.com/parsabee/StickShiftEngine/blob/v0.2.0/crates/stickshift-assets/src/lib.rs#L74)) | `stickshift-assets` |
-| `guard_tests::no_game_specific_symbols` ([lib.rs](https://github.com/parsabee/StickShiftEngine/blob/v0.2.0/crates/stickshift-audio/src/lib.rs)) | `stickshift-audio` |
-| `tests::test_no_game_specific_symbols` ([lib.rs:723](https://github.com/parsabee/StickShiftEngine/blob/v0.2.0/crates/stickshift-ecs/src/lib.rs#L723)) | `stickshift-ecs` |
+| `boundary_tests::no_game_specific_symbols` ([lib.rs:140](https://github.com/parsabee/StickShiftEngine/blob/v0.2.2/crates/stickshift-core/src/lib.rs#L140)) | `stickshift-core` |
+| `tests::no_game_specific_symbols` ([lib.rs:1246](https://github.com/parsabee/StickShiftEngine/blob/v0.2.2/crates/stickshift-scene/src/lib.rs#L1246)) | `stickshift-scene` |
+| `guard_tests::no_game_specific_symbols` ([lib.rs:74](https://github.com/parsabee/StickShiftEngine/blob/v0.2.2/crates/stickshift-assets/src/lib.rs#L74)) | `stickshift-assets` |
+| `guard_tests::no_game_specific_symbols` ([lib.rs](https://github.com/parsabee/StickShiftEngine/blob/v0.2.2/crates/stickshift-audio/src/lib.rs)) | `stickshift-audio` |
+| `tests::test_no_game_specific_symbols` ([lib.rs:723](https://github.com/parsabee/StickShiftEngine/blob/v0.2.2/crates/stickshift-ecs/src/lib.rs#L723)) | `stickshift-ecs` |
 
 The forbidden words are assembled from ASCII byte codes rather than written as literals, so each
 test's own body contains no occurrence of them and can scan every file in its crate — itself
@@ -611,15 +611,15 @@ compose freely; they just cannot be *defined* in `stickshift-ecs`, because the g
 there.
 
 One more guard bears on the demo, and it runs in the engine's own CI
-([ci.yml](https://github.com/parsabee/StickShiftEngine/blob/v0.2.0/.github/workflows/ci.yml)), not
+([ci.yml](https://github.com/parsabee/StickShiftEngine/blob/v0.2.2/.github/workflows/ci.yml)), not
 this repo's: the **render-seam firewall**, which fails if
 `cargo tree -p stickshift-render-api -e normal` mentions `metal`. Combined with the factory
 injection in [§1](#1-the-game--enginectx-boundary), `metal` reaches the process only through
 `stickshift-render` and the game binary.
 
 For the layer diagram, the crate dependency graph, and the sequence diagrams of the frame loop,
-streaming and asset load, see [DESIGN.md](https://github.com/parsabee/StickShiftEngine/blob/v0.2.0/docs/DESIGN.md) §1, §2, §5, §8, §9 — this document does not
-duplicate them. The invariant table in [DESIGN.md](https://github.com/parsabee/StickShiftEngine/blob/v0.2.0/docs/DESIGN.md) §11 lists every cross-cutting
+streaming and asset load, see [DESIGN.md](https://github.com/parsabee/StickShiftEngine/blob/v0.2.2/docs/DESIGN.md) §1, §2, §5, §8, §9 — this document does not
+duplicate them. The invariant table in [DESIGN.md](https://github.com/parsabee/StickShiftEngine/blob/v0.2.2/docs/DESIGN.md) §11 lists every cross-cutting
 invariant and the mechanism that enforces it.
 
 ---
@@ -646,15 +646,15 @@ The **Graphics** menu in the macOS menu bar adjusts shadows, shadow distance, dr
 resolution. It comes from the engine's windowed entry, not the demo. The only demo-side
 code is the HUD's UI scale in [hud.rs](../src/hud.rs), which keeps the text the
 same size at every resolution. Draw distance scales the demo's 180-unit reach and its fog together
-(0.5× / 0.75× / 1×). See [GETTING_STARTED.md](https://github.com/parsabee/StickShiftEngine/blob/v0.2.0/docs/GETTING_STARTED.md#graphics-settings-the-built-in-menu-or-your-own-ui).
+(0.5× / 0.75× / 1×). See [GETTING_STARTED.md](https://github.com/parsabee/StickShiftEngine/blob/v0.2.2/docs/GETTING_STARTED.md#graphics-settings-the-built-in-menu-or-your-own-ui).
 
 ---
 
 ## See also
 
-- [GETTING_STARTED.md](https://github.com/parsabee/StickShiftEngine/blob/v0.2.0/docs/GETTING_STARTED.md) — the minimal steps to stand up your own game.
+- [GETTING_STARTED.md](https://github.com/parsabee/StickShiftEngine/blob/v0.2.2/docs/GETTING_STARTED.md) — the minimal steps to stand up your own game.
 - [README.md](../README.md) — the game's README:
   how to run it, the module map, and the asset licences.
-- [ARCHITECTURE.md](https://github.com/parsabee/StickShiftEngine/blob/v0.2.0/docs/ARCHITECTURE.md) — authoritative constraints (the *why*).
-- [DESIGN.md](https://github.com/parsabee/StickShiftEngine/blob/v0.2.0/docs/DESIGN.md) — diagrams. · [INTEGRATION.md](https://github.com/parsabee/StickShiftEngine/blob/v0.2.0/docs/INTEGRATION.md) — test/doc discipline.
+- [ARCHITECTURE.md](https://github.com/parsabee/StickShiftEngine/blob/v0.2.2/docs/ARCHITECTURE.md) — authoritative constraints (the *why*).
+- [DESIGN.md](https://github.com/parsabee/StickShiftEngine/blob/v0.2.2/docs/DESIGN.md) — diagrams. · [INTEGRATION.md](https://github.com/parsabee/StickShiftEngine/blob/v0.2.2/docs/INTEGRATION.md) — test/doc discipline.
 - Inline API docs: `cargo doc --workspace --no-deps --open`.
