@@ -14,10 +14,11 @@
 //!
 //! # The game
 //!
-//! The player drives a car forward along the streaming axis (`-Z`), accelerating
-//! over the run. Three discrete lanes run along `X`; the arrow keys move the car
-//! between them (kinematic — the transform is set directly; the physics solver
-//! never drives the car). The road, traffic, and roadside
+//! The player's car drives itself forward along the streaming axis (`-Z`),
+//! accelerating over the run, and the arrow keys steer it across the road's
+//! three lanes (a kinematic bicycle model in game code: the transform is set
+//! directly, and the physics solver never drives the car). The road, traffic,
+//! and roadside
 //! scenery are produced by [`Scene::stream`](stickshift_scene::Scene::stream) with the
 //! car as the focus, so the world scrolls endlessly and content behind the player
 //! despawns. Traffic appears in deterministic (seeded PRNG) lanes ahead; colliding
@@ -30,8 +31,8 @@
 //!
 //! # Controls
 //!
-//! - **Left** — move one lane left.
-//! - **Right** — move one lane right.
+//! - **Left** — steer left, for as long as it is held.
+//! - **Right** — steer right, for as long as it is held.
 //! - **Space** — start the run from the title screen, and replay after a crash.
 //!   It is ignored mid-run, so a stray press cannot throw away a good score.
 //! - **Escape** — quit (handled by the engine's windowed entry).
@@ -58,7 +59,9 @@
 //! - [`daytime`] — the time of day: the six looks and the driving-time clock that
 //!   blends between them.
 //! - [`game`] — [`game::CarRunner`], the [`stickshift_core::Game`] implementation:
-//!   lane input, scoring, streaming, collision.
+//!   steering input, scoring, streaming, collision.
+//! - [`vehicle`] — the car in motion: a kinematic bicycle model in the road's
+//!   frame, the guardrails, and the footprints the crash test compares.
 //! - [`hud`] — the on-screen score and game-over overlay, drawn through the
 //!   engine's 2D overlay seam.
 //! - [`lighting`] — the night lights each frame adds: headlights and
@@ -96,6 +99,11 @@ mod lighting;
 mod render;
 mod rng;
 mod scenery;
+mod vehicle;
+
+// The tests' and the demo recorder's driver; the game itself never uses it.
+#[cfg(test)]
+mod autopilot;
 
 use daytime::{Phase, TimeOfDay};
 use game::CarRunner;

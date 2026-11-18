@@ -5,9 +5,9 @@
 //! The real game (the same modules the binary builds) runs against an
 //! **offscreen** Metal renderer at a fixed timestep, and every few frames the
 //! rendered image is read back and written out. No window or screen capture is
-//! involved, so it runs from a plain terminal. A small autopilot steers: it only
-//! taps Left or Right when a car is about to reach the player in its lane, so
-//! every lane change in the clip answers a car right in front.
+//! involved, so it runs from a plain terminal. The tests' autopilot drives
+//! (`src/autopilot.rs`): it keeps to a lane clear of the cars ahead, and steers
+//! into another by holding Left or Right, as a player would.
 //! Traffic is seeded, so the same command records the same frames.
 //!
 //! ```sh
@@ -29,6 +29,8 @@
 mod asset_root;
 #[path = "../src/assets.rs"]
 mod assets;
+#[path = "../src/autopilot.rs"]
+mod autopilot;
 #[path = "../src/city.rs"]
 mod city;
 #[path = "../src/components.rs"]
@@ -49,19 +51,20 @@ mod render;
 mod rng;
 #[path = "../src/scenery.rs"]
 mod scenery;
+#[path = "../src/vehicle.rs"]
+mod vehicle;
 
 use std::path::PathBuf;
 
 use stickshift_core::driver::{drive_frame, Loop};
 use stickshift_core::input::Key;
 use stickshift_core::FIXED_DT_DURATION;
-use stickshift_ecs::TransformComponent;
 #[cfg(target_os = "macos")]
 use stickshift_render::MetalRenderer;
 #[cfg(target_os = "macos")]
 use stickshift_render_api::RenderDevice;
 
-use components::TrafficVariant;
+use autopilot::Autopilot;
 use daytime::{Phase, TimeOfDay};
 use game::CarRunner;
 
@@ -75,14 +78,6 @@ const WARM_UP_FRAMES: u32 = 150;
 const RECORD_FRAMES: u32 = 60 * 4;
 /// Keep every `STRIDE`th frame: 60 / 3 = 20 frames per second in the GIF.
 const STRIDE: u32 = 3;
-/// How soon (seconds, at the current speed) a car ahead in the player's lane
-/// must be to make the autopilot change lanes. Lane changes are instant, so a
-/// short warning is enough.
-const REACTION_SECONDS: f32 = 0.45;
-/// Extra distance (world units) on top of that, about a car length.
-const MARGIN: f32 = 5.0;
-/// Frames the autopilot waits between lane changes.
-const COOLDOWN: u32 = 12;
 
 /// Off macOS there is no Metal backend to record with.
 #[cfg(not(target_os = "macos"))]
@@ -120,45 +115,37 @@ fn main() {
     let mut game = CarRunner::new().with_time_of_day(time_of_day);
     lp.init_once(&mut game, &mut renderer);
 
+    let mut pilot = Autopilot::new();
     let mut held: Option<Key> = None;
-    let mut cooldown = 0;
     let mut written = 0;
     let mut lane_changes = 0;
-    // The player's speed, estimated from its travel each frame.
-    let mut last_z = game.player_position().z;
-    let mut speed = config::SPEED;
     for frame in 0..WARM_UP_FRAMES + RECORD_FRAMES {
-        // Release last frame's tap, so each press is a fresh edge.
-        if let Some(key) = held.take() {
-            lp.input.release_key(key);
-        }
-        let tap = if frame == 0 {
-            Some(Key::Space) // start the run
-        } else if cooldown > 0 {
-            cooldown -= 1;
-            None
+        // Tap Space on the first frame to start the run; after that, hold the
+        // key the autopilot steers with, if any.
+        let lane = pilot.lane();
+        let key = if frame == 0 {
+            Some(Key::Space)
         } else {
-            steer(&lp, &game, speed)
-        };
-        if let Some(key) = tap {
-            lp.input.press_key(key);
-            held = Some(key);
-            if key != Key::Space {
-                cooldown = COOLDOWN;
-                if frame >= WARM_UP_FRAMES {
-                    lane_changes += 1;
-                }
+            match pilot.steer(&game, lp.scene.world()) {
+                s if s < 0.0 => Some(Key::Left),
+                s if s > 0.0 => Some(Key::Right),
+                _ => None,
             }
+        };
+        if frame >= WARM_UP_FRAMES && pilot.lane() != lane {
+            lane_changes += 1;
+        }
+        if key != held {
+            if let Some(old) = held {
+                lp.input.release_key(old);
+            }
+            if let Some(new) = key {
+                lp.input.press_key(new);
+            }
+            held = key;
         }
 
         drive_frame(&mut lp, &mut game, &mut renderer, FIXED_DT_DURATION);
-        let z = game.player_position().z;
-        let travelled = (last_z - z) / FIXED_DT_DURATION.as_secs_f32();
-        // A floating-origin rebase jumps the position; keep the last estimate.
-        if (0.0..=config::SPEED_MAX * 1.5).contains(&travelled) {
-            speed = speed.max(travelled);
-        }
-        last_z = z;
 
         let recording = frame >= WARM_UP_FRAMES;
         if recording && (frame - WARM_UP_FRAMES).is_multiple_of(STRIDE) {
@@ -185,48 +172,4 @@ fn main() {
     if rejected + dropped > 0 {
         println!("lights not drawn: {rejected} invalid, {dropped} over budget");
     }
-}
-
-/// The lane index of world `x`.
-fn lane_of(x: f32) -> i32 {
-    (x / config::LANE_WIDTH + (config::LANES as f32 - 1.0) / 2.0).round() as i32
-}
-
-/// The distance ahead of the player of the nearest traffic car in `lane`, at
-/// least `behind` units back (negative is behind), or `f32::INFINITY` if none.
-fn nearest_in_lane(cars: &[(i32, f32)], lane: i32, behind: f32) -> f32 {
-    cars.iter()
-        .filter(|&&(l, ahead)| l == lane && ahead >= behind)
-        .map(|&(_, ahead)| ahead)
-        .fold(f32::INFINITY, f32::min)
-}
-
-/// The key the autopilot taps this frame, if any: when a car ahead in this lane
-/// is about to reach the player at `speed`, move to the adjacent lane whose
-/// nearest car is furthest away.
-fn steer(lp: &Loop, game: &CarRunner, speed: f32) -> Option<Key> {
-    let player = game.player_position();
-    let lane = lane_of(player.x);
-    // Each traffic car's lane and distance ahead (the game travels toward -Z).
-    let cars: Vec<(i32, f32)> = lp
-        .scene
-        .world()
-        .query::<(&TransformComponent, &TrafficVariant)>()
-        .iter()
-        .map(|(_, (t, _))| {
-            let p = t.transform.position;
-            (lane_of(p.x), player.z - p.z)
-        })
-        .collect();
-    if nearest_in_lane(&cars, lane, -3.0) > speed * REACTION_SECONDS + MARGIN {
-        return None;
-    }
-    [(lane - 1, Key::Left), (lane + 1, Key::Right)]
-        .into_iter()
-        .filter(|&(l, _)| (0..config::LANES as i32).contains(&l))
-        // A lane with a car right beside the player is not an option.
-        .map(|(l, key)| (nearest_in_lane(&cars, l, -6.0), key))
-        .filter(|&(clear, _)| clear > 8.0)
-        .max_by(|a, b| a.0.total_cmp(&b.0))
-        .map(|(_, key)| key)
 }

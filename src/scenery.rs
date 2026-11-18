@@ -12,8 +12,9 @@
 use stickshift_math::glam::Vec3;
 
 use crate::config::{
-    GROUND_Y, GUARDRAIL_H, GUARDRAIL_POST_SPACING, HILL_CREST, STREETLIGHT_H, STREETLIGHT_REACH,
-    TERRAIN_COLUMNS, TERRAIN_FLAT_HALF, TERRAIN_W, TERRAIN_Z_FAR, TERRAIN_Z_NEAR,
+    GROUND_Y, GUARDRAIL_H, GUARDRAIL_POST_HALF, GUARDRAIL_POST_SPACING, HILL_CREST, STREETLIGHT_H,
+    STREETLIGHT_REACH, TERRAIN_COLUMNS, TERRAIN_FLAT_HALF, TERRAIN_W, TERRAIN_Z_FAR,
+    TERRAIN_Z_NEAR,
 };
 
 /// Vertex bytes and indices for one procedural mesh.
@@ -143,7 +144,7 @@ pub(crate) fn guardrail_geometry(length: f32) -> (Vec<u8>, Vec<u32>) {
             &mut bytes,
             &mut indices,
             [0.0, GUARDRAIL_H * 0.5, z],
-            [0.06, GUARDRAIL_H * 0.5, 0.06],
+            [GUARDRAIL_POST_HALF, GUARDRAIL_H * 0.5, GUARDRAIL_POST_HALF],
             post_color,
         );
     }

@@ -22,9 +22,9 @@ The engine owns the loop. A game is any type implementing
 
 | Hook | Called | The demo's implementation |
 |---|---|---|
-| `init(&mut EngineCtx)` | exactly once, before the first `update` | [game.rs:526](../src/game.rs#L526) |
-| `update(&mut EngineCtx, dt)` | 0..N times per frame, `dt` always `FIXED_DT` | [game.rs:673](../src/game.rs#L673) |
-| `render(&mut EngineCtx)` | exactly once per frame, after that frame's updates | [game.rs:794](../src/game.rs#L794) → [render.rs:49](../src/render.rs#L49) |
+| `init(&mut EngineCtx)` | exactly once, before the first `update` | [game.rs:532](../src/game.rs#L532) |
+| `update(&mut EngineCtx, dt)` | 0..N times per frame, `dt` always `FIXED_DT` | [game.rs:679](../src/game.rs#L679) |
+| `render(&mut EngineCtx)` | exactly once per frame, after that frame's updates | [game.rs:802](../src/game.rs#L802) → [render.rs:49](../src/render.rs#L49) |
 
 [`EngineCtx`](https://github.com/parsabee/StickShiftEngine/blob/v0.2.2/crates/stickshift-core/src/context.rs#L89) is the only channel into the engine. It
 is built fresh by the driver for each hook call and dropped immediately after, so a game cannot
@@ -38,11 +38,11 @@ is no accessor for a window, a platform handle, a Metal device, or game state �
 **What the engine owns.** The event loop and the clock; the `Scene` (ECS `World` + streaming
 bookkeeping); the `Camera`; input collection; the render backend; the frame cadence.
 The demo's own struct holds none of these — see the field list on
-[`CarRunner`](../src/game.rs#L58): it holds lane, travel, score, best, PRNG,
+[`CarRunner`](../src/game.rs#L59): it holds the car's state, travel, score, best, PRNG,
 game state, and the resource *handles* it created in `init`. That is all.
 
 **What the game owns.** Its rules and its vocabulary. Lanes, obstacles, score, the state machine,
-the collision test, the difficulty ramp, and the game-side ECS components
+the car's handling, the collision test, the difficulty ramp, and the game-side ECS components
 ([components.rs](../src/components.rs)) all live in the game crate. See
 [§7](#7-the-boundary-and-what-enforces-it) for why they cannot live anywhere else.
 
@@ -50,7 +50,7 @@ the collision test, the difficulty ramp, and the game-side ECS components
 renderer. The *game binary* does: `main.rs` calls
 [`run_with_backend`](https://github.com/parsabee/StickShiftEngine/blob/v0.2.2/crates/stickshift-core/src/app.rs#L158) with a factory closure that builds a
 `stickshift_render::MetalRenderer` and boxes it as `dyn Renderer`
-([main.rs:172](../src/main.rs#L172)). `metal` therefore reaches the process
+([main.rs:180](../src/main.rs#L180)). `metal` therefore reaches the process
 through `stickshift-render` and the game binary only, never through `stickshift-core` (ARCHITECTURE §2).
 The `stickshift-render` dependency is even `cfg`-gated to macOS in
 [Cargo.toml](../Cargo.toml#L36).
@@ -95,6 +95,34 @@ comes from a seeded PRNG ([§6](#6-determinism-and-testing)), and the time of da
 same fixed `dt` ([§5](#the-time-of-day-a-demo-decision)). Same seed and same inputs ⇒ the
 same frames, on any machine, with or without a GPU.
 
+### Driving the car
+
+Each `Playing` step, `update` reads the steering keys **held**, not pressed
+([`steering`](../src/game.rs#L264): `Left` is `-1`, `Right` is `1`, both or neither `0`), and advances
+the car one fixed step through [`CarState::step`](../src/vehicle.rs#L106). That is a kinematic
+bicycle model in game code ([vehicle.rs](../src/vehicle.rs)): the car goes where its front wheels
+point. Turned by `δ`, the wheels turn the car at `v · tan δ / L`, and its heading splits the speed
+into progress down the road and drift across it. Three limits make it handle like a car:
+
+- the wheels turn to full lock over `STEER_RAMP_SECONDS` (0.12 s), not at once;
+- grip caps the lock ([`lock`](../src/vehicle.rs#L91)), so the sideways acceleration never passes
+  `GRIP`. Full lock narrows as the car speeds up, and crossing a lane takes about half a second at
+  any speed;
+- with no key held, an assist steers the car back to pointing down the road over about
+  `STRAIGHTEN_SECONDS`, through the same wheels and limits, the way a driver counter-steers.
+
+The speed is still the run's ramp; the car only chooses its direction. Its state is relative to
+the road (offset across it, heading against it), so the same model will carry over to curved
+roads. The guardrails stop the car: its body is held at a rail's inner face, and a car turned into
+the rail swings along it. The run goes on, and the step reports the scrape for later (the speed it
+will cost, and sparks).
+
+A crash is when the car bodies touch: [`hits`](../src/game.rs#L285) builds each car's
+[`Footprint`](../src/vehicle.rs#L166), a box the size of its model turned with its heading, and
+[`overlaps`](../src/vehicle.rs#L203) tests the pair on their four axes (the separating axis
+theorem). The player is placed and turned from that state every step; nothing in the engine's
+physics drives it.
+
 ---
 
 ## 3. Scene streaming and the floating-origin rebase
@@ -105,9 +133,9 @@ and a **spawn callback**; the scene owns the bookkeeping (which slots ahead are 
 streamed entities have fallen behind).
 
 The demo's focus is the player's position
-([`player_position`](../src/game.rs#L174)) and its callback is
-[`spawn_slot`](../src/game.rs#L394), called from `update` at
-[game.rs:783](../src/game.rs#L783). Per slot it spawns a road tile, an
+([`player_position`](../src/game.rs#L176)) and its callback is
+[`spawn_slot`](../src/game.rs#L400), called from `update` at
+[game.rs:791](../src/game.rs#L791). Per slot it spawns a road tile, an
 obstacle on a cadence (with a static physics body and a box collider), two roadside buildings and two guardrail segments, and on its own cadence a streetlight — reporting each via
 [`SpawnCtx::spawned`](https://github.com/parsabee/StickShiftEngine/blob/v0.2.2/crates/stickshift-scene/src/lib.rs#L667) so the scene despawns it, physics body and all, once it
 falls behind ([`Scene::despawn`](https://github.com/parsabee/StickShiftEngine/blob/v0.2.2/crates/stickshift-scene/src/lib.rs#L434)).
@@ -135,8 +163,8 @@ from the engine's 0.1 / 100): the far plane clears the far city band (below) and
 it, and the near plane rose from 0.1 so the depth buffer stays precise out there (a few
 centimetres at 450). Road tiles and the guardrail
 mesh are sized from `ctx.scene().config().spawn_interval` rather than a literal
-([game.rs:576](../src/game.rs#L576),
-[game.rs:635](../src/game.rs#L635)), so streamed segments abut flush whatever
+([game.rs:582](../src/game.rs#L582),
+[game.rs:641](../src/game.rs#L641)), so streamed segments abut flush whatever
 the interval is.
 
 ### The far city band: nothing pops into view
@@ -187,18 +215,18 @@ demo holds two such things.
 
 1. **`travel`**, the monotonic along-axis distance the player's transform is rebuilt from. The
    demo folds the offset into it: `self.travel += offset.dot(axis)`
-   ([game.rs:736](../src/game.rs#L736)). Without this the player would be
+   ([game.rs:743](../src/game.rs#L743)). Without this the player would be
    rebuilt at its old coordinate in a world that has moved.
 2. **The camera.** The engine owns the `Camera`, but its position and target are world
    coordinates, so a rebase strands it a full threshold away. The demo translates both by the
-   same offset — [game.rs:738](../src/game.rs#L738), which carries a
+   same offset — [game.rs:745](../src/game.rs#L745), which carries a
    worked comment on exactly this. Note *why* it translates rather than re-deriving the pose from
    the car: a smoothed follow always trails its desired pose slightly, and snapping to the
    desired pose would erase that lag in one frame — a visible jolt. Shifting preserves the lag
    exactly, so the rebase is invisible.
 
 The demo's ordering within `update` is: **rebase → write the player transform → follow the camera
-→ stream** ([game.rs:731](../src/game.rs#L731) onward). Everything downstream
+→ stream** ([game.rs:738](../src/game.rs#L738) onward). Everything downstream
 of the rebase therefore sees one consistent coordinate space for the whole step.
 
 A third pattern worth noting: content that should *not* move with the world at all is drawn
@@ -206,11 +234,12 @@ A third pattern worth noting: content that should *not* move with the world at a
 ([render.rs:223](../src/render.rs#L223)) is positioned from the player's `Z`
 every frame, so neither a stream nor a rebase can slide it.
 
-Two headless tests pin all of this: `a_dodging_run_never_ends_without_an_actual_collision`
-([game.rs:1727](../src/game.rs#L1727)) drives far enough to cross the rebase
-threshold while steering clear of traffic and asserts the run never ends, and
+Two headless tests pin all of this: `a_run_only_ends_on_an_actual_collision`
+([game.rs:1776](../src/game.rs#L1776)) drives far enough to cross the rebase
+threshold, steering around traffic and replaying after any crash, and checks every crash against
+the cars' bodies where they stand, and
 `the_camera_stays_with_the_car_across_a_rebase`
-([game.rs:1762](../src/game.rs#L1762)) asserts the camera's pose *relative to
+([game.rs:1825](../src/game.rs#L1825)) asserts the camera's pose *relative to
 the car* changes no more on a rebase step than on an ordinary one. Both fail if the rebase
 bookkeeping above is dropped.
 
@@ -222,22 +251,22 @@ Every model the demo draws is a committed glTF file imported exactly once throug
 `stickshift-assets` and thereafter referenced by handle. The two load paths are in
 [assets.rs](../src/assets.rs):
 
-- [`load_model`](../src/assets.rs#L99) — a multi-part model. Returns a `Model`: one
+- [`load_model`](../src/assets.rs#L104) — a multi-part model. Returns a `Model`: one
   `ModelPart` (fitted transform, `MeshHandle`, `Option<TextureHandle>`, `Glow`) per mesh-bearing
   node, plus where the model's headlamps are. Parts whose material carries a base-color image get
   a texture and draw on the textured pipeline; parts without one draw on the Phong pipeline with
   the material color the importer packed as vertex color. Each part's material *name*, which the
   importer passes through as `MeshAsset::material_name`, decides what it glows as after dark
   ([§5](#night-lights)).
-- [`load_textured_mesh`](../src/assets.rs#L251) — a single always-textured
+- [`load_textured_mesh`](../src/assets.rs#L262) — a single always-textured
   mesh (the road tile).
 
 Both go through [`AssetCache::load`](https://github.com/parsabee/StickShiftEngine/blob/v0.2.2/crates/stickshift-assets/src/lib.rs), which dedups by path so
 one file is parsed and uploaded once (the engine's "upload once, reference by handle" rule). The *fit*
 functions turn a model's authored bounds into a placement transform:
-[`fit_transform`](../src/assets.rs#L223) scales a car so its longer horizontal
+[`fit_transform`](../src/assets.rs#L234) scales a car so its longer horizontal
 extent is `CAR_LEN`, yaws it to face `-Z`, and lifts its underside to the road;
-[`building_fit`](../src/assets.rs#L203) scales a prefab to a common footprint
+[`building_fit`](../src/assets.rs#L214) scales a prefab to a common footprint
 (heights preserved) with its base at the model origin. Both work from baked world-space bounds, so
 they are robust to whatever scale and orientation a model was authored at.
 
@@ -299,7 +328,7 @@ The demo creates everything in `init`: two pipelines (`vertex_main`/`fragment_ma
 `[pos,normal,color]` layout, `textured_vertex_main`/`textured_fragment_main` on
 `[pos,normal,uv]`), the imported meshes and textures, the procedural meshes (the guardrail, the
 streetlight's pole and lamp head, the terrain), and the font
-atlas — [game.rs:526](../src/game.rs#L526). It keeps only the handles.
+atlas — [game.rs:532](../src/game.rs#L532). It keeps only the handles.
 
 [`render_frame`](../src/render.rs#L49) then records a frame with **no
 allocation of GPU resources and no pipeline thrash**: it first gathers this frame's transforms out
@@ -343,7 +372,7 @@ without a seam.
 **The clock.** A [`DayClock`](../src/daytime.rs#L277) holds each look's colours, sky and night
 level for 60 seconds, then blends them into the next look's over 20, so a day takes eight minutes.
 It counts **driving** time: `update`
-advances it from the `Playing` branch only ([game.rs:721](../src/game.rs#L721)), so it stands
+advances it from the `Playing` branch only ([game.rs:722](../src/game.rs#L722)), so it stands
 still on the title and game-over screens and carries on across a crash and a replay. Runs are
 short, and this is what lets a session see the whole day. A session opens on the afternoon;
 `--time-of-day <phase>` holds one look instead. The clock moves only by the fixed `dt`, so the sky
@@ -431,7 +460,7 @@ and `no_traffic_beam_ever_switches_on_at_strength` pin it.
 **Glow.** Parts that give off light without lighting anything around them (car headlamps and tail
 lights, building windows, streetlight lamp heads) are drawn with an emissive `MaterialParams`
 colour, which costs nothing per light. Parts are picked out by their material names
-([`GLOW_MATERIALS`](../src/config.rs#L447)): the Quaternius cars name theirs `Headlights`,
+([`GLOW_MATERIALS`](../src/config.rs#L471)): the Quaternius cars name theirs `Headlights`,
 `TailLights` and `BrakeLight`, the Kenney buildings name their glass `window`. A test pins the
 committed models' names to that table. Each building lights its windows at its own brightness, or
 not at all for about one in four, picked per slot from the cosmetic hash. A building's windows are
@@ -526,7 +555,7 @@ sits in `GameOver` for 500 frames and asserts the one-shot count did not climb.
 sources of randomness, and neither reads wall-clock time:
 
 - [`Rng`](../src/rng.rs#L30), a SplitMix64 seeded once from
-  [`config::SEED`](../src/config.rs#L59), advanced *only* when `spawn_slot`
+  [`config::SEED`](../src/config.rs#L56), advanced *only* when `spawn_slot`
   picks an obstacle lane. This is the sequence tests depend on.
 - [`hash_u64`](../src/rng.rs#L59) and the `*_for_slot` helpers, which derive
   **cosmetic** choices (traffic-car variant, building prefab, lateral jitter) straight from the
@@ -539,12 +568,12 @@ building is drawn beside them.
 **The `--smoke` oracle.** `cargo run -p offramp -- --smoke` boots the same `Game` under the
 headless driver, runs **120 frames** against a `NullRenderer` with no GPU and no Metal device,
 asserts the driver ran exactly that many frames, prints `smoke: 120 frames OK`, and exits 0
-([main.rs:189](../src/main.rs#L189)). It taps `Space` on the first frame —
+([main.rs:197](../src/main.rs#L197)). It taps `Space` on the first frame —
 without that it would replay 120 frames of a motionless title screen and assert nothing — then
 releases it, so the car runs straight down the middle lane on empty input. It is the game's
 continuous oracle: CI runs it on every push to `main` and every pull request
 ([ci.yml](../.github/workflows/ci.yml)), and two unit tests pin both the run and the exact stdout
-contract line ([main.rs:221](../src/main.rs#L221)).
+contract line ([main.rs:229](../src/main.rs#L229)).
 
 **The headless harness.** [`Headless`](https://github.com/parsabee/StickShiftEngine/blob/v0.2.2/crates/stickshift-core/src/headless.rs#L92) is what makes
 gameplay testable at all. It owns the engine state a `Game` runs against — scene, input, perf,
@@ -555,11 +584,12 @@ game asked to hear** (`audio`). Those last two accessors are why the demo can te
 behaviour with no GPU and no speakers — `the_camera_stays_with_the_car_across_a_rebase` asserts on
 real camera poses, and the two audio tests on real play requests, in a plain `cargo test`.
 
-The demo's own suite ([game.rs:800](../src/game.rs#L800) onward) covers, all
-headlessly: lane geometry and edge clamping, edge-triggered input (a held key moves exactly one
-lane), the frozen title state and the opening fade retiring on the fixed timestep, the difficulty
-ramp and its cap (including that the cap keeps per-step motion below the AABB overlap window, so
-collisions cannot tunnel), same-lane-only overlap, crash → `GameOver` → replay, obstacle streams
+The demo's own suite ([game.rs:808](../src/game.rs#L808) onward) covers, all
+headlessly: steering (a held key turns the car, its transform and its headlight beams that way;
+let go and it straightens up where it is; both keys cancel), the frozen title state and the
+opening fade retiring on the fixed timestep, the difficulty ramp and its cap (including that the
+cap keeps per-step motion below the footprints' overlap window, so collisions cannot tunnel), the
+crash test matching the cars' bodies, crash → `GameOver` → replay, obstacle streams
 identical across two runs of the same seed, streaming staying bounded over 5 000 frames (with exactly one physics body per live obstacle, still
 in step with its transform after a rebase), the
 two long-run rebase tests from [§3](#3-scene-streaming-and-the-floating-origin-rebase), nothing
@@ -571,12 +601,22 @@ clock's sun pushed every frame, the night lights and glows present at night and 
 inside the light cap, night lights coming up gradually far ahead, the committed models' lamp and
 window names, the streetlight layout, and the far city band: its exact hand-over to the stream
 (through a rebase), and no building ever appearing at full height ([daytime.rs](../src/daytime.rs)
-has the clock's own tests).
+has the clock's own tests, and [vehicle.rs](../src/vehicle.rs) the car's: the grip cap at every
+speed, a lane crossed in about the same time at any speed, straightening without swinging past,
+the guardrails, and the footprint test).
+
+The long-drive tests steer with an autopilot ([autopilot.rs](../src/autopilot.rs), built only
+for the tests and the demo recorder). Each step it simulates a few plans over the next two
+seconds (head for each lane, now or after a short wait) against the traffic, picks the one that
+stays clear longest, and steers there by holding the arrow keys, through the game's own input. It
+still crashes now and then at speed, so those tests replay after a crash and check every crash
+against the cars' bodies.
 
 Two things the demo deliberately does *not* do, so you don't go looking for them: collision is a
-game-side AABB test over entity transforms
-([`overlaps`](../src/game.rs#L280)), not a contact query against the obstacles' physics bodies;
-and player motion is **kinematic**, its transform written directly, never solved (the engine's
+game-side test of the cars' footprints over entity transforms
+([`hits`](../src/game.rs#L285)), not a contact query against the obstacles' physics bodies;
+and player motion is **kinematic**, a bicycle model in game code with its transform written
+directly, never solved (the engine's
 [ARCHITECTURE §5](https://github.com/parsabee/StickShiftEngine/blob/v0.2.2/docs/ARCHITECTURE.md#5-physics-decision)).
 
 ---
@@ -634,12 +674,12 @@ cargo run -p offramp -- --time-of-day dusk  # hold dawn, morning, noon, afternoo
 
 | Key | Action |
 |---|---|
-| `Left` / `Right` | Move one lane left / right (one lane per press) |
+| `Left` / `Right` | Steer left / right, for as long as the key is held |
 | `Space` | Start the run from the title screen; replay after a crash |
 | `Escape` | Quit |
 
-Controls are handled at [game.rs:264](../src/game.rs#L264) (lanes) and
-[game.rs:678](../src/game.rs#L678) (`Space`, per state); `Escape` is handled
+Controls are handled at [game.rs:264](../src/game.rs#L264) (steering) and
+[game.rs:684](../src/game.rs#L684) (`Space`, per state); `Escape` is handled
 by the engine's windowed entry.
 
 The **Graphics** menu in the macOS menu bar adjusts shadows, shadow distance, draw distance and

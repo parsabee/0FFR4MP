@@ -28,7 +28,7 @@ use stickshift_scene::{Scene, StreamingConfig};
 
 use crate::asset_root::asset_path;
 use crate::assets::{
-    building_fit, color_layout, fit_transform, load_model, load_textured_mesh, Model,
+    building_fit, color_layout, fit_transform, load_model, load_textured_mesh, pick_model, Model,
 };
 use crate::city::roadside_building;
 use crate::components::{
@@ -39,6 +39,7 @@ use crate::config;
 use crate::daytime::{DayClock, Look, TimeOfDay};
 use crate::rng::{variant_for_slot, Rng};
 use crate::scenery::{guardrail_geometry, streetlight_geometry, terrain_geometry, Geometry};
+use crate::vehicle::{CarState, Footprint};
 
 /// The offramp game state.
 ///
@@ -58,8 +59,9 @@ use crate::scenery::{guardrail_geometry, streetlight_geometry, terrain_geometry,
 pub(crate) struct CarRunner {
     /// The player-controlled box entity (spawned once in `init`).
     pub(crate) player: Option<Entity>,
-    /// The lane the player currently occupies (`0..LANES`).
-    lane: usize,
+    /// The player's car on the road: where it is across it, which way it
+    /// points and how far its wheels are turned ([`crate::vehicle`]).
+    pub(crate) car: CarState,
     /// Monotonic world distance travelled (drives the player's `Z` and the
     /// streaming focus). Never rewinds, so the scene frontier stays valid.
     travel: f32,
@@ -154,32 +156,32 @@ pub(crate) enum GameState {
     /// The opening state: the world is built and framed but frozen, waiting for
     /// the player to start. The start key begins the run.
     Ready,
-    /// Driving: the world scrolls, Left/Right change lanes, collisions end the run.
+    /// Driving: the world scrolls, Left/Right steer, collisions end the run.
     Playing,
     /// Crashed: the world is frozen and the score reported; a replay key restarts.
     GameOver,
 }
 
 impl CarRunner {
-    /// World-space `X` of a lane center.
-    fn lane_x(lane: usize) -> f32 {
+    /// World-space `X` of a traffic lane's center.
+    pub(crate) fn lane_x(lane: usize) -> f32 {
         // Center lanes about x=0: lane 0 → -LANE_WIDTH, center → 0, etc.
         (lane as f32 - (config::LANES as f32 - 1.0) / 2.0) * config::LANE_WIDTH
     }
 
-    /// The player's current world position (lane along `X`, monotonic travel along
-    /// `-Z`). A pure function of game state, so it matches the ECS transform and is
-    /// used for the streaming focus, the overlap test, and (via
-    /// [`crate::render`]) the camera-locked terrain placement.
+    /// The player's current world position (its offset across the road along
+    /// `X`, monotonic travel along `-Z`). A pure function of game state, so it
+    /// matches the ECS transform and is used for the streaming focus, the crash
+    /// test, and (via [`crate::render`]) the camera-locked terrain placement.
     pub(crate) fn player_position(&self) -> Vec3 {
-        Vec3::new(Self::lane_x(self.lane), config::PLAYER_Y, -self.travel)
+        Vec3::new(self.car.offset, config::PLAYER_Y, -self.travel)
     }
 
     /// Create an unspawned game; [`init`](Game::init) populates the world.
     pub(crate) fn new() -> Self {
         Self {
             player: None,
-            lane: config::START_LANE,
+            car: CarState::default(),
             travel: 0.0,
             distance: 0.0,
             best: 0.0,
@@ -255,34 +257,38 @@ impl CarRunner {
         self.distance.max(0.0) as u64
     }
 
-    /// Apply lane-switch input for this fixed step: **discrete, edge-triggered**.
-    ///
-    /// `Left`/`Right` are the only gameplay keys; each *press* snaps the car exactly
-    /// one lane toward the edge (clamped), so a held key does not glide across lanes
-    /// (via [`InputState::is_key_just_pressed`](stickshift_core::InputState::is_key_just_pressed)).
-    /// Both at once cancel.
-    fn apply_lane_input(&mut self, ctx: &EngineCtx) {
+    /// The steering held this step: `-1` for `Left`, `1` for `Right`, `0` for
+    /// neither or both. **Held**, not pressed: the car steers for as long as a
+    /// key is down (via
+    /// [`InputState::is_key_down`](stickshift_core::InputState::is_key_down)).
+    fn steering(ctx: &EngineCtx) -> f32 {
         let input = ctx.input();
-        let left = input.is_key_just_pressed(Key::Left);
-        let right = input.is_key_just_pressed(Key::Right);
-        match (left, right) {
-            (true, false) => self.lane = self.lane.saturating_sub(1),
-            (false, true) => self.lane = (self.lane + 1).min(config::LANES - 1),
-            _ => {}
-        }
+        let held = |key| if input.is_key_down(key) { 1.0 } else { 0.0 };
+        held(Key::Right) - held(Key::Left)
     }
 
-    /// Whether the player box overlaps `obstacle_pos` — a game-side AABB test
-    /// (same-lane proximity along `X` and overlap along the travel axis `Z`).
+    /// The player car's footprint on the road this step.
+    pub(crate) fn player_footprint(&self) -> Footprint {
+        Footprint::at(
+            self.player_position(),
+            self.player_car.footprint,
+            self.car.heading,
+        )
+    }
+
+    /// Whether the player's car touches a traffic car of model `variant` at
+    /// `at`: whether their footprints, each the size of its model and turned
+    /// with its car, overlap ([`Footprint::overlaps`]).
     ///
     /// This is deliberately a *game* computation over entity transforms: it does
     /// **not** query the obstacles' physics bodies for contacts.
-    fn overlaps(&self, obstacle_pos: Vec3) -> bool {
-        let player = self.player_position();
-        let dx = (player.x - obstacle_pos.x).abs();
-        let dz = (player.z - obstacle_pos.z).abs();
-        dx < config::PLAYER_HALF.x + config::OBSTACLE_HALF.x
-            && dz < config::PLAYER_HALF.z + config::OBSTACLE_HALF.z
+    pub(crate) fn hits(&self, at: Vec3, variant: usize) -> bool {
+        let Some(model) = pick_model(&self.traffic_cars, variant) else {
+            return false;
+        };
+        // Traffic drives straight down its lane.
+        let traffic = Footprint::at(at, model.footprint, 0.0);
+        self.player_footprint().overlaps(&traffic)
     }
 
     /// Spawn the player box at `position` and return its entity.
@@ -346,7 +352,7 @@ impl CarRunner {
         );
     }
 
-    /// Start a fresh run (from `GameOver`): recenter the lane, zero the score,
+    /// Start a fresh run (from `GameOver`): recenter the car, zero the score,
     /// clear the obstacles around the player so it doesn't instantly re-collide,
     /// and go back to `Playing`. The world keeps scrolling — `travel` is monotonic,
     /// so the scene's (private) spawn frontier stays valid and the road ahead is
@@ -372,7 +378,7 @@ impl CarRunner {
             scene.despawn(e);
         }
 
-        self.lane = config::START_LANE;
+        self.car = CarState::default();
         self.distance = 0.0;
         // A fresh run starts at the base speed again.
         self.run_time = 0.0;
@@ -512,13 +518,13 @@ impl CarRunner {
     /// Test the player against every streamed obstacle; return `true` on a hit.
     ///
     /// An obstacle is any entity with the [`Obstacle`] marker (road tiles and
-    /// buildings have none), so this reads their transforms and runs the
-    /// game-side overlap test.
+    /// buildings have none), so this reads their transforms and models and
+    /// runs the game-side footprint test ([`Self::hits`]).
     fn hit_any_obstacle(&self, ctx: &EngineCtx) -> bool {
         ctx.world()
-            .query::<(&TransformComponent, &Obstacle)>()
+            .query::<(&TransformComponent, &Obstacle, &TrafficVariant)>()
             .iter()
-            .any(|(_e, (t, _body))| self.overlaps(t.transform.position))
+            .any(|(_e, (t, _, variant))| self.hits(t.transform.position, variant.0))
     }
 }
 
@@ -706,22 +712,23 @@ impl Game for CarRunner {
         // wall-clock time regardless of framerate (and stays deterministic).
         self.fade_remaining = (self.fade_remaining - dt).max(0.0);
 
-        // Playing: discrete Left/Right lane changes (kinematic, no solver).
-        self.apply_lane_input(ctx);
-
-        // Advance forward by a fixed step. `dt` is always `FIXED_DT`, so the
+        // Advance the car one fixed step. `dt` is always `FIXED_DT`, so the
         // simulation is framerate-independent — no wall-clock is read.
-        // `travel` (world position) and `distance` (score) advance together; only
-        // `distance` rewinds on a crash.
         // The run's speed ramps with time survived, so advance the run clock
         // first and move at this frame's speed.
         self.run_time += dt;
         // The time of day moves with driving time only, so it stands still while
         // the run is frozen and carries on across a crash and a replay.
         self.day.advance(dt);
+        // Playing: Left/Right steer the car (a kinematic bicycle model, game
+        // code, no physics solver), and it goes as far down the road as its
+        // heading allows. `travel` (world position) and `distance` (score)
+        // advance together; only `distance` rewinds on a crash.
         let speed = self.current_speed();
-        self.travel += speed * dt;
-        self.distance += speed * dt;
+        let steer = Self::steering(ctx);
+        let step = self.car.step(steer, speed, self.player_car.footprint, dt);
+        self.travel += step.progress;
+        self.distance += step.progress;
 
         // Streaming cadence: rebase FIRST (between physics steps), against the
         // focus. A rebase shifts every streamed transform back toward the origin;
@@ -752,12 +759,13 @@ impl Game for CarRunner {
             camera.set_target(target);
         }
 
-        // Drive the player's transform kinematically to its lane + travel position,
-        // now consistent with any rebase this step.
+        // Place the player's transform kinematically where the car is and turn
+        // it with the car's heading, now consistent with any rebase this step.
         let player_pos = self.player_position();
         if let Some(p) = self.player {
             if let Ok(mut t) = ctx.world_mut().get::<&mut TransformComponent>(p) {
                 t.transform.position = player_pos;
+                t.transform.rotation = self.car.rotation();
             }
         }
 
@@ -800,6 +808,7 @@ impl Game for CarRunner {
 mod tests {
     use super::*;
     use crate::assets::{pick_model, Glow};
+    use crate::autopilot::Autopilot;
     use crate::city::FarBuilding;
     use crate::daytime::Phase;
     use crate::lighting::far_fade;
@@ -1377,26 +1386,22 @@ mod tests {
         assert!(h.renderer().lights().is_empty(), "no lights by day");
     }
 
-    /// Move the car into a lane with no traffic in the danger window just ahead,
-    /// if its own lane has some, so a test can drive on without crashing.
-    fn steer_clear(game: &mut CarRunner, h: &Headless) {
-        let player = game.player_position();
-        let mut blocked = [false; config::LANES];
-        for (_e, (t, _body)) in h.world().query::<(&TransformComponent, &Obstacle)>().iter() {
-            let p = t.transform.position;
-            // "Ahead" is -Z; keep a little margin behind us too.
-            if p.z < player.z + 2.0 && p.z > player.z - 14.0 {
-                for (lane, slot) in blocked.iter_mut().enumerate() {
-                    if (p.x - CarRunner::lane_x(lane)).abs() < 1.0 {
-                        *slot = true;
-                    }
-                }
+    /// Take the wheel for the coming frame: hold the key `pilot` steers with,
+    /// and tap Space if the run has ended, so a test can drive on through any
+    /// crash. Everything goes through the game's own input.
+    fn take_the_wheel(game: &CarRunner, h: &mut Headless, pilot: &mut Autopilot) {
+        let steer = pilot.steer(game, h.world());
+        let input = h.input_mut();
+        for (key, held) in [(Key::Left, steer < 0.0), (Key::Right, steer > 0.0)] {
+            if held {
+                input.press_key(key);
+            } else {
+                input.release_key(key);
             }
         }
-        if blocked[game.lane] {
-            if let Some(free) = (0..config::LANES).find(|&l| !blocked[l]) {
-                game.lane = free;
-            }
+        input.release_key(Key::Space);
+        if game.state == GameState::GameOver {
+            input.press_key(Key::Space);
         }
     }
 
@@ -1437,10 +1442,10 @@ mod tests {
         };
         let mut last = beams(&game, &h);
         let (mut came_up, mut most) = (0, 0);
+        let mut pilot = Autopilot::new();
         for frame in 1..=1800 {
-            steer_clear(&mut game, &h);
+            take_the_wheel(&game, &mut h, &mut pilot);
             h.run(&mut game, 1);
-            assert_eq!(game.state, GameState::Playing, "the drive went on");
             let now = beams(&game, &h);
             for (car, &intensity) in &now {
                 // A car that has just streamed in starts out dark.
@@ -1546,51 +1551,90 @@ mod tests {
     }
 
     #[test]
-    fn lane_input_clamps_at_both_edges() {
-        use stickshift_core::headless::Headless;
-
-        // Tap a key (press, step, release, step) so each tap is one edge.
-        let tap = |h: &mut Headless, game: &mut CarRunner, key: Key| {
+    fn holding_a_key_steers_the_car_and_turns_it() {
+        // Held, not tapped: the car keeps turning that way while the key is down,
+        // and its transform (which the model and its beams are drawn from) turns
+        // with it.
+        for (key, sign) in [(Key::Left, -1.0), (Key::Right, 1.0)] {
+            let (mut game, mut h) = started();
             h.input_mut().press_key(key);
-            h.run(game, 1);
-            h.input_mut().release_key(key);
-            h.run(game, 1);
-        };
+            h.run(&mut game, 20);
+            assert_eq!(game.state, GameState::Playing);
+            assert!(game.car.heading * sign > 0.0, "turned that way");
+            assert!(game.car.offset * sign > 0.0, "and moving that way");
+            let turned = game.car.heading;
+            h.run(&mut game, 5);
+            assert!(game.car.heading * sign > turned * sign, "still turning");
 
-        // Tap Left three times from the center (lane 1): reach lane 0 and clamp.
-        let (mut left_game, mut hl) = started();
-        for _ in 0..3 {
-            tap(&mut hl, &mut left_game, Key::Left);
+            let player = game.player.expect("the player is spawned");
+            let t = h
+                .world()
+                .get::<&TransformComponent>(player)
+                .expect("the player has a transform")
+                .transform;
+            assert!((t.position - game.player_position()).length() < 1e-6);
+            let facing = t.rotation * config::FORWARD;
+            assert!(facing.x * sign > 0.0, "facing that way: {facing}");
         }
-        assert_eq!(
-            left_game.lane, 0,
-            "one lane per press, clamped at the left edge"
+    }
+
+    #[test]
+    fn the_headlight_beams_turn_with_the_car() {
+        let (mut game, mut h) = started_at(Phase::Night);
+        h.input_mut().press_key(Key::Right);
+        h.run(&mut game, 20);
+        assert_eq!(game.state, GameState::Playing);
+        let turn = game.car.rotation();
+        let player = game.player_position();
+        let lights = h.renderer().lights();
+        for (light, lamp) in lights.iter().zip(&game.player_car.headlamps) {
+            assert!(
+                (light.position - (player + turn * *lamp)).length() < 1e-4,
+                "the beam starts at its lamp"
+            );
+            let LightKind::Spot { direction, .. } = light.kind else {
+                panic!("a headlight is a spot light: {light:?}");
+            };
+            let level = Vec3::new(direction.x, 0.0, direction.z).normalize();
+            assert!(
+                level.abs_diff_eq(turn * config::FORWARD, 1e-4),
+                "aimed where the car points: {level}"
+            );
+        }
+    }
+
+    #[test]
+    fn let_go_and_the_car_straightens_up_where_it_is() {
+        // There is no lane to snap back to: the car straightens up and holds the
+        // line it has moved to.
+        let (mut game, mut h) = started();
+        h.input_mut().press_key(Key::Right);
+        h.run(&mut game, 15);
+        h.input_mut().release_key(Key::Right);
+        h.run(&mut game, 90);
+        assert_eq!(game.state, GameState::Playing);
+        assert!(
+            game.car.heading.abs() < 0.01,
+            "still turned {}",
+            game.car.heading
         );
-
-        // Tap Right three times from the center: reach the last lane and clamp.
-        let (mut right_game, mut hr) = started();
-        for _ in 0..3 {
-            tap(&mut hr, &mut right_game, Key::Right);
-        }
-        assert_eq!(
-            right_game.lane,
-            config::LANES - 1,
-            "clamped at the right edge"
+        assert!(game.car.wheel.abs() < 0.01, "the wheels are straight");
+        let moved = game.car.offset;
+        assert!(moved > 0.5, "moved {moved} across the road");
+        h.run(&mut game, 30);
+        assert!(
+            (game.car.offset - moved).abs() < 0.01,
+            "and stays on its line"
         );
     }
 
     #[test]
-    fn a_held_key_moves_exactly_one_lane() {
-        // Edge-triggered control: holding a key advances exactly one lane, not a
-        // glide across lanes (which is what level-triggered input would do).
+    fn both_steering_keys_at_once_cancel() {
         let (mut game, mut h) = started();
-        game.lane = 0; // start at the left edge
+        h.input_mut().press_key(Key::Left);
         h.input_mut().press_key(Key::Right);
-        h.run(&mut game, 20); // hold Right for many frames
-        assert_eq!(
-            game.lane, 1,
-            "a held key advances one lane (edge-triggered), not a glide to the far lane"
-        );
+        h.run(&mut game, 30);
+        assert_eq!(game.car, CarState::default());
     }
 
     #[test]
@@ -1703,10 +1747,10 @@ mod tests {
 
     #[test]
     fn speed_is_capped_below_the_tunnelling_threshold() {
-        // The ramp is exponential, so it must be clamped: collision is a per-frame
-        // AABB test, and a car moving more than the combined half-extents in one
-        // step could pass straight through traffic.
-        let mut game = CarRunner::new();
+        // The ramp is exponential, so it must be clamped: collision is a per-step
+        // test of the cars' footprints, and a car moving further in one step than
+        // two cars' half lengths together could pass straight through traffic.
+        let (mut game, _h) = started();
         game.run_time = 10_000.0; // absurdly long run
         assert_eq!(
             game.current_speed(),
@@ -1715,47 +1759,66 @@ mod tests {
         );
 
         let per_step = config::SPEED_MAX * stickshift_core::FIXED_DT;
-        let combined_half = config::PLAYER_HALF.z + config::OBSTACLE_HALF.z;
+        let shortest = game
+            .traffic_cars
+            .iter()
+            .map(|car| car.footprint.y)
+            .fold(f32::INFINITY, f32::min);
+        let window = game.player_car.footprint.y + shortest;
         assert!(
-            per_step < combined_half,
+            per_step < window,
             "at max speed the car moves {per_step} per step, which must stay under \
-             the {combined_half} overlap window or collisions are missed",
+             the {window} overlap window or collisions are missed",
         );
     }
 
     #[test]
-    fn a_dodging_run_never_ends_without_an_actual_collision() {
-        // A run must only end when the car genuinely overlaps traffic. Drive a long
+    fn a_run_only_ends_on_an_actual_collision() {
+        // A run must only end when the car genuinely touches traffic. Drive a long
         // way — far enough to cross the floating-origin rebase threshold, which
-        // shifts every streamed transform — steering into a clear lane each step,
-        // and assert the run never ends. Catches a false game-over from the world
-        // moving out from under the collision test.
+        // shifts every streamed transform — with the autopilot, replaying after
+        // any crash, and check each crash against the bodies where they stand.
+        // Catches a false game-over from the world moving out from under the
+        // collision test.
         let (mut game, mut h) = started();
-        let mut rebases = 0u32;
+        let mut pilot = Autopilot::new();
+        let (mut rebases, mut crashes) = (0u32, 0u32);
 
         for step in 0..20_000u32 {
-            steer_clear(&mut game, &h);
+            take_the_wheel(&game, &mut h, &mut pilot);
+            let playing = game.state == GameState::Playing;
             h.run(&mut game, 1);
             if game.rebased_last_step {
                 rebases += 1;
             }
-
-            assert_ne!(
-                game.state,
-                GameState::GameOver,
-                "the run ended at step {step} (travel {:.1}, speed {:.1}, {rebases} rebases so \
-                 far) while dodging — a game-over without a real collision",
-                game.travel,
-                game.current_speed(),
-            );
+            if playing && game.state == GameState::GameOver {
+                crashes += 1;
+                let player = game.player_footprint();
+                let touching = h
+                    .world()
+                    .query::<(&TransformComponent, &Obstacle, &TrafficVariant)>()
+                    .iter()
+                    .any(|(_, (t, _, variant))| {
+                        let model = pick_model(&game.traffic_cars, variant.0).expect("a model");
+                        Footprint::at(t.transform.position, model.footprint, 0.0).overlaps(&player)
+                    });
+                assert!(
+                    touching,
+                    "the run ended at step {step} (travel {:.1}, speed {:.1}, {rebases} rebases \
+                     so far) with no car touching the player",
+                    game.travel,
+                    game.current_speed(),
+                );
+            }
         }
 
         // The run must actually have crossed the floating-origin rebase, or this
         // test proves nothing about the world shifting under the collision test.
         assert!(
             rebases > 0,
-            "the dodging run never triggered a rebase, so it does not cover it",
+            "the drive never triggered a rebase, so it does not cover it",
         );
+        println!("{crashes} crashes over the drive, {rebases} rebases");
     }
 
     #[test]
@@ -1767,9 +1830,10 @@ mod tests {
         let (mut game, mut h) = started();
 
         let mut saw_rebase = false;
+        let mut pilot = Autopilot::new();
         for _ in 0..20_000u32 {
-            // Keep dodging so the run survives long enough to rebase.
-            steer_clear(&mut game, &h);
+            // Keep driving (through any crash) until the world rebases.
+            take_the_wheel(&game, &mut h, &mut pilot);
 
             // The camera's pose *relative to the car* is what the player actually
             // sees. Capture it before the step so we can prove the rebase does not
@@ -1840,17 +1904,42 @@ mod tests {
     }
 
     #[test]
-    fn overlap_detects_same_lane_hit_only() {
-        let mut game = CarRunner::new();
-        game.lane = 1;
+    fn the_crash_test_matches_the_cars_bodies() {
+        let (mut game, _h) = started();
+
+        // Every car is fitted to the same length, and is narrower than it is long.
+        for model in std::iter::once(&game.player_car).chain(&game.traffic_cars) {
+            let half = model.footprint;
+            assert!(
+                (half.y - config::CAR_LEN / 2.0).abs() < 1e-3,
+                "half length {}",
+                half.y
+            );
+            assert!(half.x > 0.3 && half.x < half.y, "half width {}", half.x);
+        }
+
         game.travel = 10.0;
-        let player = game.player_position();
-        // Same lane, same Z ⇒ hit.
-        assert!(game.overlaps(Vec3::new(player.x, player.y, player.z)));
-        // Different lane, same Z ⇒ no hit.
-        assert!(!game.overlaps(Vec3::new(CarRunner::lane_x(0), player.y, player.z)));
-        // Same lane, far ahead ⇒ no hit.
-        assert!(!game.overlaps(Vec3::new(player.x, player.y, player.z - 5.0)));
+        let at = game.player_position();
+        let player = game.player_car.footprint;
+        for (variant, traffic) in game.traffic_cars.iter().enumerate() {
+            let traffic = traffic.footprint;
+            // On the same spot, and nose to tail just touching or just apart.
+            assert!(game.hits(at, variant));
+            let nose_to_tail = player.y + traffic.y;
+            assert!(game.hits(at - Vec3::Z * (nose_to_tail - 0.01), variant));
+            assert!(!game.hits(at - Vec3::Z * (nose_to_tail + 0.01), variant));
+            // Side by side: only when the bodies' sides meet, never a lane apart.
+            let side_by_side = player.x + traffic.x;
+            assert!(game.hits(at + Vec3::X * (side_by_side - 0.01), variant));
+            assert!(!game.hits(at + Vec3::X * (side_by_side + 0.01), variant));
+            assert!(!game.hits(at + Vec3::X * config::LANE_WIDTH, variant));
+        }
+
+        // Turned toward a car alongside, the player's front corner reaches it.
+        let beside = at + Vec3::X * (player.x + game.traffic_cars[0].footprint.x + 0.01);
+        assert!(!game.hits(beside, 0));
+        game.car.heading = 0.3;
+        assert!(game.hits(beside, 0));
     }
 
     /// Drive the center runner (no input) until the deterministic stream puts an
@@ -1879,7 +1968,7 @@ mod tests {
 
     #[test]
     fn replay_from_game_over_resets_score_keeps_world() {
-        // From GameOver, pressing Space starts a fresh run: score zeroed, lane
+        // From GameOver, pressing Space starts a fresh run: score zeroed, car
         // recentered — but the monotonic world position keeps advancing so the road
         // never breaks.
         let (mut game, mut h) = drive_to_game_over();
@@ -1893,7 +1982,7 @@ mod tests {
 
         assert_eq!(game.state, GameState::Playing, "replay resumes play");
         assert!(game.distance < score_at_crash, "score reset on replay");
-        assert_eq!(game.lane, config::START_LANE, "lane recentered");
+        assert_eq!(game.car, CarState::default(), "car recentered");
         assert!(game.travel >= travel_before, "world travel stays monotonic");
     }
 
