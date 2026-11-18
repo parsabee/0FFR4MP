@@ -30,31 +30,28 @@ pub(crate) const SPEED_RAMP: f32 = 1.1;
 pub(crate) const SPEED_RAMP_SECONDS: f32 = 5.0;
 /// Hard ceiling on the ramped speed, in world units per second.
 ///
-/// This is a **correctness** limit, not just a difficulty knob. Collision is a
-/// per-frame AABB overlap test at the car's current position, so if the car moved
-/// more than the combined half-extents of car and obstacle (~1 world unit) in a
-/// single fixed step it could pass straight through traffic. At the fixed timestep
-/// that tunnelling threshold is ~60 u/s; this stays comfortably below it.
+/// A difficulty limit, and a correctness one. Collision is an overlap test of
+/// the cars' footprints at their positions each step, so a car that moved
+/// further in one step than the half lengths of two cars together (about 2.8
+/// units) could pass straight through traffic: about 170 u/s at the fixed
+/// timestep. This stays far below that.
 pub(crate) const SPEED_MAX: f32 = 45.0;
-/// Number of discrete lanes.
+/// Number of traffic lanes.
 pub(crate) const LANES: usize = 3;
 /// Distance between adjacent lane centers along `X`, in world units.
 pub(crate) const LANE_WIDTH: f32 = 3.0;
 /// The car's resting height (its transform's `Y`), chosen so the wheels sit on
 /// the road surface. Shared by the player and the obstacle cars so they align.
 pub(crate) const PLAYER_Y: f32 = 0.1;
-/// Half-extents of the player box (a 1×1×1 cube ⇒ 0.5 each) used for the
-/// game-side overlap test.
-pub(crate) const PLAYER_HALF: Vec3 = Vec3::new(0.5, 0.5, 0.5);
-/// Half-extents of an obstacle box, used for the game-side overlap test.
+/// Half-extents of the box collider on each traffic car's physics body. The
+/// crash test does not use it: it tests the cars' footprints (see
+/// [`crate::vehicle::Footprint`]).
 pub(crate) const OBSTACLE_HALF: Vec3 = Vec3::new(0.5, 0.5, 0.5);
 /// Spawn an obstacle on every Nth streaming slot; the rest are clear road.
 pub(crate) const OBSTACLE_EVERY: i64 = 2;
 /// On a restart, clear obstacles within this many units of the player (both
 /// ahead and behind) so the fresh run has a safe runway.
 pub(crate) const CLEAR_AHEAD: f32 = 10.0;
-/// The starting lane (center) and the reset lane.
-pub(crate) const START_LANE: usize = LANES / 2;
 /// Fixed seed for the run's PRNG, so a headless run is fully reproducible.
 pub(crate) const SEED: u64 = 0xC0FF_EE00_1234_5678;
 /// How far behind the player the chase camera trails, along travel.
@@ -127,6 +124,30 @@ const _: () = assert!(FAR_CITY_AHEAD > SPAWN_AHEAD + FAR_CITY_RISE);
 const _: () = assert!(-TERRAIN_Z_FAR > FAR_CITY_AHEAD + BUILDING_FOOTPRINT);
 const _: () = assert!(FAR_CITY_AHEAD + BUILDING_FOOTPRINT + CHASE_DISTANCE < CAMERA_FAR);
 const _: () = assert!(-TERRAIN_Z_FAR + CHASE_DISTANCE < CAMERA_FAR);
+
+// ---------------------------------------------------------------------------
+// Car physics (see `vehicle.rs`)
+// ---------------------------------------------------------------------------
+
+/// Distance between the car's front and rear axles, in world units: about
+/// three fifths of its length, as on a real car.
+pub(crate) const WHEELBASE: f32 = 1.7;
+/// The furthest the front wheels turn either way, in radians (35°). At speed
+/// the tyres' grip ([`GRIP`]) allows much less, so this binds only when slow.
+pub(crate) const MAX_LOCK: f32 = 0.61;
+/// The most sideways acceleration the tyres hold, in world units per second²:
+/// a turn that would ask for more is limited to this. About two and a half
+/// times a real road car's, for an arcade feel.
+pub(crate) const GRIP: f32 = 24.0;
+/// How long the front wheels take to turn from straight ahead to full lock
+/// while a steering key is held, in seconds; they come back as fast.
+pub(crate) const STEER_RAMP_SECONDS: f32 = 0.12;
+/// With no steering key held, the assist turns the car back to pointing down
+/// the road over about this long, in seconds.
+pub(crate) const STRAIGHTEN_SECONDS: f32 = 0.25;
+/// A car turned into a guardrail swings along it over about this long, in
+/// seconds.
+pub(crate) const SCRAPE_ALIGN_SECONDS: f32 = 0.08;
 
 // ---------------------------------------------------------------------------
 // Car fit
@@ -216,6 +237,9 @@ pub(crate) const BUILDING_SIDE_JITTER: f32 = 4.0;
 /// Lateral position of the guardrail on each side of the road — just inside the
 /// road's outer edge (`±6`), outboard of the drivable lanes (`±4.5`).
 pub(crate) const GUARDRAIL_X: f32 = 5.7;
+/// Half the thickness of the guardrail's posts across the road. Their inner
+/// face, [`GUARDRAIL_X`] less this, is where a car's body stops.
+pub(crate) const GUARDRAIL_POST_HALF: f32 = 0.06;
 /// World `Y` the guardrail's base sits at — the top of the road deck (the road tile
 /// is centered at `y = -0.5` with half-height `0.2`, so its surface is `y = -0.3`).
 pub(crate) const GUARDRAIL_DECK_Y: f32 = -0.3;

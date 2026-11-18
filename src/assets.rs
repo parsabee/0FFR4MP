@@ -16,7 +16,7 @@
 
 use stickshift_assets::AssetCache;
 use stickshift_core::Renderer;
-use stickshift_math::glam::{Mat4, Quat, Vec3};
+use stickshift_math::glam::{Mat4, Quat, Vec2, Vec3};
 use stickshift_math::Transform;
 use stickshift_render_api::{ColorSpace, MeshHandle, TextureData, TextureHandle, VertexLayout};
 
@@ -76,6 +76,11 @@ pub(crate) struct Model {
     /// of each half of the front (`-Z`) lamps in its headlamp-material parts.
     /// Empty for a model without headlamps.
     pub(crate) headlamps: Vec<Vec3>,
+    /// Half the model's width (`X`) and half its length (`Z`) in its fitted
+    /// model space, measured from its centre: the box its footprint on the
+    /// road fills. A fitted car is centred on its origin, so for a car this
+    /// is its body's half extents.
+    pub(crate) footprint: Vec2,
 }
 
 #[cfg(test)]
@@ -108,6 +113,7 @@ pub(crate) fn load_model(
 
     let fit = fit(&asset.scene);
     let mut headlamp_points = Vec::new();
+    let mut footprint = Vec2::ZERO;
 
     let parts = asset
         .scene
@@ -118,6 +124,10 @@ pub(crate) fn load_model(
                 .expect("mesh_nodes yields only mesh-bearing nodes");
             let mesh = &asset.scene.meshes[mesh_idx];
             let local = fit.to_matrix() * node.world;
+            for p in &mesh.positions {
+                let p = local.transform_point3(Vec3::from_array(*p));
+                footprint = footprint.max(Vec2::new(p.x.abs(), p.z.abs()));
+            }
             let mut glow = Glow::of_material(mesh.material_name.as_deref());
             if glow == Glow::Headlamp {
                 // A fitted car faces `-Z`, so its headlamps are its lamps at negative
@@ -159,6 +169,7 @@ pub(crate) fn load_model(
     Model {
         parts,
         headlamps: lamp_centres(&headlamp_points),
+        footprint,
     }
 }
 

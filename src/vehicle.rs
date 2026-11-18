@@ -1,0 +1,411 @@
+// Copyright (c) 2026 NoSlopWorks. All rights reserved.
+
+//! The player's car in motion: a kinematic bicycle model, kept in the road's
+//! frame, and the footprints the crash test compares.
+//!
+//! # The model
+//!
+//! A car goes where its front wheels point. Turned by an angle `δ`, they turn
+//! the car at `v · tan δ / L` radians a second, for a speed `v` and a wheelbase
+//! `L` ([`WHEELBASE`]). The car's heading `θ` against the road then splits its
+//! speed into progress along the road, `v cos θ`, and drift across it,
+//! `v sin θ`. That is the kinematic bicycle model, the usual first model of a
+//! car. It has no tyre slip, so the car never slides; grip and drift come later
+//! in the car physics epic (#4).
+//!
+//! Three limits keep it handling like a car:
+//!
+//! - **The wheels turn at a limited rate.** A held steering key turns them to
+//!   full lock over [`STEER_RAMP_SECONDS`], and they come back as smoothly.
+//! - **Grip limits the lock.** Turning at `δ` and speed `v` asks the tyres for
+//!   `v² tan δ / L` of sideways acceleration, and they hold only [`GRIP`]. So
+//!   full lock narrows as the car speeds up, to about a degree at top speed,
+//!   and the car takes about as long to move across the road at any speed.
+//! - **An assist straightens the car.** With no key held, the wheels steer the
+//!   car back to pointing down the road over about [`STRAIGHTEN_SECONDS`], as a
+//!   driver would by counter-steering, through the same rate and grip limits.
+//!   It is what keeps keyboard steering forgiving, and it can be turned down
+//!   as the model grows.
+//!
+//! # The road's frame
+//!
+//! The car's state is relative to the road: its offset across it from the
+//! centreline and its heading against the road's direction. On today's
+//! straight road that frame is the world's (the road runs along
+//! [`FORWARD`], and across it is `+X`), so the game places the car at
+//! `(offset, travel)`. On a curved road (#3) the same state will sit in the
+//! road's local frame at the car.
+//!
+//! # Guardrails
+//!
+//! The guardrails stop the car. When its body would reach past a rail's inner
+//! face, the car is held at the rail, and if it is turned into the rail it
+//! swings along it over [`SCRAPE_ALIGN_SECONDS`]. The run goes on, and
+//! [`Step::scraping`] reports the contact (for the speed it will cost and the
+//! sparks it will throw later in the epic).
+
+use stickshift_math::glam::{Quat, Vec2, Vec3};
+
+#[cfg(doc)]
+use crate::config::FORWARD;
+use crate::config::{
+    GRIP, GUARDRAIL_POST_HALF, GUARDRAIL_X, MAX_LOCK, SCRAPE_ALIGN_SECONDS, STEER_RAMP_SECONDS,
+    STRAIGHTEN_SECONDS, WHEELBASE,
+};
+
+/// The car's state on the road. The default is a car at the centreline,
+/// pointing down the road, with its wheels straight.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub(crate) struct CarState {
+    /// How far the car's centre is across the road from its centreline, in
+    /// world units: positive is right (`+X`).
+    pub(crate) offset: f32,
+    /// The car's heading against the road's direction, in radians: positive
+    /// is turned right.
+    pub(crate) heading: f32,
+    /// How far the front wheels are turned, as a fraction of full lock at the
+    /// current speed: `-1` full left, `1` full right.
+    pub(crate) wheel: f32,
+}
+
+/// Which side of the road.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Side {
+    Left,
+    Right,
+}
+
+/// What a [`CarState::step`] did besides change the state.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Step {
+    /// How far the car went along the road.
+    pub(crate) progress: f32,
+    /// The guardrail the car is against, if any.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) scraping: Option<Side>,
+}
+
+impl CarState {
+    /// Full lock at `speed`, in radians: [`MAX_LOCK`], or less where the tyres
+    /// could not hold the turn (see the module docs).
+    pub(crate) fn lock(speed: f32) -> f32 {
+        let grip = (GRIP * WHEELBASE / (speed * speed).max(f32::EPSILON)).atan();
+        grip.min(MAX_LOCK)
+    }
+
+    /// The car's rotation in the world, about `+Y`.
+    pub(crate) fn rotation(&self) -> Quat {
+        // A positive rotation about `+Y` turns the forward `-Z` toward `-X`, to
+        // the left; the heading is positive to the right.
+        Quat::from_rotation_y(-self.heading)
+    }
+
+    /// Advance the car one step of `dt` seconds at `speed`, with `steer` held:
+    /// `-1` for left, `1` for right, `0` for neither. `half` is the car body's
+    /// half width and half length, which the guardrails stop.
+    pub(crate) fn step(&mut self, steer: f32, speed: f32, half: Vec2, dt: f32) -> Step {
+        let lock = Self::lock(speed);
+
+        // Turn the wheels toward where the driver wants them: the held key's
+        // full lock, or the assist's angle. They turn at a limited rate.
+        let target = if steer != 0.0 {
+            steer.clamp(-1.0, 1.0)
+        } else {
+            self.straightening(speed, lock)
+        };
+        let most = dt / STEER_RAMP_SECONDS;
+        self.wheel += (target - self.wheel).clamp(-most, most);
+
+        // Turn the car, then move it along its new heading.
+        self.heading += speed * (self.wheel * lock).tan() / WHEELBASE * dt;
+        self.offset += speed * self.heading.sin() * dt;
+        let progress = speed * self.heading.cos() * dt;
+
+        let scraping = self.guardrails(half, dt);
+        Step { progress, scraping }
+    }
+
+    /// The wheel position, as a fraction of `lock`, that turns the car back to
+    /// pointing down the road over [`STRAIGHTEN_SECONDS`] at `speed`.
+    fn straightening(&self, speed: f32, lock: f32) -> f32 {
+        let rate = -self.heading / STRAIGHTEN_SECONDS;
+        let angle = (rate * WHEELBASE / speed.max(f32::EPSILON)).atan();
+        (angle / lock).clamp(-1.0, 1.0)
+    }
+
+    /// Keep a car with body `half` (half width, half length) off the
+    /// guardrails, swinging it along a rail it is turned into. Returns the rail
+    /// it is against, if any.
+    fn guardrails(&mut self, half: Vec2, dt: f32) -> Option<Side> {
+        let side = match self.offset.total_cmp(&0.0) {
+            std::cmp::Ordering::Less => Side::Left,
+            _ => Side::Right,
+        };
+        let toward = if side == Side::Right { 1.0 } else { -1.0 };
+        let limit = |heading: f32| GUARDRAIL_X - GUARDRAIL_POST_HALF - reach(half, heading);
+        if self.offset * toward <= limit(self.heading) {
+            return None;
+        }
+        if self.heading * toward > 0.0 {
+            self.heading *= (-dt / SCRAPE_ALIGN_SECONDS).exp();
+        }
+        self.offset = toward * limit(self.heading);
+        Some(side)
+    }
+}
+
+/// How far a car body of `half` (half width, half length) turned to `heading`
+/// reaches across the road from its centre.
+fn reach(half: Vec2, heading: f32) -> f32 {
+    half.x * heading.cos() + half.y * heading.sin().abs()
+}
+
+/// A car's footprint on the road: a box around its centre, turned with it.
+/// The crash test asks whether two footprints overlap.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Footprint {
+    /// The car's centre on the road, as world `(X, Z)`.
+    pub(crate) centre: Vec2,
+    /// Half its width and half its length.
+    pub(crate) half: Vec2,
+    /// Its heading against the road's direction, in radians: positive is
+    /// turned right.
+    pub(crate) heading: f32,
+}
+
+impl Footprint {
+    /// The footprint of a car at world `position`, with body `half`, turned to
+    /// `heading`.
+    pub(crate) fn at(position: Vec3, half: Vec2, heading: f32) -> Self {
+        Self {
+            centre: Vec2::new(position.x, position.z),
+            half,
+            heading,
+        }
+    }
+
+    /// The footprint's own axes in world `(X, Z)`: across it to its right, and
+    /// along it toward its front.
+    fn axes(&self) -> (Vec2, Vec2) {
+        let (sin, cos) = self.heading.sin_cos();
+        (Vec2::new(cos, sin), Vec2::new(sin, -cos))
+    }
+
+    /// How far the footprint reaches from its centre along unit `axis`.
+    fn radius(&self, axis: Vec2) -> f32 {
+        let (across, along) = self.axes();
+        self.half.x * axis.dot(across).abs() + self.half.y * axis.dot(along).abs()
+    }
+
+    /// Whether this footprint overlaps `other`. Two boxes are apart exactly
+    /// when one of their four axes separates them (the separating axis
+    /// theorem); touching edges do not count as overlapping.
+    pub(crate) fn overlaps(&self, other: &Footprint) -> bool {
+        let (a1, a2) = self.axes();
+        let (b1, b2) = other.axes();
+        let between = other.centre - self.centre;
+        [a1, a2, b1, b2]
+            .into_iter()
+            .all(|axis| between.dot(axis).abs() < self.radius(axis) + other.radius(axis))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::{SPEED, SPEED_MAX};
+    use stickshift_core::FIXED_DT;
+
+    /// A car body about the size of the game's: 0.65 by 1.425 half extents.
+    const HALF: Vec2 = Vec2::new(0.65, 1.425);
+    /// Speeds across the run's range, from its start to its cap.
+    const SPEEDS: [f32; 4] = [SPEED, 22.0, 30.0, SPEED_MAX];
+
+    /// Run `car` for `seconds` at `speed` with `steer` held, returning every
+    /// step's report.
+    fn drive(car: &mut CarState, steer: f32, speed: f32, seconds: f32) -> Vec<Step> {
+        let steps = (seconds / FIXED_DT).round() as usize;
+        (0..steps)
+            .map(|_| car.step(steer, speed, HALF, FIXED_DT))
+            .collect()
+    }
+
+    #[test]
+    fn with_no_key_held_the_car_drives_straight_down_the_middle() {
+        let mut car = CarState::default();
+        let steps = drive(&mut car, 0.0, 14.0, 5.0);
+        assert_eq!(car, CarState::default());
+        for step in steps {
+            assert!((step.progress - 14.0 * FIXED_DT).abs() < 1e-6);
+            assert_eq!(step.scraping, None);
+        }
+    }
+
+    #[test]
+    fn a_held_key_turns_the_wheels_over_a_moment_and_the_car_that_way() {
+        for (steer, sign) in [(1.0, 1.0), (-1.0, -1.0)] {
+            let mut car = CarState::default();
+            car.step(steer, 14.0, HALF, FIXED_DT);
+            assert!(
+                car.wheel * sign > 0.0 && car.wheel.abs() < 0.2,
+                "the wheels start to turn, not snap: {}",
+                car.wheel
+            );
+            drive(&mut car, steer, 14.0, STEER_RAMP_SECONDS);
+            assert_eq!(car.wheel, steer, "full lock after the ramp");
+            drive(&mut car, steer, 14.0, 0.2);
+            assert!(car.heading * sign > 0.0, "turned that way");
+            assert!(car.offset * sign > 0.0, "and moving that way");
+        }
+    }
+
+    #[test]
+    fn steering_left_and_right_mirror_each_other() {
+        let (mut left, mut right) = (CarState::default(), CarState::default());
+        for frame in 0..90 {
+            let steer = if frame < 40 { 1.0 } else { 0.0 };
+            left.step(-steer, 20.0, HALF, FIXED_DT);
+            right.step(steer, 20.0, HALF, FIXED_DT);
+            assert!((left.offset + right.offset).abs() < 1e-5);
+            assert!((left.heading + right.heading).abs() < 1e-6);
+        }
+    }
+
+    #[test]
+    fn grip_caps_the_turn_at_every_speed() {
+        for speed in SPEEDS {
+            let lock = CarState::lock(speed);
+            assert!(lock > 0.0 && lock <= MAX_LOCK);
+            let sideways = speed * speed * lock.tan() / WHEELBASE;
+            assert!(
+                sideways <= GRIP + 1e-3,
+                "at {speed} u/s full lock asks {sideways} of the tyres"
+            );
+        }
+        assert!(
+            CarState::lock(45.0) < CarState::lock(14.0),
+            "less lock at speed"
+        );
+        assert_eq!(
+            CarState::lock(1.0),
+            MAX_LOCK,
+            "when slow, the wheels' own limit"
+        );
+    }
+
+    #[test]
+    fn crossing_a_lane_takes_about_as_long_at_any_speed() {
+        // Grip, not speed, sets how fast the car can move across the road, so a
+        // lane change stays possible as the run speeds up.
+        let mut times = Vec::new();
+        for speed in SPEEDS {
+            let mut car = CarState::default();
+            let mut t = 0.0;
+            while car.offset < 3.0 {
+                car.step(1.0, speed, HALF, FIXED_DT);
+                t += FIXED_DT;
+            }
+            times.push(t);
+        }
+        let (fast, slow) = (
+            times.iter().copied().fold(f32::INFINITY, f32::min),
+            times.iter().copied().fold(0.0, f32::max),
+        );
+        assert!(slow < 1.0, "a lane takes {times:?} seconds");
+        assert!(slow < fast * 1.5, "a lane takes {times:?} seconds");
+    }
+
+    #[test]
+    fn let_go_and_the_car_straightens_up_without_swinging_past() {
+        for speed in SPEEDS {
+            let mut car = CarState::default();
+            drive(&mut car, 1.0, speed, 0.3);
+            let turned = car.heading;
+            assert!(turned > 0.0);
+            let mut least = turned;
+            for _ in 0..(1.5 / FIXED_DT) as usize {
+                car.step(0.0, speed, HALF, FIXED_DT);
+                least = least.min(car.heading);
+            }
+            assert!(
+                car.heading.abs() < 0.01 * turned,
+                "at {speed} u/s the car is still turned {}",
+                car.heading
+            );
+            assert!(
+                least > -0.1 * turned,
+                "at {speed} u/s it swung past straight to {least}"
+            );
+            assert!(car.wheel.abs() < 0.01, "and the wheels are straight");
+        }
+    }
+
+    #[test]
+    fn the_guardrail_stops_the_car_and_the_drive_goes_on() {
+        for (steer, side) in [(1.0, Side::Right), (-1.0, Side::Left)] {
+            for speed in SPEEDS {
+                let mut car = CarState::default();
+                let steps = drive(&mut car, steer, speed, 4.0);
+                let inner = GUARDRAIL_X - GUARDRAIL_POST_HALF;
+                assert!(
+                    car.offset.abs() + reach(HALF, car.heading) <= inner + 1e-4,
+                    "the body stays inside the rail"
+                );
+                assert_eq!(steps.last().unwrap().scraping, Some(side));
+                assert!(
+                    steps.iter().all(|s| s.progress > 0.0),
+                    "the car keeps going down the road at {speed} u/s"
+                );
+                // Pressed into the rail, the car runs nearly along it.
+                assert!(
+                    car.heading.abs() < 0.25,
+                    "at {speed} u/s the car is turned {} into the rail",
+                    car.heading
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_car_turned_into_the_rail_swings_along_it() {
+        let mut car = CarState {
+            offset: 3.5,
+            heading: 0.6,
+            wheel: 0.0,
+        };
+        let steps = drive(&mut car, 0.0, 14.0, 0.5);
+        assert!(steps.iter().any(|s| s.scraping == Some(Side::Right)));
+        assert!(car.heading.abs() < 0.05, "still turned {}", car.heading);
+        let inner = GUARDRAIL_X - GUARDRAIL_POST_HALF;
+        assert!(
+            (car.offset + reach(HALF, car.heading) - inner).abs() < 0.05,
+            "running along the rail"
+        );
+    }
+
+    #[test]
+    fn footprints_overlap_only_where_the_bodies_meet() {
+        let car = |x: f32, z: f32, heading: f32| Footprint::at(Vec3::new(x, 0.0, z), HALF, heading);
+        let here = car(0.0, 0.0, 0.0);
+        assert!(here.overlaps(&car(0.0, 0.0, 0.0)), "the same spot");
+        assert!(here.overlaps(&car(1.2, 2.5, 0.0)), "a corner each");
+        assert!(!here.overlaps(&car(1.4, 0.0, 0.0)), "side by side, apart");
+        assert!(!here.overlaps(&car(0.0, -2.9, 0.0)), "one behind the other");
+        assert!(!here.overlaps(&car(3.0, 0.0, 0.0)), "a lane apart");
+
+        // Turned, a car reaches across further: side by side and clear when
+        // straight, its front corner meets the other car when turned toward it.
+        let beside = car(1.4, 0.0, 0.0);
+        assert!(!car(0.0, 0.0, 0.0).overlaps(&beside));
+        assert!(car(0.0, 0.0, 0.4).overlaps(&beside));
+
+        // And the test is the same either way round.
+        for (a, b) in [
+            (car(0.0, 0.0, 0.4), beside),
+            (here, car(1.2, 2.5, 0.0)),
+            (here, car(0.0, -2.9, 0.0)),
+        ] {
+            assert_eq!(a.overlaps(&b), b.overlaps(&a));
+        }
+    }
+}

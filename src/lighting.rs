@@ -65,10 +65,12 @@ impl CarRunner {
         }
         let player = self.player_position();
 
-        // 1. The player's headlights: a beam from each lamp.
+        // 1. The player's headlights: a beam from each lamp, turned with the car.
+        let turn = self.car.rotation();
         lights.extend(self.player_car.headlamps.iter().map(|lamp| {
             beam(
-                player + *lamp,
+                player + turn * *lamp,
+                turn * FORWARD,
                 HEADLIGHT_INTENSITY * night,
                 HEADLIGHT_RANGE,
                 (HEADLIGHT_INNER_DEG, HEADLIGHT_OUTER_DEG),
@@ -99,9 +101,8 @@ impl CarRunner {
         }
 
         // 3. The traffic, nearest first: one beam per car, from between its two
-        //    lamps, fading in far ahead with every other light. The cars all face
-        //    the travel direction, like the player's, so a beam lights the road
-        //    ahead of its car.
+        //    lamps, fading in far ahead with every other light. Traffic drives
+        //    straight down its lane, so a beam lights the road ahead of its car.
         let mut traffic: Vec<(Vec3, usize)> = world
             .query::<(&TransformComponent, &Obstacle, &TrafficVariant)>()
             .iter()
@@ -120,6 +121,7 @@ impl CarRunner {
             if fade > 0.0 {
                 lights.push(beam(
                     at + centre,
+                    FORWARD,
                     TRAFFIC_BEAM_INTENSITY * night * fade,
                     TRAFFIC_BEAM_RANGE,
                     (TRAFFIC_BEAM_INNER_DEG, TRAFFIC_BEAM_OUTER_DEG),
@@ -142,14 +144,14 @@ pub(crate) fn far_fade(player: Vec3, at: Vec3, range: f32) -> f32 {
     1.0 - t * t * (3.0 - 2.0 * t)
 }
 
-/// A headlight beam from `at`, aimed along the travel direction and
+/// A headlight beam from `at`, aimed along the car's level `forward` and
 /// [`HEADLIGHT_PITCH_DEG`] down, with its `(inner, outer)` half angles in
 /// degrees.
-fn beam(at: Vec3, intensity: f32, range: f32, (inner, outer): (f32, f32)) -> Light {
+fn beam(at: Vec3, forward: Vec3, intensity: f32, range: f32, (inner, outer): (f32, f32)) -> Light {
     let (down, ahead) = HEADLIGHT_PITCH_DEG.to_radians().sin_cos();
     Light::spot(
         at,
-        FORWARD * ahead - Vec3::Y * down,
+        forward * ahead - Vec3::Y * down,
         HEADLIGHT_COLOR,
         intensity,
         range,

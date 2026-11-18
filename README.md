@@ -5,7 +5,7 @@ An endless freeway runner on [Stick Shift Engine](https://github.com/parsabee/St
 ![Offramp](docs/images/offramp.gif)
 
 You drive a car forward down a three-lane elevated freeway through a city. Traffic
-streams toward you; dodge it. The road, the traffic, the roadside buildings, the
+streams toward you; steer around it. The road, the traffic, the roadside buildings, the
 guardrails, the streetlights and the terrain are all **streamed** as you go, so the
 run is endless, and the score climbs with distance travelled until you hit something.
 The day moves as you drive, from afternoon through dusk and night to dawn and back.
@@ -60,13 +60,17 @@ WAVs, `font.bin` and its licence `font-OFL.txt`); the baker sources (`asphalt_sr
 
 | Key | Action |
 | --- | --- |
-| `Left` | Move one lane left (one lane per press, clamped at the edge) |
-| `Right` | Move one lane right |
+| `Left` | Steer left, for as long as it is held |
+| `Right` | Steer right, for as long as it is held |
 | `Space` | Start the run from the title screen; replay after a crash |
 | `Escape` | Quit (handled by the engine's windowed entry) |
 
-Lane input is **edge-triggered**: each press moves exactly one lane, so holding a key
-does not glide you across the road. `Space` is only meaningful in the two frozen
+The car drives forward by itself, speeding up as the run goes on, and the arrow keys
+**steer** it: the front wheels turn while a key is held, and the car goes where they
+point. Let go and it straightens up on its own, wherever it is on the road. The faster
+you go, the less the wheels can turn, so a lane change takes about the same half
+second at any speed. The guardrails stop you: you scrape along them and the run goes
+on. Only touching another car ends it. `Space` is only meaningful in the two frozen
 states — it does nothing mid-run.
 
 The HUD shows the live score while you drive, and a centered `GAME OVER` banner with
@@ -103,14 +107,16 @@ One line per module in [`src/`](src), and what it owns:
 | --- | --- |
 | [`main.rs`](src/main.rs) | The binary: CLI parsing, the windowed entry (builds the Metal backend and injects it via a factory), and the `--smoke` oracle. |
 | [`asset_root.rs`](src/asset_root.rs) | Finds the `assets/` directory once at startup (`$OFFRAMP_ASSETS`, an installed `share/offramp/assets`, or the checkout) and joins asset names onto it. |
-| [`config.rs`](src/config.rs) | Every tuning constant, grouped by area — lanes/speed/camera, car fit, asset file names, buildings, guardrail, terrain, the far city band, HUD, the six times of day, night lights, audio mix. No logic. |
+| [`config.rs`](src/config.rs) | Every tuning constant, grouped by area — lanes/speed/camera, car physics, car fit, asset file names, buildings, guardrail, terrain, the far city band, HUD, the six times of day, night lights, audio mix. No logic. |
 | [`rng.rs`](src/rng.rs) | Deterministic randomness: the seeded SplitMix64 lane PRNG, and the independent per-slot hash that picks cosmetic variants (and which buildings light their windows) without perturbing it. |
 | [`assets.rs`](src/assets.rs) | glTF import through `stickshift-assets` (load once, share by handle), the fit transforms that place a model on the road, which parts glow after dark (by material name) and where a car's headlamps are, and the vertex-layout helpers. |
 | [`scenery.rs`](src/scenery.rs) | Procedural geometry built once in `init`: the guardrail segment, the streetlight, and the hill-terrain sheet, packed as raw `[pos,normal,color]` vertex bytes. |
 | [`components.rs`](src/components.rs) | The game-side ECS components (`Obstacle`, `TrafficVariant`, `BuildingVariant`, `WindowLight`, `StreamSlot`, `GuardrailTag`, `StreetlightTag`) and the `PlacedModel` enum. These name game concepts, which is why they live here and not in `stickshift-ecs`. |
 | [`city.rs`](src/city.rs) | The roadside city: where each slot's buildings stand (one pure function the stream and the band share), and the **far city band** that draws the buildings of the slots beyond the streaming edge, real models at their real placements, out to 450 ahead, rising out of the ground at its far end, so a building never pops into view. |
 | [`daytime.rs`](src/daytime.rs) | The time of day: the six phases, the blend between two looks (the sun along its arc, or a fade through darkness between sun and moon), and the driving-time clock. |
-| [`game.rs`](src/game.rs) | `CarRunner`, the `stickshift_core::Game` implementation: lane input, the state machine, the difficulty ramp, scoring, the day clock, streaming, the rebase bookkeeping, collision, and the two sound triggers (music on the start transition, impact on the end of a run). |
+| [`vehicle.rs`](src/vehicle.rs) | The car in motion: a kinematic bicycle model in the road's frame (wheels that turn at a limited rate, grip that narrows full lock at speed, an assist that straightens the car), the guardrails, and the car footprints the crash test compares. |
+| [`autopilot.rs`](src/autopilot.rs) | Built only for the tests and the demo recorder: a driver that plans a lane clear of the traffic ahead and steers there by holding the arrow keys, through the game's own input. |
+| [`game.rs`](src/game.rs) | `CarRunner`, the `stickshift_core::Game` implementation: steering input, the state machine, the difficulty ramp, scoring, the day clock, streaming, the rebase bookkeeping, collision, and the two sound triggers (music on the start transition, impact on the end of a run). |
 | [`lighting.rs`](src/lighting.rs) | The night lights a frame adds: the player's headlight beams, the streetlights and every traffic car's beam, in priority order, fading in far ahead and inside the renderer's light budget. |
 | [`render.rs`](src/render.rs) | The render pass: pushes the time of day's sun and sky and adds the night lights, gathers this frame's transforms from the ECS world, and records the draws grouped by pipeline and texture, with glowing parts emissive after dark. Allocates no GPU resources. |
 | [`hud.rs`](src/hud.rs) | The on-screen HUD: loads the SDF font atlas, and draws the score, the title/game-over banners and the screen washes through the engine's 2D overlay seam. Allocation-free text via `StackStr` + `FontAtlas::layout`. |
