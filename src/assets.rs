@@ -20,48 +20,126 @@ use stickshift_math::glam::{Mat4, Quat, Vec3};
 use stickshift_math::Transform;
 use stickshift_render_api::{ColorSpace, MeshHandle, TextureData, TextureHandle, VertexLayout};
 
-use crate::config::{BUILDING_FOOTPRINT, CAR_BOTTOM, CAR_LEN, CAR_YAW};
+use crate::config::{BUILDING_FOOTPRINT, CAR_BOTTOM, CAR_LEN, CAR_YAW, GLOW_MATERIALS};
 
-/// One drawable piece of an imported car: its `(fitted model matrix, mesh handle,
-/// base-color texture)`. A textured part (`Some`) draws on the textured pipeline
-/// with its texture bound; an untextured part (`None`) draws on the Phong pipeline
-/// with the material base-color the importer packed as its vertex color.
-pub(crate) type CarPart = (Mat4, MeshHandle, Option<TextureHandle>);
+/// What a model part glows as after dark, picked from the name of its material
+/// ([`GLOW_MATERIALS`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Glow {
+    /// Never glows: bodywork, glass, walls, roofs.
+    None,
+    /// A car's headlamps, glowing warm white.
+    Headlamp,
+    /// A car's tail lights, glowing red.
+    TailLight,
+    /// A building's windows, glowing with the building's own brightness.
+    Window,
+}
 
-/// Import a model through the asset cache and return its drawable parts: one
-/// `(fitted model matrix, mesh handle, base-color texture)` per mesh-node. The file is
-/// parsed + its meshes uploaded exactly once; each mesh's decoded
-/// base-color image is uploaded here via `create_texture` (the cache uploads
-/// meshes, not textures). `fit` computes the model→world fit transform from the
-/// scene bounds ([`fit_transform`] for cars, [`building_fit`] for buildings); each
-/// part's stored matrix is `fit × node.world` (kept whole, so a sheared glTF
-/// hierarchy stays exact) and the render pass only composes it with the entity's
-/// placement.
+impl Glow {
+    /// The glow of a part whose material is called `name`.
+    pub(crate) fn of_material(name: Option<&str>) -> Glow {
+        name.and_then(|name| {
+            GLOW_MATERIALS
+                .iter()
+                .find(|(material, _)| *material == name)
+        })
+        .map_or(Glow::None, |(_, glow)| *glow)
+    }
+}
+
+/// One drawable piece of an imported model.
+///
+/// A textured part (`texture` is `Some`) draws on the textured pipeline with its
+/// texture bound; an untextured part draws on the Phong pipeline with the
+/// material base-color the importer packed as its vertex color.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct ModelPart {
+    /// The part's fitted model matrix: `fit × node.world`.
+    pub(crate) local: Mat4,
+    /// The part's uploaded mesh.
+    pub(crate) mesh: MeshHandle,
+    /// The part's base-color texture, if its material has one.
+    pub(crate) texture: Option<TextureHandle>,
+    /// What the part glows as after dark.
+    pub(crate) glow: Glow,
+}
+
+/// An imported model, fitted and uploaded: its parts, and where its headlamps
+/// are.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub(crate) struct Model {
+    /// One part per mesh-node.
+    pub(crate) parts: Vec<ModelPart>,
+    /// The centres of the model's headlamps in its fitted model space (the
+    /// entity's transform places them in the world), left then right: the middle
+    /// of each half of the front (`-Z`) lamps in its headlamp-material parts.
+    /// Empty for a model without headlamps.
+    pub(crate) headlamps: Vec<Vec3>,
+}
+
+#[cfg(test)]
+impl Model {
+    /// The model's parts that glow as `glow`.
+    pub(crate) fn parts_glowing_as(&self, glow: Glow) -> impl Iterator<Item = &ModelPart> {
+        self.parts.iter().filter(move |part| part.glow == glow)
+    }
+}
+
+/// Import a model through the asset cache and return it, fitted and uploaded:
+/// one [`ModelPart`] per mesh-node. The file is parsed + its meshes uploaded
+/// exactly once; each mesh's decoded base-color image is uploaded here via
+/// `create_texture` (the cache uploads meshes, not textures). `fit` computes the
+/// model→world fit transform from the scene bounds ([`fit_transform`] for cars,
+/// [`building_fit`] for buildings); each part's stored matrix is
+/// `fit × node.world` (kept whole, so a sheared glTF hierarchy stays exact) and
+/// the render pass only composes it with the entity's placement. Each part's
+/// material name decides its [`Glow`], and the headlamp parts' geometry places
+/// the model's [`headlamps`](Model::headlamps).
 pub(crate) fn load_model(
     cache: &mut AssetCache,
     renderer: &mut dyn Renderer,
     path: &str,
     fit: fn(&stickshift_assets::SceneAsset) -> Transform,
-) -> Vec<CarPart> {
+) -> Model {
     let asset = cache
         .load(renderer, path)
         .unwrap_or_else(|e| panic!("import model asset {path}: {e}"));
 
     let fit = fit(&asset.scene);
+    let mut headlamp_points = Vec::new();
 
-    asset
+    let parts = asset
         .scene
         .mesh_nodes()
         .map(|(_, node)| {
             let mesh_idx = node
                 .mesh
                 .expect("mesh_nodes yields only mesh-bearing nodes");
+            let mesh = &asset.scene.meshes[mesh_idx];
             let local = fit.to_matrix() * node.world;
-            let handle = asset.mesh_handles[mesh_idx];
+            let mut glow = Glow::of_material(mesh.material_name.as_deref());
+            if glow == Glow::Headlamp {
+                // A fitted car faces `-Z`, so its headlamps are its lamps at negative
+                // `z`. Some models share the headlamp material with lamps at the rear
+                // (the sports car's reverse lights): the front ones still place the
+                // headlight beams, but the part is left unlit, because the chase
+                // camera sits behind every car and its rear lamps would read as white
+                // tail lights.
+                let points: Vec<Vec3> = mesh
+                    .positions
+                    .iter()
+                    .map(|p| local.transform_point3(Vec3::from_array(*p)))
+                    .collect();
+                headlamp_points.extend(points.iter().filter(|p| p.z < 0.0));
+                if points.iter().any(|p| p.z > 0.0) {
+                    glow = Glow::None;
+                }
+            }
             // Upload this mesh's base-color image, if it has one, so the textured
             // pipeline can sample it. A mesh with no texture stays `None` and is
             // drawn on the untextured pipeline.
-            let texture = asset.scene.meshes[mesh_idx].base_color.as_ref().map(|tex| {
+            let texture = mesh.base_color.as_ref().map(|tex| {
                 renderer.create_texture(&TextureData {
                     width: tex.width,
                     height: tex.height,
@@ -69,17 +147,41 @@ pub(crate) fn load_model(
                     color_space: ColorSpace::Srgb,
                 })
             });
-            (local, handle, texture)
+            ModelPart {
+                local,
+                mesh: asset.mesh_handles[mesh_idx],
+                texture,
+                glow,
+            }
         })
+        .collect();
+
+    Model {
+        parts,
+        headlamps: lamp_centres(&headlamp_points),
+    }
+}
+
+/// The centres of a pair of lamps, left then right: the middle of the bounding
+/// box of the points on each side of `x = 0` (a fitted car is centred on it).
+/// A side with no points has no lamp.
+fn lamp_centres(points: &[Vec3]) -> Vec<Vec3> {
+    let centre = |side: &dyn Fn(f32) -> bool| {
+        let (min, max) = points.iter().filter(|p| side(p.x)).fold(
+            (Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY)),
+            |(min, max), p| (min.min(*p), max.max(*p)),
+        );
+        (min.x <= max.x).then(|| (min + max) * 0.5)
+    };
+    [centre(&|x| x < 0.0), centre(&|x| x >= 0.0)]
+        .into_iter()
+        .flatten()
         .collect()
 }
 
-/// Compute the transform that fits a building prefab: a uniform scale so its
-/// horizontal footprint is [`BUILDING_FOOTPRINT`] (height scales with it, keeping
-/// tall/short character), centered in `X`/`Z`, with its **underside at the model
-/// origin** so the spawn transform drops the base onto the ground plane. No
-/// rotation — buildings keep their authored upright orientation.
-pub(crate) fn building_fit(scene: &stickshift_assets::SceneAsset) -> Transform {
+/// The `(min, max)` corners of a scene's world-space bounding box, over every
+/// mesh-node's baked vertices: what the fit functions size and place a model by.
+pub(crate) fn scene_bounds(scene: &stickshift_assets::SceneAsset) -> (Vec3, Vec3) {
     let mut min = Vec3::splat(f32::INFINITY);
     let mut max = Vec3::splat(f32::NEG_INFINITY);
     for (_, node) in scene.mesh_nodes() {
@@ -90,7 +192,16 @@ pub(crate) fn building_fit(scene: &stickshift_assets::SceneAsset) -> Transform {
             max = max.max(w);
         }
     }
+    (min, max)
+}
 
+/// Compute the transform that fits a building prefab: a uniform scale so its
+/// horizontal footprint is [`BUILDING_FOOTPRINT`] (height scales with it, keeping
+/// tall/short character), centered in `X`/`Z`, with its **underside at the model
+/// origin** so the spawn transform drops the base onto the ground plane. No
+/// rotation — buildings keep their authored upright orientation.
+pub(crate) fn building_fit(scene: &stickshift_assets::SceneAsset) -> Transform {
+    let (min, max) = scene_bounds(scene);
     let size = max - min;
     let footprint = size.x.max(size.z).max(f32::EPSILON);
     let scale = BUILDING_FOOTPRINT / footprint;
@@ -110,18 +221,7 @@ pub(crate) fn building_fit(scene: &stickshift_assets::SceneAsset) -> Transform {
 /// its underside at [`CAR_BOTTOM`]. Robust to any model's authored scale /
 /// orientation, since it works from the baked world-space bounds of the geometry.
 pub(crate) fn fit_transform(scene: &stickshift_assets::SceneAsset) -> Transform {
-    // World-space AABB over every mesh-node's baked vertices.
-    let mut min = Vec3::splat(f32::INFINITY);
-    let mut max = Vec3::splat(f32::NEG_INFINITY);
-    for (_, node) in scene.mesh_nodes() {
-        let mesh = &scene.meshes[node.mesh.expect("mesh node has a mesh")];
-        for p in &mesh.positions {
-            let w = node.world.transform_point3(Vec3::from_array(*p));
-            min = min.min(w);
-            max = max.max(w);
-        }
-    }
-
+    let (min, max) = scene_bounds(scene);
     let size = max - min;
     let horizontal = size.x.max(size.z).max(f32::EPSILON);
     let scale = CAR_LEN / horizontal;
@@ -175,14 +275,11 @@ pub(crate) fn load_textured_mesh(
     (mesh, texture)
 }
 
-/// Pick the parts of one of `models` by index, falling back to the first model
-/// when the index is out of range (so a stale/oversized variant never panics).
-pub(crate) fn pick_model(models: &[Vec<CarPart>], i: usize) -> &[CarPart] {
-    models
-        .get(i)
-        .or_else(|| models.first())
-        .map(Vec::as_slice)
-        .unwrap_or(&[])
+/// Pick one of `models` by index, falling back to the first model when the index
+/// is out of range (so a stale/oversized variant never panics). `None` only when
+/// there are no models at all.
+pub(crate) fn pick_model(models: &[Model], i: usize) -> Option<&Model> {
+    models.get(i).or_else(|| models.first())
 }
 
 /// The untextured `[pos,normal,color]` layout (36-byte stride) every procedural

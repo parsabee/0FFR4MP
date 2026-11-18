@@ -22,18 +22,21 @@ use stickshift_ecs::{
 use stickshift_math::glam::{Quat, Vec3};
 use stickshift_math::Transform;
 use stickshift_render_api::{
-    MeshData, MeshHandle, PipelineDescriptor, PipelineHandle, PipelineKind, SunSky, TextureHandle,
+    MeshData, MeshHandle, PipelineDescriptor, PipelineHandle, PipelineKind, TextureHandle,
 };
 use stickshift_scene::{Scene, StreamingConfig};
 
 use crate::asset_root::asset_path;
 use crate::assets::{
-    building_fit, color_layout, fit_transform, load_model, load_textured_mesh, CarPart,
+    building_fit, color_layout, fit_transform, load_model, load_textured_mesh, Model,
 };
-use crate::components::{BuildingVariant, GuardrailTag, Obstacle, TrafficVariant};
+use crate::components::{
+    BuildingVariant, GuardrailTag, Obstacle, StreetlightTag, TrafficVariant, WindowLight,
+};
 use crate::config;
-use crate::rng::{building_for_slot, hash_u64, variant_for_slot, Rng};
-use crate::scenery::{guardrail_geometry, terrain_geometry};
+use crate::daytime::{DayClock, Look, TimeOfDay};
+use crate::rng::{building_for_slot, hash_u64, variant_for_slot, window_light_for_slot, Rng};
+use crate::scenery::{guardrail_geometry, streetlight_geometry, terrain_geometry, Geometry};
 
 /// The offramp game state.
 ///
@@ -81,6 +84,11 @@ pub(crate) struct CarRunner {
     /// `spawn_interval` long, built once and streamed along both road edges. Drawn
     /// on the untextured pipeline (its metal color is baked into the vertices).
     pub(crate) guardrail_mesh: Option<MeshHandle>,
+    /// The streetlight pole-and-arm mesh, built once and streamed along both
+    /// road edges ([`crate::scenery::streetlight_geometry`]).
+    pub(crate) streetlight_mesh: Option<MeshHandle>,
+    /// The streetlight lamp-head mesh, drawn separately so it can glow at night.
+    pub(crate) streetlamp_mesh: Option<MeshHandle>,
     /// The hill-terrain ground mesh — a wide ground surface built once and
     /// drawn camera-locked: a flat valley floor **under** the road and buildings
     /// that rises into hills on both flanks, so the buildings sit on ground and the
@@ -94,20 +102,20 @@ pub(crate) struct CarRunner {
     /// backdrop draw.
     pub(crate) backdrop_texture: Option<TextureHandle>,
     /// The **player** car model, imported once from the CC0 `assets/sports_car.glb`:
-    /// one [`CarPart`] per drawable mesh-node, fit to the road. Uploaded
-    /// once and reused every frame.
-    pub(crate) player_car: Vec<CarPart>,
+    /// one part per drawable mesh-node, fit to the road, plus where its headlamps
+    /// are. Uploaded once and reused every frame.
+    pub(crate) player_car: Model,
     /// The **traffic** car models — the CC0 `assets/{car,car2,police_car}.glb`
     /// ([`crate::config::TRAFFIC_CAR_ASSETS`]). Each obstacle draws one of these,
     /// chosen deterministically per streaming slot ([`variant_for_slot`]). All
     /// uploaded once and shared across every obstacle on screen.
-    pub(crate) traffic_cars: Vec<Vec<CarPart>>,
+    pub(crate) traffic_cars: Vec<Model>,
     /// The roadside **building** prefabs — the CC0 Kenney City Kit models
     /// ([`crate::config::BUILDING_ASSETS`]), imported once and streamed along both
     /// sides of the elevated road. Each streamed building draws one of these,
     /// chosen by a weighted per-slot pick ([`building_for_slot`]); shared across
     /// all instances.
-    pub(crate) buildings: Vec<Vec<CarPart>>,
+    pub(crate) buildings: Vec<Model>,
     /// The chase camera controller that keeps the player framed. It
     /// trails the box from behind and above along the travel axis, with light
     /// smoothing so the follow eases rather than snapping.
@@ -138,6 +146,10 @@ pub(crate) struct CarRunner {
     /// step. Lets tests assert behaviour on the exact frames the world moved
     /// under the camera and the collision test.
     rebased_last_step: bool,
+    /// The time of day ([`crate::daytime`]): the session's clock, advanced by
+    /// driving time only, so it carries on across crashes and stands still on the
+    /// title and game-over screens. Purely cosmetic: it never gates simulation.
+    pub(crate) day: DayClock,
 }
 
 /// The demo's tiny game-state machine: drive until you crash, then replay.
@@ -181,10 +193,12 @@ impl CarRunner {
             road_mesh: None,
             asphalt: None,
             guardrail_mesh: None,
+            streetlight_mesh: None,
+            streetlamp_mesh: None,
             hills_mesh: None,
             backdrop_mesh: None,
             backdrop_texture: None,
-            player_car: Vec::new(),
+            player_car: Model::default(),
             traffic_cars: Vec::new(),
             buildings: Vec::new(),
             chase: ChaseController::new(config::CHASE_DISTANCE, config::CHASE_HEIGHT)
@@ -197,10 +211,23 @@ impl CarRunner {
             fade_remaining: 0.0,
             run_time: 0.0,
             rebased_last_step: false,
+            day: DayClock::new(TimeOfDay::Cycle),
         }
     }
 
-    /// The score derived from the current run's distance (1 point per world unit).
+    /// The same game with the time of day cycling or held at one phase (the
+    /// `--time-of-day` flag). A new game cycles.
+    pub(crate) fn with_time_of_day(mut self, time_of_day: TimeOfDay) -> Self {
+        self.day = DayClock::new(time_of_day);
+        self
+    }
+
+    /// This frame's look: the sun or moon and sky, and how far the night lights
+    /// are on.
+    pub(crate) fn look(&self) -> Look {
+        self.day.look()
+    }
+
     /// The car's forward speed this frame, in world units per second.
     ///
     /// The run gets harder as it goes: the base [`config::SPEED`] is multiplied by
@@ -229,6 +256,7 @@ impl CarRunner {
         self.best.max(0.0) as u64
     }
 
+    /// The score derived from the current run's distance (1 point per world unit).
     pub(crate) fn score(&self) -> u64 {
         self.distance.max(0.0) as u64
     }
@@ -363,11 +391,12 @@ impl CarRunner {
     }
 
     /// Fill one streaming slot with a road tile and, on the obstacle cadence, an
-    /// obstacle in a deterministically-chosen lane.
+    /// obstacle in a deterministically-chosen lane, plus its roadside scenery:
+    /// buildings, guardrails and, on their own cadence, streetlights.
     ///
-    /// Both road and obstacle entities are reported via
+    /// Every entity is reported via
     /// [`SpawnCtx::spawned`](stickshift_scene::SpawnCtx::spawned) so the scene despawns
-    /// them (and the obstacles' physics bodies) once they fall behind the player.
+    /// it (and an obstacle's physics body) once it falls behind the player.
     fn spawn_slot(rng: &mut Rng, tile_depth: f32, cx: &mut stickshift_scene::SpawnCtx<'_>) {
         // Road tile: a wide, flat, dark box centered across all lanes at this slot.
         let road_z = cx.position.z;
@@ -432,9 +461,48 @@ impl CarRunner {
                 }),
                 RenderComponent::cube([0.5, 0.5, 0.5]),
                 BuildingVariant(variant),
+                WindowLight(window_light_for_slot(cx.slot, side)),
                 StaticTag,
             ));
             cx.spawned(building);
+        }
+
+        // Streetlights: along each road edge every `STREETLIGHT_EVERY` slots, the
+        // two sides staggered by half that, standing on the deck outboard of the
+        // guardrails with their arms over the road. The right-hand row stands as
+        // its mesh is built; the left-hand row is turned half a turn so its arm
+        // reaches the other way. Non-colliding decoration, placed by slot alone
+        // (no lane PRNG), so the obstacle world is unchanged by it.
+        for side in 0..2u64 {
+            let stagger = if side == 0 {
+                0
+            } else {
+                config::STREETLIGHT_EVERY / 2
+            };
+            if cx.slot.rem_euclid(config::STREETLIGHT_EVERY) != stagger {
+                continue;
+            }
+            let sign = if side == 0 { -1.0 } else { 1.0 };
+            let facing = if side == 0 {
+                Quat::from_rotation_y(std::f32::consts::PI)
+            } else {
+                Quat::IDENTITY
+            };
+            let streetlight = cx.world.spawn((
+                TransformComponent::new(Transform {
+                    position: Vec3::new(
+                        sign * config::STREETLIGHT_X,
+                        config::GUARDRAIL_DECK_Y,
+                        road_z,
+                    ),
+                    rotation: facing,
+                    ..Transform::identity()
+                }),
+                RenderComponent::cube([0.35, 0.35, 0.37]),
+                StreetlightTag,
+                StaticTag,
+            ));
+            cx.spawned(streetlight);
         }
 
         // Guardrails: a rail + posts segment along each road edge at this
@@ -532,23 +600,13 @@ impl Game for CarRunner {
         self.textured_pipeline =
             Some(renderer.create_pipeline(&PipelineDescriptor::new(PipelineKind::Textured)));
 
-        // Ask the engine for the demo's sun: a summer ~4pm sun low in the
-        // west-northwest, with the sky tuned to match. Pushed **once**, here, rather
-        // than every frame: the seam value is sticky and the backend re-uploads it
-        // per frame, and the demo's time of day never changes. It must be in effect
-        // before the first frame opens, because the sky pass (which draws the sun)
-        // runs as a frame begins. A day/night cycle would push this from `update`
-        // instead — the *choice* of hour is game policy either way, which is why the
-        // numbers live in `config` and the engine only ever sees angles and colours.
-        renderer.set_sun_sky(&SunSky {
-            sun_elevation_deg: config::SUN_ELEVATION_DEG,
-            sun_azimuth_deg: config::SUN_AZIMUTH_DEG,
-            sun_color: config::SUN_COLOR,
-            sun_intensity: config::SUN_INTENSITY,
-            sky_fill: config::SKY_FILL,
-            sky_zenith_color: config::SKY_ZENITH_COLOR,
-            sky_horizon_color: config::SKY_HORIZON_COLOR,
-        });
+        // Ask the engine for the session's opening sun: the summer afternoon a
+        // session starts on (or the fixed time of day). The render pass pushes the
+        // clock's sun again every frame, since the day moves; pushing it here too
+        // means it is in effect before anything is drawn. The *choice* of hour is
+        // game policy, which is why the looks live in `config` and the engine only
+        // ever sees angles and colours.
+        renderer.set_sun_sky(&self.look().sky);
 
         let mut cache = AssetCache::new();
 
@@ -602,6 +660,20 @@ impl Game for CarRunner {
             indices: &gr_indices,
             layout: color_layout(),
         }));
+
+        // Streetlight meshes: built once (a pole and arm, and a lamp head that
+        // glows at night) and streamed along both road edges.
+        let upload = |renderer: &mut dyn stickshift_core::Renderer,
+                      (vertices, indices): Geometry| {
+            renderer.create_mesh(&MeshData {
+                vertices: &vertices,
+                indices: &indices,
+                layout: color_layout(),
+            })
+        };
+        let (pole, lamp) = streetlight_geometry();
+        self.streetlight_mesh = Some(upload(renderer, pole));
+        self.streetlamp_mesh = Some(upload(renderer, lamp));
 
         // Ground terrain sheet: built once, drawn camera-locked — a level
         // valley floor under the road/buildings that climbs into hills on the flanks.
@@ -666,6 +738,9 @@ impl Game for CarRunner {
         // The run's speed ramps with time survived, so advance the run clock
         // first and move at this frame's speed.
         self.run_time += dt;
+        // The time of day moves with driving time only, so it stands still while
+        // the run is frozen and carries on across a crash and a replay.
+        self.day.advance(dt);
         let speed = self.current_speed();
         self.travel += speed * dt;
         self.distance += speed * dt;
@@ -714,15 +789,12 @@ impl Game for CarRunner {
         // car stays framed. Done in `update` (post-rebase) so the camera tracks
         // the same shifted world the draws use.
         //
-        // On a rebase frame the camera must **snap** rather than ease. A rebase
-        // teleports every transform (including the car) by up to a whole
-        // `rebase_threshold`, and the smoothed follow only closes a fraction of
-        // that gap per step — so easing would send the camera hurtling across the
-        // world for a good half-second while it caught up, which reads as the game
-        // glitching out and makes the car unsteerable. The rebase is a coordinate
-        // change, not motion, so the correct response is to move the camera with it.
-        // No rebase special-case here: the camera was already carried through the
-        // coordinate change above, so ordinary smoothing applies every frame.
+        // No rebase special case is needed here. A rebase teleports every transform
+        // (including the car) by up to a whole `rebase_threshold`, and the smoothed
+        // follow only closes a fraction of a gap per step, so chasing the car across
+        // that jump would send the camera hurtling through the world for half a
+        // second. But the camera was already carried through the same coordinate
+        // change above, so the follow sees no jump and ordinary smoothing applies.
         self.chase
             .follow(ctx.camera_mut(), player_pos, config::FORWARD, dt);
 
@@ -749,7 +821,10 @@ impl Game for CarRunner {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::assets::Glow;
+    use crate::daytime::Phase;
     use stickshift_core::headless::Headless;
+    use stickshift_render_api::{Light, LightKind, RecordedDraw, MAX_LIGHTS};
 
     /// Boot a game and tap the start key, leaving it in [`GameState::Playing`] —
     /// the state the gameplay tests below exercise. The demo opens frozen on its
@@ -816,8 +891,27 @@ mod tests {
         );
     }
 
+    /// Boot a game held at `phase` and tap the start key, leaving it
+    /// [`GameState::Playing`] under that phase's look.
+    fn started_at(phase: Phase) -> (CarRunner, Headless) {
+        let mut game = CarRunner::new().with_time_of_day(TimeOfDay::Fixed(phase));
+        let mut h = Headless::new();
+        h.input_mut().press_key(Key::Space);
+        h.run(&mut game, 1);
+        h.input_mut().release_key(Key::Space);
+        assert_eq!(game.state, GameState::Playing);
+        (game, h)
+    }
+
+    /// The draws the next frame records.
+    fn next_frame_draws(game: &mut CarRunner, h: &mut Headless) -> Vec<RecordedDraw> {
+        let before = h.renderer().draw_count();
+        h.run(game, 1);
+        h.renderer().draws()[before..].to_vec()
+    }
+
     #[test]
-    fn init_asks_the_engine_for_a_summer_afternoon_sun() {
+    fn a_session_opens_on_a_summer_afternoon_sun() {
         // the demo's time of day is a *demo* decision pushed through the
         // seam, so it is assertable headlessly — no GPU, no pixels.
         let mut game = CarRunner::new();
@@ -827,8 +921,11 @@ mod tests {
             .sun_sky()
             .expect("init pushes the demo's sun across the seam");
 
-        assert_eq!(sun.sun_elevation_deg, config::SUN_ELEVATION_DEG);
-        assert_eq!(sun.sun_azimuth_deg, config::SUN_AZIMUTH_DEG);
+        assert_eq!(
+            sun,
+            config::AFTERNOON.sky,
+            "a session opens in the afternoon"
+        );
         // A summer 4pm sun: 30-35 degrees up, from the west (270 +/- ~20).
         assert!((30.0..=35.0).contains(&sun.sun_elevation_deg));
         assert!((250.0..=290.0).contains(&sun.sun_azimuth_deg));
@@ -853,6 +950,336 @@ mod tests {
             d.y < 0.0,
             "light travels downward, so the sun is above the horizon"
         );
+    }
+
+    #[test]
+    fn every_frame_pushes_the_clocks_sun() {
+        // The day moves, so the sun is pushed every frame, not once: whatever the
+        // renderer holds after a frame is the look the clock was at for it.
+        let (mut game, mut h) = started();
+        for _ in 0..5 {
+            h.run(&mut game, 1);
+            assert_eq!(h.renderer().sun_sky(), Some(game.look().sky));
+        }
+        let (mut game, mut h) = started_at(Phase::Night);
+        h.run(&mut game, 1);
+        assert_eq!(h.renderer().sun_sky(), Some(config::NIGHT.sky));
+    }
+
+    #[test]
+    fn the_day_moves_only_while_driving_and_carries_across_a_crash() {
+        // The title screen holds the opening look.
+        let mut game = CarRunner::new();
+        let mut h = Headless::new();
+        let opening = game.day.seconds();
+        h.run(&mut game, 30);
+        assert_eq!(
+            game.day.seconds(),
+            opening,
+            "the title screen holds the time"
+        );
+
+        // A run moves the day on by exactly its driving time...
+        let (mut game, mut h) = drive_to_game_over();
+        let at_crash = game.day.seconds();
+        assert!(
+            (at_crash - opening - game.run_time).abs() < 1e-3,
+            "the day moved {} s over a {} s run",
+            at_crash - opening,
+            game.run_time
+        );
+
+        // ...stands still under the game-over banner...
+        h.run(&mut game, 300);
+        assert_eq!(
+            game.day.seconds(),
+            at_crash,
+            "the game-over screen holds the time"
+        );
+
+        // ...and carries on from there on a replay, rather than starting over.
+        h.input_mut().press_key(Key::Space);
+        h.run(&mut game, 1);
+        h.input_mut().release_key(Key::Space);
+        h.run(&mut game, 30);
+        assert!(
+            game.day.seconds() > at_crash,
+            "the replay carried the day on from the crash"
+        );
+        assert!(
+            game.run_time < game.day.seconds() - opening,
+            "the run clock restarted; the day did not"
+        );
+    }
+
+    #[test]
+    fn every_car_has_headlamps_and_tail_lights_and_the_buildings_have_windows() {
+        // The glowing parts are picked out by their material names, so this pins
+        // the committed models' names to what `config::GLOW_MATERIALS` expects.
+        let mut game = CarRunner::new();
+        let _h = stickshift_core::headless::run(&mut game, 0);
+
+        // The sports car's headlamp material also covers its reverse lights at the
+        // back, which would read as white tail lights from the chase camera, so
+        // that part stays unlit; its front lamps still place its headlight beams.
+        assert_eq!(game.player_car.parts_glowing_as(Glow::Headlamp).count(), 0);
+        for (name, car) in config::TRAFFIC_CAR_ASSETS.iter().zip(&game.traffic_cars) {
+            assert!(
+                car.parts_glowing_as(Glow::Headlamp).count() > 0,
+                "{name} headlamps"
+            );
+        }
+
+        let cars = std::iter::once((&config::PLAYER_CAR_ASSET, &game.player_car))
+            .chain(config::TRAFFIC_CAR_ASSETS.iter().zip(&game.traffic_cars));
+        for (name, car) in cars {
+            assert!(
+                car.parts_glowing_as(Glow::TailLight).count() > 0,
+                "{name} tail lights"
+            );
+            // Two lamps, left and right of centre, at the front (`-Z`) of the car.
+            let [left, right] = car.headlamps[..] else {
+                panic!("{name} has {} headlamps, not two", car.headlamps.len());
+            };
+            assert!(left.x < 0.0 && right.x > 0.0, "{name}: {left} and {right}");
+            for lamp in [left, right] {
+                assert!(
+                    lamp.z < -config::CAR_LEN * 0.3,
+                    "{name}: lamp {lamp} is at the front"
+                );
+            }
+        }
+
+        for (name, building) in config::BUILDING_ASSETS.iter().zip(&game.buildings) {
+            let windows = building.parts_glowing_as(Glow::Window).count();
+            if *name == "low_a.glb" {
+                assert_eq!(windows, 0, "{name} is a windowless block");
+            } else {
+                assert!(windows > 0, "{name} has windows");
+            }
+        }
+    }
+
+    #[test]
+    fn nothing_is_despawned_while_its_light_or_shadow_can_still_reach_the_view() {
+        // Where the bottom edge of the view meets a plane at height `y`, measured
+        // behind the player: anything lit or shaded on that plane ahead of there
+        // is on screen.
+        let (mut game, mut h) = started();
+        h.run(&mut game, 60);
+        let camera = h.camera();
+        let half = camera.fov_y() / 2.0;
+        let edge = [half, -half]
+            .map(|a| Quat::from_axis_angle(camera.right(), a) * camera.forward())
+            .into_iter()
+            .min_by(|a, b| a.y.total_cmp(&b.y))
+            .expect("two edges");
+        let eye = camera.position();
+        let player = game.player_position();
+        let visible_from = |y: f32| (eye + edge * ((y - eye.y) / edge.y)).z - player.z;
+        let deck = config::GUARDRAIL_DECK_Y;
+
+        // A traffic car lights the deck out to its beam's reach ahead of its
+        // lamps, which are at most half a car ahead of its centre.
+        let beam = config::TRAFFIC_BEAM_RANGE + config::CAR_LEN / 2.0;
+
+        // A building's shadow reaches forward over a plane by its height above
+        // that plane, over the tangent of the light's elevation, times how much of
+        // the light comes from behind. The tallest building, at the worst moment
+        // of the day while the light is up:
+        let tallest = config::BUILDING_ASSETS
+            .iter()
+            .map(|name| {
+                let scene = stickshift_assets::import_gltf(asset_path(name)).expect(name);
+                let (min, max) = crate::assets::scene_bounds(&scene);
+                (max.y - min.y) * crate::assets::building_fit(&scene).scale.y
+            })
+            .fold(0.0, f32::max);
+        let worst_reach_per_height = (0..config::DAY_CYCLE_SECONDS as u32)
+            .map(|s| crate::daytime::look_at(s as f32).sky)
+            .filter(|sky| sky.sun_intensity >= 0.05 && sky.toward_sun().y > 0.0)
+            .map(|sky| sky.toward_sun().z.max(0.0) / sky.toward_sun().y)
+            .fold(0.0, f32::max);
+        let top = config::GROUND_Y + tallest;
+        let deck_shadow = (top - deck) * worst_reach_per_height;
+        let ground_shadow = tallest * worst_reach_per_height;
+
+        let needed = (visible_from(deck) + beam.max(deck_shadow))
+            .max(visible_from(config::GROUND_Y) + ground_shadow);
+        println!(
+            "visible from {:.1} behind; beam {beam:.1}; shadow {deck_shadow:.1} on the deck, \
+             {ground_shadow:.1} on the ground; needed {needed:.1}",
+            visible_from(deck)
+        );
+        assert!(
+            config::DESPAWN_BEHIND >= needed,
+            "entities despawn {} behind the car, but a light or shadow from {needed:.1} behind \
+             still reaches the view",
+            config::DESPAWN_BEHIND
+        );
+    }
+
+    #[test]
+    fn streetlights_stand_on_both_edges_alternating_every_twelve_units() {
+        let mut game = CarRunner::new();
+        let h = stickshift_core::headless::run(&mut game, 0);
+        let mut poles: Vec<Transform> = h
+            .world()
+            .query::<(&TransformComponent, &StreetlightTag)>()
+            .iter()
+            .map(|(_, (t, _))| t.transform)
+            .collect();
+        assert!(poles.len() >= 10, "{} streetlights streamed", poles.len());
+        poles.sort_by(|a, b| a.position.z.total_cmp(&b.position.z));
+
+        let spacing = h.scene().config().spawn_interval * (config::STREETLIGHT_EVERY / 2) as f32;
+        for pair in poles.windows(2) {
+            let (a, b) = (pair[0].position, pair[1].position);
+            assert!((b.z - a.z - spacing).abs() < 1e-3, "poles {a} and {b}");
+            assert!(a.x.signum() != b.x.signum(), "the sides alternate");
+        }
+        let lamp = crate::scenery::streetlamp_position();
+        for pole in &poles {
+            assert_eq!(pole.position.x.abs(), config::STREETLIGHT_X);
+            assert_eq!(pole.position.y, config::GUARDRAIL_DECK_Y, "on the deck");
+            // The lamp hangs over the outer lane, inboard of its pole.
+            let at = pole.to_matrix().transform_point3(lamp);
+            assert!(
+                at.x.abs() > config::LANE_WIDTH && at.x.abs() < config::STREETLIGHT_X,
+                "lamp at {at} for a pole at {}",
+                pole.position
+            );
+        }
+    }
+
+    #[test]
+    fn night_lights_the_road_and_day_does_not() {
+        let (mut game, mut h) = started_at(Phase::Night);
+        h.run(&mut game, 30);
+        let lights = h.renderer().lights().to_vec();
+        assert!(
+            lights.len() <= MAX_LIGHTS,
+            "{} lights is over the frame budget",
+            lights.len()
+        );
+        assert!(
+            lights.iter().all(Light::is_valid),
+            "every light is one the backend draws"
+        );
+
+        // The player's own headlights come first: at the front of the car, aimed
+        // ahead along the road and a little down.
+        let player = game.player_position();
+        for light in &lights[..2] {
+            let LightKind::Spot { direction, .. } = light.kind else {
+                panic!("a headlight is a spot light: {light:?}");
+            };
+            assert!(
+                direction.z < 0.0 && direction.y < 0.0,
+                "aimed ahead and down"
+            );
+            let offset = light.position - player;
+            assert!(
+                offset.z < 0.0 && offset.x.abs() < 1.5,
+                "at the car's front: {offset}"
+            );
+        }
+
+        // Then the streetlights, shining straight down, and traffic headlights.
+        let downward = lights
+            .iter()
+            .filter(
+                |l| matches!(l.kind, LightKind::Spot { direction, .. } if direction == Vec3::NEG_Y),
+            )
+            .count();
+        assert!(downward >= 8, "{downward} streetlights lit");
+        let traffic = lights.len() - 2 - downward;
+        assert_eq!(
+            traffic,
+            config::LIT_TRAFFIC_CARS,
+            "one beam each for the nearest traffic"
+        );
+
+        let (mut game, mut h) = started_at(Phase::Noon);
+        h.run(&mut game, 30);
+        assert!(h.renderer().lights().is_empty(), "no lights by day");
+    }
+
+    #[test]
+    fn no_night_light_reaches_the_skyline_backdrop() {
+        // A light reaching the billboard paints a streak on it. Far ahead, the
+        // lights fade out by where their reach ends, gone well short of it.
+        let (mut game, mut h) = started_at(Phase::Night);
+        let (mut faded, mut far_poles) = (0, 0);
+        for _ in 0..8 {
+            h.run(&mut game, 25);
+            let player = game.player_position();
+            for light in h.renderer().lights() {
+                let reach = (light.position - player).dot(config::FORWARD) + light.range;
+                assert!(
+                    reach < config::NIGHT_LIGHT_FADE_END,
+                    "a light reaches {reach:.1} ahead, past the fade and toward the backdrop \
+                     at {}",
+                    config::BACKDROP_DIST
+                );
+                let streetlight = matches!(
+                    light.kind,
+                    LightKind::Spot { direction, .. } if direction == Vec3::NEG_Y
+                );
+                if reach > config::NIGHT_LIGHT_FADE_START && streetlight {
+                    assert!(
+                        light.intensity < config::STREETLIGHT_INTENSITY,
+                        "fading out"
+                    );
+                    faded += 1;
+                }
+            }
+            // Streetlights stand all the way out to the spawn edge; the far ones
+            // are streamed but unlit.
+            let lamp = crate::scenery::streetlamp_position();
+            far_poles += h
+                .world()
+                .query::<(&TransformComponent, &StreetlightTag)>()
+                .iter()
+                .filter(|(_, (t, _))| {
+                    let at = t.transform.to_matrix().transform_point3(lamp);
+                    (at - player).dot(config::FORWARD) + config::STREETLIGHT_RANGE
+                        >= config::NIGHT_LIGHT_FADE_END
+                })
+                .count();
+        }
+        assert!(
+            faded > 0,
+            "some streetlights were caught partway through the fade"
+        );
+        assert!(far_poles > 0, "some streetlights stood beyond the fade");
+    }
+
+    #[test]
+    fn after_dark_lamps_windows_and_streetlights_glow_and_by_day_nothing_does() {
+        let (mut game, mut h) = started_at(Phase::Noon);
+        let day = next_frame_draws(&mut game, &mut h);
+        assert!(
+            day.iter().all(|d| d.material.emissive == [0.0; 3]),
+            "nothing glows by day"
+        );
+
+        let (mut game, mut h) = started_at(Phase::Night);
+        let night = next_frame_draws(&mut game, &mut h);
+        let glowing = |glow: [f32; 3]| night.iter().filter(|d| d.material.emissive == glow).count();
+        assert!(glowing(config::HEADLAMP_GLOW) > 0, "headlamps glow");
+        assert!(glowing(config::TAIL_LIGHT_GLOW) > 0, "tail lights glow");
+        assert!(glowing(config::STREETLAMP_GLOW) > 0, "streetlamps glow");
+        // Windows glow with their building's own brightness, so match the hue.
+        let window = Vec3::from(config::WINDOW_GLOW).normalize();
+        let lit_windows = night
+            .iter()
+            .filter(|d| {
+                let e = Vec3::from(d.material.emissive);
+                e != Vec3::ZERO && e.normalize().abs_diff_eq(window, 1e-4)
+            })
+            .count();
+        assert!(lit_windows > 0, "some buildings have their windows lit");
     }
 
     #[test]
@@ -1099,7 +1526,7 @@ mod tests {
     #[test]
     fn the_camera_stays_with_the_car_across_a_rebase() {
         // A floating-origin rebase teleports every transform by up to a whole
-        // `rebase_threshold`. The smoothed chase camera must snap with it: easing
+        // `rebase_threshold`. The smoothed chase camera must move with it: easing
         // across a ~1000-unit jump would send the camera flying through the world
         // for half a second, which reads as the game glitching out mid-run.
         let (mut game, mut h) = started();
@@ -1433,15 +1860,24 @@ mod tests {
         // long run that keeps moving (replaying after every crash) and crosses
         // floating-origin rebases.
         let (mut game, mut h) = started();
+        let step = |game: &mut CarRunner, h: &mut Headless| {
+            if game.state == GameState::GameOver {
+                h.input_mut().press_key(Key::Space);
+                h.run(game, 1);
+                h.input_mut().release_key(Key::Space);
+            }
+            h.run(game, 1);
+        };
+        // The count to hold flat is the full window's: at the start nothing is
+        // behind the car yet, so drive until the stretch behind it has filled.
+        let window_full = config::DESPAWN_BEHIND + 2.0 * h.scene().config().spawn_interval;
+        while game.travel < window_full {
+            step(&mut game, &mut h);
+        }
         let entities_at_start = h.scene().world().len() as usize;
         let (mut rebases, mut max_entities, mut max_obstacles, mut max_bodies) = (0, 0, 0, 0);
         for _ in 0..5000 {
-            if game.state == GameState::GameOver {
-                h.input_mut().press_key(Key::Space);
-                h.run(&mut game, 1);
-                h.input_mut().release_key(Key::Space);
-            }
-            h.run(&mut game, 1);
+            step(&mut game, &mut h);
             rebases += u32::from(game.rebased_last_step);
             max_entities = max_entities.max(h.scene().world().len() as usize);
             let obstacles = h.scene().world().query::<&Obstacle>().iter().count();

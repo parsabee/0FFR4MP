@@ -6,10 +6,15 @@
 //! camera framing, asset placement) easy to find and retune without hunting
 //! through game logic, asset loading, or procedural geometry. Nothing here is
 //! read from the engine — these are purely game-side numbers the demo's own
-//! code (`game.rs`, `assets.rs`, `scenery.rs`, `render.rs`) consumes.
+//! code (`game.rs`, `daytime.rs`, `assets.rs`, `scenery.rs`, `lighting.rs`,
+//! `render.rs`) consumes.
 
 use stickshift_core::Volume;
 use stickshift_math::glam::Vec3;
+use stickshift_render_api::SunSky;
+
+use crate::assets::Glow;
+use crate::daytime::{Body, Look, Phase};
 
 // ---------------------------------------------------------------------------
 // Lanes / speed / chase camera
@@ -91,10 +96,18 @@ pub(crate) const CAMERA_FAR: f32 = 300.0;
 /// (the render backend's default, which clears to 105 and is ~98% opaque at 165
 /// view depth).
 pub(crate) const SPAWN_AHEAD: f32 = 180.0;
-/// How far behind the car a streamed entity may fall before it is despawned. The
-/// engine default: the camera trails [`CHASE_DISTANCE`] (12) behind and looks
-/// forward and down, so nothing further back is ever in view.
-pub(crate) const DESPAWN_BEHIND: f32 = 12.0;
+/// How far behind the car a streamed entity may fall before it is despawned.
+///
+/// Not just past the camera, which trails [`CHASE_DISTANCE`] (12) behind: an
+/// entity out of view can still reach into it, and despawning it then makes
+/// what it reaches vanish on screen. A traffic car behind the camera lights the
+/// road ahead of it with its beam, and with the sun or moon behind the car a
+/// building behind the camera throws its shadow forward over the road. So an
+/// entity stays until neither can reach the bottom of the view: the test
+/// `nothing_is_despawned_while_its_light_or_shadow_can_still_reach_the_view`
+/// works out that distance from the camera, the day's sun path, the tallest
+/// building and the beam's reach, and holds this to it.
+pub(crate) const DESPAWN_BEHIND: f32 = 40.0;
 
 // The draw-distance layering, checked at compile time: new slots fill in behind
 // the backdrop, the ground runs on under it, and the far plane (measured from the
@@ -298,71 +311,265 @@ pub(crate) const HUD_FADE_SECONDS: f32 = 0.75;
 pub(crate) const HUD_BLACK_COLOR: [f32; 4] = [0.0, 0.0, 0.0, 1.0];
 
 // ---------------------------------------------------------------------------
-// Sun and sky
+// Time of day
 // ---------------------------------------------------------------------------
 //
-// A **summer afternoon, about 4pm**. This is the demo's *choice*: the engine only
-// accepts physical parameters (`stickshift_render_api::SunSky` — an elevation/azimuth
-// pair, colours, intensities), so "what time is it in this game" is game policy and
-// lives here. The demo pushes it once in `init`; the seam value is sticky and the
-// backend re-uploads it every frame.
+// The day is six looks, each held for a minute of driving and then blended into
+// the next, so a full day and night takes eight minutes (see `daytime`). Each look
+// is the demo's *choice*: the engine only accepts physical parameters
+// (`stickshift_render_api::SunSky`: an elevation/azimuth pair, colours,
+// intensities), so "what time is it in this game" is game policy and lives here.
 //
 // Azimuth follows the seam's convention: a compass bearing with `-Z` as north and
-// `+X` as east — which happens to make it readable for this demo, since the car
-// drives north along [`FORWARD`] (`-Z`).
+// `+X` as east. The car drives north along [`FORWARD`] (`-Z`), so a summer sun
+// rises off its right flank (east-northeast), passes behind it at noon (south) and
+// sets off its left (west-northwest). The sun's looks are listed along that arc
+// with their azimuths increasing, so a blend between two of them never wraps.
+// A look's angles are where the sun stands as its phase *begins*: through the
+// phase it moves on toward the next look's at a steady pace (`daytime::sun_path`),
+// while the colours hold and then blend.
+//
+// Colours are linear RGB. The horizon colour is load-bearing beyond the sky: the
+// distance fog blends toward it, so it is also the colour the streaming spawn edge,
+// the far hills and the base of the skyline backdrop dissolve into.
 
-/// Sun height above the horizon, in degrees.
+/// How long the clock holds each phase's look, in seconds of driving.
+pub(crate) const DAY_PHASE_HOLD_SECONDS: f32 = 60.0;
+/// How long the clock then takes to blend that look into the next phase's.
+pub(crate) const DAY_PHASE_BLEND_SECONDS: f32 = 20.0;
+/// One phase: its hold, then its blend into the next.
+pub(crate) const DAY_PHASE_SECONDS: f32 = DAY_PHASE_HOLD_SECONDS + DAY_PHASE_BLEND_SECONDS;
+/// A full day and night: six phases, eight minutes of driving.
+pub(crate) const DAY_CYCLE_SECONDS: f32 = Phase::ALL.len() as f32 * DAY_PHASE_SECONDS;
+/// The phase a session opens on: the summer afternoon the demo was first tuned
+/// for, so a session starts on the look it always had, with dusk and night next.
+pub(crate) const START_PHASE: Phase = Phase::Afternoon;
+
+/// **Dawn**: the sun just up in the east-northeast, off the car's right, low and
+/// pale gold. Cooler than dusk: a rose-lavender horizon under a soft blue sky,
+/// with a little more sky fill, since the air is clearer in the morning. The
+/// night lights are going out.
+pub(crate) const DAWN: Look = Look {
+    sky: SunSky {
+        sun_elevation_deg: 5.0,
+        sun_azimuth_deg: 62.0,
+        sun_color: [1.0, 0.72, 0.54],
+        sun_intensity: 0.8,
+        sky_fill: 0.2,
+        sky_zenith_color: [0.22, 0.26, 0.48],
+        sky_horizon_color: [0.80, 0.62, 0.66],
+    },
+    body: Body::Sun,
+    night: 0.3,
+};
+
+/// **Morning**, about 9am: the sun climbing in the east-southeast, off the car's
+/// right and a little behind. Crisp, nearly white light under a clear sky.
+pub(crate) const MORNING: Look = Look {
+    sky: SunSky {
+        sun_elevation_deg: 34.0,
+        sun_azimuth_deg: 105.0,
+        sun_color: [1.0, 0.95, 0.86],
+        sun_intensity: 1.1,
+        sky_fill: 0.22,
+        sky_zenith_color: [0.10, 0.26, 0.55],
+        sky_horizon_color: [0.64, 0.70, 0.78],
+    },
+    body: Body::Sun,
+    night: 0.0,
+};
+
+/// **Noon**: a high summer sun due south, behind the car, so shadows are short
+/// and fall ahead of what casts them. The brightest, whitest look of the day.
+pub(crate) const NOON: Look = Look {
+    sky: SunSky {
+        sun_elevation_deg: 66.0,
+        sun_azimuth_deg: 180.0,
+        sun_color: [1.0, 0.99, 0.95],
+        sun_intensity: 1.2,
+        sky_fill: 0.24,
+        sky_zenith_color: [0.08, 0.24, 0.58],
+        sky_horizon_color: [0.60, 0.68, 0.80],
+    },
+    body: Body::Sun,
+    night: 0.0,
+};
+
+/// **Afternoon**, about 4pm: the look the demo was first tuned for, and the one a
+/// session opens on ([`START_PHASE`]).
 ///
-/// At 4pm in high summer the sun is well past its peak but nowhere near setting —
-/// still high enough to light the road deck and the tops of the buildings, low
-/// enough that the car and the guardrails throw their shading sideways. Below ~25°
-/// it starts reading as golden hour (which this is not); above ~40° it flattens
-/// back toward noon.
-pub(crate) const SUN_ELEVATION_DEG: f32 = 32.0;
+/// - **32° up**: well past its peak but nowhere near setting, high enough to light
+///   the road deck and the tops of the buildings, low enough that the car and the
+///   guardrails throw their shading sideways. Below ~25° it reads as golden hour;
+///   above ~40° it flattens back toward noon.
+/// - **284°**, a touch north of due west: off the car's left flank and slightly
+///   ahead, so the road catches it, the left sides of the buildings are lit and
+///   their right sides fall into sky fill. The sun disc itself is not in frame: the
+///   chase camera pitches down, so the visible sky stops a couple of degrees above
+///   the horizon.
+/// - A **gentle** warm white: 4pm summer light is still close to white, so only the
+///   blue (and a sliver of green) is trimmed.
+/// - Intensity slightly over `1.0`, so the road and the car's upper surfaces sit
+///   near the top of the tonemap's shoulder and the scene reads bright.
+/// - **Sky fill 0.22** against that sun leaves a face the sun misses at ~19% of a
+///   lit one: a deep but not black shadow side, as in open sunlight.
+/// - The horizon is a bright, faintly warm haze close to the engine's own default
+///   (`0.55, 0.62, 0.72`), because the backdrop stands in front of it and the two
+///   have to meet without a seam.
+pub(crate) const AFTERNOON: Look = Look {
+    sky: SunSky {
+        sun_elevation_deg: 32.0,
+        sun_azimuth_deg: 284.0,
+        sun_color: [1.0, 0.96, 0.88],
+        sun_intensity: 1.15,
+        sky_fill: 0.22,
+        sky_zenith_color: [0.11, 0.27, 0.56],
+        sky_horizon_color: [0.62, 0.67, 0.74],
+    },
+    body: Body::Sun,
+    night: 0.0,
+};
 
-/// Sun bearing, in degrees: 284° is a touch north of due west (270°), which is
-/// where a summer sun sits mid-afternoon at temperate latitudes.
-///
-/// The car drives north, so this puts the sun off its **left** flank and slightly
-/// ahead: the road surface catches it, the left sides of the buildings are lit and
-/// their right sides fall into sky fill, which is what makes the street read as
-/// three-dimensional. Note the sun disc itself is not in frame — the chase camera
-/// pitches down to frame the road, so the visible sky stops a couple of degrees
-/// above the horizon, far below a 32° sun.
-pub(crate) const SUN_AZIMUTH_DEG: f32 = 284.0;
+/// **Dusk**: the sun about to set in the west-northwest, off the car's left, low
+/// and deep orange-red, the sky darkening to violet overhead above a burning
+/// horizon. Warmer and darker than dawn. The night lights are coming on.
+pub(crate) const DUSK: Look = Look {
+    sky: SunSky {
+        sun_elevation_deg: 4.0,
+        sun_azimuth_deg: 296.0,
+        sun_color: [1.0, 0.42, 0.18],
+        sun_intensity: 0.75,
+        sky_fill: 0.15,
+        sky_zenith_color: [0.13, 0.10, 0.26],
+        sky_horizon_color: [0.90, 0.42, 0.24],
+    },
+    body: Body::Sun,
+    night: 0.5,
+};
 
-/// Linear RGB of the sunlight: a **gentle** warm white.
-///
-/// 4pm summer light is still close to white — the strong orange cast belongs to the
-/// last half hour before sunset. So this only trims the blue channel (and a sliver
-/// of green), enough to read as afternoon against the blue sky fill without turning
-/// the asphalt sepia.
-pub(crate) const SUN_COLOR: [f32; 3] = [1.0, 0.96, 0.88];
+/// **Night**: the moon stands in the sun's slot, high in the south-southwest, dim
+/// and cool, so the city keeps its shape against a near-black navy sky. The road
+/// is lit by the night lights, at full strength.
+pub(crate) const NIGHT: Look = Look {
+    sky: SunSky {
+        sun_elevation_deg: 38.0,
+        sun_azimuth_deg: 200.0,
+        sun_color: [0.55, 0.66, 1.0],
+        sun_intensity: 0.10,
+        sky_fill: 0.045,
+        sky_zenith_color: [0.004, 0.007, 0.02],
+        sky_horizon_color: [0.02, 0.026, 0.045],
+    },
+    body: Body::Moon,
+    night: 1.0,
+};
 
-/// Direct sun strength. Slightly over `1.0` so the road and the car's upper
-/// surfaces sit near the top of the tonemap's shoulder and the scene reads *bright*,
-/// not merely lit.
-pub(crate) const SUN_INTENSITY: f32 = 1.15;
+// ---------------------------------------------------------------------------
+// Night lights
+// ---------------------------------------------------------------------------
+//
+// Every glow and light below is at its full strength at night and is scaled by
+// the look's `night` level, which is 0 in daylight, so the lights come up through
+// dusk and go out through dawn.
 
-/// Ambient **sky fill**. Against [`SUN_INTENSITY`] this leaves a face the sun
-/// misses at ~19% of a fully lit one — a deep but not black shadow side, which is
-/// what open sunlight actually looks like. The earlier 0.6-vs-0.8 balance left
-/// it at 43%, and the whole scene read overcast.
-pub(crate) const SKY_FILL: f32 = 0.22;
+/// The materials that glow after dark, by the name the model's author gave them
+/// (`MeshAsset::material_name`), and what each glows as. The Quaternius cars name
+/// their lamps `Headlights` and `TailLights` (the sports car's rear lamp is
+/// `BrakeLight`); the Kenney buildings name their glass `window`.
+pub(crate) const GLOW_MATERIALS: [(&str, Glow); 4] = [
+    ("Headlights", Glow::Headlamp),
+    ("TailLights", Glow::TailLight),
+    ("BrakeLight", Glow::TailLight),
+    ("window", Glow::Window),
+];
 
-/// Linear RGB of the sky at the zenith: a deep summer blue, a little richer than
-/// the engine default now that the sun is doing more of the work.
-pub(crate) const SKY_ZENITH_COLOR: [f32; 3] = [0.11, 0.27, 0.56];
+/// Emissive colour of a car's headlamps. Well over `1.0`, so after the tonemap
+/// they read as light sources rather than white paint.
+pub(crate) const HEADLAMP_GLOW: [f32; 3] = [4.0, 3.7, 3.2];
+/// Emissive colour of a car's tail lights.
+pub(crate) const TAIL_LIGHT_GLOW: [f32; 3] = [3.0, 0.12, 0.06];
+/// Emissive colour of a lit building's windows, before its own brightness
+/// ([`WINDOW_LIGHT_RANGE`]): warm interior light.
+pub(crate) const WINDOW_GLOW: [f32; 3] = [1.6, 1.15, 0.62];
+/// Share of buildings, in percent, whose windows stay dark all night.
+pub(crate) const DARK_WINDOWS_PERCENT: u64 = 25;
+/// How dim and how bright a lit building's windows get, as multiples of
+/// [`WINDOW_GLOW`]; each building picks its own from its streaming slot. A
+/// building's windows are one part, so they all light together.
+pub(crate) const WINDOW_LIGHT_RANGE: (f32, f32) = (0.55, 1.3);
 
-/// Linear RGB of the sky at the horizon — a bright, faintly warm afternoon haze.
-///
-/// This one is load-bearing beyond the sky: the distance fog blends *toward* it,
-/// so it is also the colour the streaming spawn edge, the far end
-/// of the hill terrain, and the base of the skyline billboard all dissolve
-/// into. Kept deliberately close to the engine's own default (`0.55, 0.62, 0.72`) —
-/// a touch brighter and warmer for the afternoon sun — because the backdrop stands
-/// in front of it and the two have to meet without a seam.
-pub(crate) const SKY_HORIZON_COLOR: [f32; 3] = [0.62, 0.67, 0.74];
+/// Linear RGB of a headlight beam: a warm white.
+pub(crate) const HEADLIGHT_COLOR: [f32; 3] = [1.0, 0.92, 0.80];
+/// Brightness of one of the player's two headlight beams (see
+/// `stickshift_render_api::Light`). A beam meets the road at a grazing angle, so
+/// it needs to be far brighter than a streetlight shining straight down to light
+/// the asphalt as well.
+pub(crate) const HEADLIGHT_INTENSITY: f32 = 240.0;
+/// How far one of the player's beams reaches before it has faded to nothing.
+pub(crate) const HEADLIGHT_RANGE: f32 = 30.0;
+/// Half angle, in degrees, of a beam's full-strength core.
+pub(crate) const HEADLIGHT_INNER_DEG: f32 = 10.0;
+/// Half angle, in degrees, past which a beam is gone.
+pub(crate) const HEADLIGHT_OUTER_DEG: f32 = 22.0;
+/// How far below level a beam is aimed, in degrees, so it lights the road ahead.
+pub(crate) const HEADLIGHT_PITCH_DEG: f32 = 4.0;
+
+/// How many traffic cars, nearest first, light the road with a headlight beam.
+/// Every car's lamps glow; only these also light the road, to keep a frame's
+/// light count low.
+pub(crate) const LIT_TRAFFIC_CARS: usize = 10;
+/// Brightness of a traffic car's beam: one beam from between its two lamps,
+/// standing in for both, so a little brighter than one of the player's.
+pub(crate) const TRAFFIC_BEAM_INTENSITY: f32 = 320.0;
+/// How far a traffic car's beam reaches. Shorter than the player's, which keeps
+/// the frame inside the renderer's light budget: a light whose reach takes in the
+/// camera covers the whole screen and costs as much as dozens of small ones, and
+/// with this reach only the cars right by the camera do.
+pub(crate) const TRAFFIC_BEAM_RANGE: f32 = 24.0;
+/// Half angle, in degrees, of a traffic beam's full-strength core: a little wider
+/// than one of the player's, since it stands in for two lamps side by side.
+pub(crate) const TRAFFIC_BEAM_INNER_DEG: f32 = 14.0;
+/// Half angle, in degrees, past which a traffic beam is gone.
+pub(crate) const TRAFFIC_BEAM_OUTER_DEG: f32 = 28.0;
+
+/// A streetlight on each side every this many streaming slots, the two sides
+/// staggered by half that, so a light stands every 12 units, alternating sides.
+pub(crate) const STREETLIGHT_EVERY: i64 = 4;
+/// Lateral position of the streetlight poles: on the deck's outer edge, outboard
+/// of the guardrails ([`GUARDRAIL_X`]).
+pub(crate) const STREETLIGHT_X: f32 = 5.9;
+/// Height of a streetlight pole above the road deck.
+pub(crate) const STREETLIGHT_H: f32 = 7.5;
+/// How far a streetlight's arm reaches in over the road from its pole.
+pub(crate) const STREETLIGHT_REACH: f32 = 2.2;
+/// Linear RGB of a streetlight: a warm 3000K white.
+pub(crate) const STREETLIGHT_COLOR: [f32; 3] = [1.0, 0.80, 0.58];
+/// Brightness of a streetlight, which shines straight down from its lamp head:
+/// on the road right below it, about as bright as the noon sun.
+pub(crate) const STREETLIGHT_INTENSITY: f32 = 75.0;
+/// How far a streetlight reaches before it has faded to nothing: a few units past
+/// the road below it, so it lights a pool about 16 units across, with darker road
+/// between one pool and the next. Short, too, for the light budget (see
+/// [`TRAFFIC_BEAM_RANGE`]).
+pub(crate) const STREETLIGHT_RANGE: f32 = 11.0;
+/// Half angle, in degrees, of a streetlight's full-strength core.
+pub(crate) const STREETLIGHT_INNER_DEG: f32 = 28.0;
+/// Half angle, in degrees, past which a streetlight is gone.
+pub(crate) const STREETLIGHT_OUTER_DEG: f32 = 52.0;
+/// Emissive colour of a streetlight's lamp head.
+pub(crate) const STREETLAMP_GLOW: [f32; 3] = [5.0, 4.0, 2.9];
+
+/// Far ahead, the night lights fade out, by how far ahead of the car their reach
+/// ends: at full strength up to here...
+pub(crate) const NIGHT_LIGHT_FADE_START: f32 = 125.0;
+/// ...and gone by here. So no light ever reaches the skyline backdrop
+/// ([`BACKDROP_DIST`] ahead, a little nearer at its edges, which bow toward the
+/// camera), where a streetlight just out of the fog would paint a bright streak
+/// on the billboard, one that faded as the lamp came on past it. Out here the fog
+/// is already most of the way to opaque, so the lights fading is never seen.
+pub(crate) const NIGHT_LIGHT_FADE_END: f32 = 150.0;
+const _: () = assert!(NIGHT_LIGHT_FADE_START < NIGHT_LIGHT_FADE_END);
+const _: () = assert!(NIGHT_LIGHT_FADE_END < BACKDROP_DIST - 3.0);
 
 // ---------------------------------------------------------------------------
 // Audio mix
