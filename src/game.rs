@@ -200,7 +200,6 @@ impl CarRunner {
         }
     }
 
-    /// The score derived from the current run's distance (1 point per world unit).
     /// The car's forward speed this frame, in world units per second.
     ///
     /// The run gets harder as it goes: the base [`config::SPEED`] is multiplied by
@@ -229,6 +228,7 @@ impl CarRunner {
         self.best.max(0.0) as u64
     }
 
+    /// The score derived from the current run's distance (1 point per world unit).
     pub(crate) fn score(&self) -> u64 {
         self.distance.max(0.0) as u64
     }
@@ -714,15 +714,12 @@ impl Game for CarRunner {
         // car stays framed. Done in `update` (post-rebase) so the camera tracks
         // the same shifted world the draws use.
         //
-        // On a rebase frame the camera must **snap** rather than ease. A rebase
-        // teleports every transform (including the car) by up to a whole
-        // `rebase_threshold`, and the smoothed follow only closes a fraction of
-        // that gap per step — so easing would send the camera hurtling across the
-        // world for a good half-second while it caught up, which reads as the game
-        // glitching out and makes the car unsteerable. The rebase is a coordinate
-        // change, not motion, so the correct response is to move the camera with it.
-        // No rebase special-case here: the camera was already carried through the
-        // coordinate change above, so ordinary smoothing applies every frame.
+        // No rebase special case is needed here. A rebase teleports every transform
+        // (including the car) by up to a whole `rebase_threshold`, and the smoothed
+        // follow only closes a fraction of a gap per step, so chasing the car across
+        // that jump would send the camera hurtling through the world for half a
+        // second. But the camera was already carried through the same coordinate
+        // change above, so the follow sees no jump and ordinary smoothing applies.
         self.chase
             .follow(ctx.camera_mut(), player_pos, config::FORWARD, dt);
 
@@ -1099,7 +1096,7 @@ mod tests {
     #[test]
     fn the_camera_stays_with_the_car_across_a_rebase() {
         // A floating-origin rebase teleports every transform by up to a whole
-        // `rebase_threshold`. The smoothed chase camera must snap with it: easing
+        // `rebase_threshold`. The smoothed chase camera must move with it: easing
         // across a ~1000-unit jump would send the camera flying through the world
         // for half a second, which reads as the game glitching out mid-run.
         let (mut game, mut h) = started();

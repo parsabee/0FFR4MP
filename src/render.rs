@@ -36,13 +36,13 @@ impl CarRunner {
     /// Record one frame: gather this frame's draw transforms from the ECS world,
     /// then issue the grouped draws described at the module level.
     pub(crate) fn render_frame(&mut self, ctx: &mut EngineCtx) {
-        // Pick each entity's mesh(es) by role: the player is the red car; obstacles
-        // (the streamed entities with the `Obstacle` marker) are the white car; every
-        // other renderable is a road tile. The cars are imported glTF made of
-        // several primitives, so a car entity expands into one draw per part, each
-        // at the entity's transform composed with the part's baked node transform.
-        // The road tile is a single textured quad, scaled per tile by its transform.
-        // All meshes/textures are persistent.
+        // Pick each entity's mesh(es) by role: the player draws the player car, an
+        // obstacle (`Obstacle`) its `TrafficVariant` car, a building its
+        // `BuildingVariant` prefab, and a guardrail (`GuardrailTag`) the shared rail
+        // mesh; any other renderable is a road tile. An imported model is several
+        // primitives, so one entity expands into one draw per part, at the entity's
+        // transform composed with the part's baked node transform. The road tile is
+        // a single textured quad, scaled per tile by its transform.
         let player_entity = self.player;
         let road = self.road_mesh.expect("road mesh created in init");
         let guardrail = self.guardrail_mesh.expect("guardrail mesh created in init");

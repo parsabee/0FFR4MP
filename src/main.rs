@@ -8,9 +8,9 @@
 //! [`EngineCtx`](stickshift_core::EngineCtx) seam. The engine crates never see any of
 //! the car / road / lane / obstacle / score concepts modelled here — they are
 //! composed entirely from the engine-generic ECS, physics, and scene-streaming
-//! primitives. See `docs/PLAYABLE_DEMO.md` at the workspace root for a guided
-//! walkthrough of how this is built, and a "build your own game" how-to for
-//! writing a new title on top of the same engine crates.
+//! primitives. See `docs/ARCHITECTURE.md` for a guided walkthrough of how this
+//! is built, and the engine's `docs/GETTING_STARTED.md` for writing a new title
+//! on top of the same engine crates.
 //!
 //! # The game
 //!
@@ -60,9 +60,9 @@
 //! Without a window the binary runs the `--smoke` oracle: it boots the
 //! [`Game`](stickshift_core::Game) via the engine's headless driver, runs 120 frames
 //! offscreen against a
-//! `NullRenderer` with **no GPU / Metal device**, and exits 0. Headless input is
-//! empty, so the box just runs straight down the middle lane — a deterministic
-//! run valid on headless CI (see `docs/INTEGRATION.md` §1).
+//! `NullRenderer` with **no GPU / Metal device**, and exits 0. After the start
+//! tap, headless input is empty, so the car runs straight down the middle lane:
+//! a deterministic run valid on headless CI (the engine's `docs/INTEGRATION.md` §1).
 
 #![deny(missing_docs)]
 // This is a binary: cargo always documents its private items, so the module

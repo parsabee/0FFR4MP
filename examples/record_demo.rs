@@ -14,7 +14,7 @@
 //! cargo run --release -p offramp --example record_demo -- <out-dir>
 //! ```
 //!
-//! `scripts/record-demo-gif.sh` runs this and assembles `docs/images/demo.gif`.
+//! `scripts/record-gif.sh` runs this and assembles `docs/images/offramp.gif`.
 //! macOS only (it needs a Metal device).
 
 // The game's modules, compiled into this example exactly as the binary does.

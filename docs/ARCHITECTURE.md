@@ -9,7 +9,7 @@ To **start your own** game rather than read this one, see
 [GETTING_STARTED.md](https://github.com/parsabee/StickShiftEngine/blob/v0.2.0/docs/GETTING_STARTED.md). For the constraints behind these seams see
 [ARCHITECTURE.md](https://github.com/parsabee/StickShiftEngine/blob/v0.2.0/docs/ARCHITECTURE.md); for the diagrams see [DESIGN.md](https://github.com/parsabee/StickShiftEngine/blob/v0.2.0/docs/DESIGN.md).
 
-> Scope: the demo as of v0.1.0-alpha.2. Everything described here exists in the
+> Scope: the demo as built on engine v0.2.0. Everything described here exists in the
 > code today. Where the demo deliberately *doesn't* use an engine facility (`EngineCtx::alpha`,
 > a non-default streaming axis), that is called out rather than glossed over.
 
@@ -24,7 +24,7 @@ The engine owns the loop. A game is any type implementing
 |---|---|---|
 | `init(&mut EngineCtx)` | exactly once, before the first `update` | [game.rs:473](../src/game.rs#L473) |
 | `update(&mut EngineCtx, dt)` | 0..N times per frame, `dt` always `FIXED_DT` | [game.rs:623](../src/game.rs#L623) |
-| `render(&mut EngineCtx)` | exactly once per frame, after that frame's updates | [game.rs:744](../src/game.rs#L744) → [render.rs:36](../src/render.rs#L36) |
+| `render(&mut EngineCtx)` | exactly once per frame, after that frame's updates | [game.rs:741](../src/game.rs#L741) → [render.rs:38](../src/render.rs#L38) |
 
 [`EngineCtx`](https://github.com/parsabee/StickShiftEngine/blob/v0.2.0/crates/stickshift-core/src/context.rs#L89) is the only channel into the engine. It
 is built fresh by the driver for each hook call and dropped immediately after, so a game cannot
@@ -106,7 +106,7 @@ streamed entities have fallen behind).
 The demo's focus is the player's position
 ([`player_position`](../src/game.rs#L166)) and its callback is
 [`spawn_slot`](../src/game.rs#L371), called from `update` at
-[game.rs:733](../src/game.rs#L733). Per slot it spawns a road tile, an
+[game.rs:730](../src/game.rs#L730). Per slot it spawns a road tile, an
 obstacle on a cadence (with a static physics body and a box collider), two roadside buildings and two guardrail segments — reporting each via
 [`SpawnCtx::spawned`](https://github.com/parsabee/StickShiftEngine/blob/v0.2.0/crates/stickshift-scene/src/lib.rs#L667) so the scene despawns it, physics body and all, once it
 falls behind ([`Scene::despawn`](https://github.com/parsabee/StickShiftEngine/blob/v0.2.0/crates/stickshift-scene/src/lib.rs#L434)).
@@ -161,15 +161,15 @@ of the rebase therefore sees one consistent coordinate space for the whole step.
 
 A third pattern worth noting: content that should *not* move with the world at all is drawn
 **camera-locked** instead of streamed — the ground terrain
-([render.rs:175](../src/render.rs#L175)) and the skyline backdrop
-([render.rs:184](../src/render.rs#L184)) are positioned from the player's `Z`
+([render.rs:177](../src/render.rs#L177)) and the skyline backdrop
+([render.rs:191](../src/render.rs#L191)) are positioned from the player's `Z`
 every frame, so neither a stream nor a rebase can slide them.
 
 Two headless tests pin all of this: `a_dodging_run_never_ends_without_an_actual_collision`
-([game.rs:1045](../src/game.rs#L1045)) drives far enough to cross the rebase
+([game.rs:1042](../src/game.rs#L1042)) drives far enough to cross the rebase
 threshold while steering clear of traffic and asserts the run never ends, and
 `the_camera_stays_with_the_car_across_a_rebase`
-([game.rs:1100](../src/game.rs#L1100)) asserts the camera's pose *relative to
+([game.rs:1097](../src/game.rs#L1097)) asserts the camera's pose *relative to
 the car* changes no more on a rebase step than on an ordinary one. Both fail if the rebase
 bookkeeping above is dropped.
 
@@ -259,7 +259,7 @@ The demo creates everything in `init`: two pipelines (`vertex_main`/`fragment_ma
 `[pos,normal,uv]`), the imported meshes and textures, the two procedural meshes, and the font
 atlas — [game.rs:473](../src/game.rs#L473). It keeps only the handles.
 
-[`render_frame`](../src/render.rs#L36) then records a frame with **no
+[`render_frame`](../src/render.rs#L38) then records a frame with **no
 allocation of GPU resources and no pipeline thrash**: it first gathers this frame's transforms out
 of the ECS world by role (road tiles, guardrails, model placements), then draws them grouped so
 each pipeline switch and texture bind happens once per group:
@@ -397,7 +397,7 @@ sits in `GameOver` for 500 frames and asserts the one-shot count did not climb.
 sources of randomness, and neither reads wall-clock time:
 
 - [`Rng`](../src/rng.rs#L30), a SplitMix64 seeded once from
-  [`config::SEED`](../src/config.rs#L53), advanced *only* when `spawn_slot`
+  [`config::SEED`](../src/config.rs#L54), advanced *only* when `spawn_slot`
   picks an obstacle lane. This is the sequence tests depend on.
 - [`hash_u64`](../src/rng.rs#L59) and the `*_for_slot` helpers, which derive
   **cosmetic** choices (traffic-car variant, building prefab, lateral jitter) straight from the
@@ -412,10 +412,10 @@ headless driver, runs **120 frames** against a `NullRenderer` with no GPU and no
 asserts the driver ran exactly that many frames, prints `smoke: 120 frames OK`, and exits 0
 ([main.rs:160](../src/main.rs#L160)). It taps `Space` on the first frame —
 without that it would replay 120 frames of a motionless title screen and assert nothing — then
-releases it, so the car runs straight down the middle lane on empty input. It is the workspace's
-continuous oracle: CI runs it on every push with Metal API Validation enabled
-(`.github/workflows/ci.yml`), and two unit tests pin both the run and the exact stdout contract
-line ([main.rs:192](../src/main.rs#L192)).
+releases it, so the car runs straight down the middle lane on empty input. It is the game's
+continuous oracle: CI runs it on every push to `main` and every pull request
+([ci.yml](../.github/workflows/ci.yml)), and two unit tests pin both the run and the exact stdout
+contract line ([main.rs:192](../src/main.rs#L192)).
 
 **The headless harness.** [`Headless`](https://github.com/parsabee/StickShiftEngine/blob/v0.2.0/crates/stickshift-core/src/headless.rs#L92) is what makes
 gameplay testable at all. It owns the engine state a `Game` runs against — scene, input, perf,
@@ -426,7 +426,7 @@ game asked to hear** (`audio`). Those last two accessors are why the demo can te
 behaviour with no GPU and no speakers — `the_camera_stays_with_the_car_across_a_rebase` asserts on
 real camera poses, and the two audio tests on real play requests, in a plain `cargo test`.
 
-The demo's own suite ([game.rs:750](../src/game.rs#L750) onward) covers, all
+The demo's own suite ([game.rs:747](../src/game.rs#L747) onward) covers, all
 headlessly: lane geometry and edge clamping, edge-triggered input (a held key moves exactly one
 lane), the frozen title state and the opening fade retiring on the fixed timestep, the difficulty
 ramp and its cap (including that the cap keeps per-step motion below the AABB overlap window, so
@@ -472,13 +472,12 @@ as the engine-generic `TransformComponent` / `RenderComponent`. They
 compose freely; they just cannot be *defined* in `stickshift-ecs`, because the guard would reject them
 there.
 
-Two more CI guards bear on the demo (`.github/workflows/ci.yml`):
-
-- **Render-seam firewall** — `cargo tree -p stickshift-render-api -e normal` must not mention `metal`.
-  Combined with the factory injection in [§1](#1-the-game--enginectx-boundary), `metal` reaches
-  the process only through `stickshift-render` and the game binary.
-- **De-brand guard** — `grep -rniI projectrigor crates games` must find nothing; prototype
-  provenance lives in [ARCHITECTURE.md](https://github.com/parsabee/StickShiftEngine/blob/v0.2.0/docs/ARCHITECTURE.md) §6 only.
+One more guard bears on the demo, and it runs in the engine's own CI
+([ci.yml](https://github.com/parsabee/StickShiftEngine/blob/v0.2.0/.github/workflows/ci.yml)), not
+this repo's: the **render-seam firewall**, which fails if
+`cargo tree -p stickshift-render-api -e normal` mentions `metal`. Combined with the factory
+injection in [§1](#1-the-game--enginectx-boundary), `metal` reaches the process only through
+`stickshift-render` and the game binary.
 
 For the layer diagram, the crate dependency graph, and the sequence diagrams of the frame loop,
 streaming and asset load, see [DESIGN.md](https://github.com/parsabee/StickShiftEngine/blob/v0.2.0/docs/DESIGN.md) §1, §2, §5, §8, §9 — this document does not
