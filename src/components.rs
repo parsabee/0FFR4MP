@@ -4,14 +4,17 @@
 //!
 //! These types ride alongside the engine-generic components
 //! ([`TransformComponent`](stickshift_ecs::TransformComponent),
-//! [`RenderComponent`](stickshift_ecs::RenderComponent), …) on the same ECS
+//! [`RenderComponent`](stickshift_ecs::RenderComponent),
+//! [`PhysicsBodyComponent`](stickshift_ecs::PhysicsBodyComponent), …) on the same ECS
 //! entities, but they name game concepts (which car model, which building, which
 //! decoration) — which is exactly why they live here in the game crate and not in
 //! `stickshift-ecs`: the engine's no-game-symbol guard would reject them there.
 
 /// A game-side ECS marker for an obstacle: a traffic car the player crashes into.
-/// Collision is the game's own overlap test against the transforms of entities
-/// carrying this marker.
+/// An obstacle also carries a static physics body with a box collider
+/// ([`PhysicsBodyComponent`](stickshift_ecs::PhysicsBodyComponent)), which the scene
+/// removes with the entity and shifts on a floating-origin rebase. Collision is the
+/// game's own overlap test against the transforms of entities carrying this marker.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Obstacle;
 
@@ -29,7 +32,7 @@ pub(crate) struct TrafficVariant(
 /// it draws (index into [`crate::config::BUILDING_ASSETS`]). Assigned once at spawn
 /// (deterministic per slot + side) so a building keeps the same prefab for its
 /// whole life. A building is **non-colliding** decoration — it carries no
-/// [`Obstacle`] marker.
+/// [`Obstacle`] marker and no physics body.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct BuildingVariant(
     /// Index into [`crate::config::BUILDING_ASSETS`].

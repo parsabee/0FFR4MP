@@ -5,8 +5,8 @@
 //! This is the seam the whole demo is built on: [`CarRunner`] implements
 //! [`stickshift_core::Game`] and is driven by the engine loop through
 //! [`EngineCtx`]. Everything here is *game* state and
-//! *game* rules (lanes, obstacles, score, the state machine); the ECS world and
-//! scene streaming it manipulates are engine-generic services
+//! *game* rules (lanes, obstacles, score, the state machine); the ECS world,
+//! physics, and scene streaming it manipulates are all engine-generic services
 //! reached only through `EngineCtx`. See [`crate::assets`] for how the models it
 //! places are loaded, [`crate::scenery`] for the procedural geometry it streams,
 //! and [`crate::render`] for how a frame built from this state is drawn.
@@ -16,7 +16,9 @@ use stickshift_camera::ChaseController;
 use stickshift_core::input::Key;
 use stickshift_core::{EngineCtx, Game, SoundHandle};
 use stickshift_ecs::hecs::Entity;
-use stickshift_ecs::{DynamicTag, RenderComponent, StaticTag, TransformComponent};
+use stickshift_ecs::{
+    DynamicTag, PhysicsBodyComponent, RenderComponent, StaticTag, TransformComponent,
+};
 use stickshift_math::glam::{Quat, Vec3};
 use stickshift_math::Transform;
 use stickshift_render_api::{
@@ -35,7 +37,7 @@ use crate::scenery::{guardrail_geometry, terrain_geometry};
 
 /// The offramp game state.
 ///
-/// The scene (ECS world + streaming) is owned by the engine loop
+/// The scene (ECS world + physics world + streaming) is owned by the engine loop
 /// and reached through [`EngineCtx::scene_mut`]. This struct holds only the
 /// *game's* own bookkeeping.
 ///
@@ -251,8 +253,8 @@ impl CarRunner {
     /// Whether the player box overlaps `obstacle_pos` — a game-side AABB test
     /// (same-lane proximity along `X` and overlap along the travel axis `Z`).
     ///
-    /// This is deliberately a *game* computation over entity transforms; the engine
-    /// has no physics and needs none for this.
+    /// This is deliberately a *game* computation over entity transforms: it does
+    /// **not** query the obstacles' physics bodies for contacts.
     fn overlaps(&self, obstacle_pos: Vec3) -> bool {
         let player = self.player_position();
         let dx = (player.x - obstacle_pos.x).abs();
@@ -329,7 +331,8 @@ impl CarRunner {
     /// unbroken. Fully deterministic: no PRNG reseed, no wall-clock read.
     fn start_new_run(&mut self, ctx: &mut EngineCtx) {
         // Clear obstacles within a window around the player so the restart lane is
-        // safe. Obstacles are the streamed entities with the `Obstacle` marker.
+        // safe. Obstacles are the streamed entities with the `Obstacle` marker;
+        // despawn removes the ECS entity and its rigid body atomically.
         let player_along = self.player_position().dot(ctx.scene().config().axis);
         let window = config::CLEAR_AHEAD;
         let victims: Vec<Entity> = ctx
@@ -364,7 +367,7 @@ impl CarRunner {
     ///
     /// Both road and obstacle entities are reported via
     /// [`SpawnCtx::spawned`](stickshift_scene::SpawnCtx::spawned) so the scene despawns
-    /// them once they fall behind the player.
+    /// them (and the obstacles' physics bodies) once they fall behind the player.
     fn spawn_slot(rng: &mut Rng, tile_depth: f32, cx: &mut stickshift_scene::SpawnCtx<'_>) {
         // Road tile: a wide, flat, dark box centered across all lanes at this slot.
         let road_z = cx.position.z;
@@ -391,9 +394,16 @@ impl CarRunner {
             // the smoke run) is unchanged by adding variety.
             let variant = variant_for_slot(cx.slot, config::TRAFFIC_CAR_ASSETS.len());
 
+            // A static physics body + box collider the size of the obstacle. The scene
+            // removes it with the entity and shifts it on a rebase. It never drives the
+            // player; collision is the game-side overlap test.
+            let handle = cx.physics.create_static_body(Transform::from_position(pos));
+            cx.physics.add_box_collider(handle, config::OBSTACLE_HALF);
+
             let obstacle = cx.world.spawn((
                 TransformComponent::from_position(pos),
                 Obstacle,
+                PhysicsBodyComponent::new(handle),
                 RenderComponent::cube([0.95, 0.8, 0.1]),
                 TrafficVariant(variant),
                 StaticTag,
@@ -403,8 +413,9 @@ impl CarRunner {
 
         // Roadside buildings: one on each side of the road at this slot,
         // sitting on the ground plane BELOW the road so the freeway reads as raised.
-        // Non-colliding decoration (no `Obstacle` marker); deterministic per slot + side
-        // (weighted prefab, jittered offset) and independent of the lane PRNG.
+        // Non-colliding decoration (no `Obstacle` marker, no physics body);
+        // deterministic per slot + side (weighted prefab, jittered offset) and
+        // independent of the lane PRNG.
         for side in 0..2u64 {
             let sign = if side == 0 { -1.0 } else { 1.0 };
             let variant = building_for_slot(cx.slot, side);
@@ -659,7 +670,7 @@ impl Game for CarRunner {
         self.travel += speed * dt;
         self.distance += speed * dt;
 
-        // Streaming cadence: rebase FIRST, against the
+        // Streaming cadence: rebase FIRST (between physics steps), against the
         // focus. A rebase shifts every streamed transform back toward the origin;
         // the player is kinematic and rebuilt from `travel`, so we fold the same
         // shift into `travel` to stay aligned with the shifted world.
@@ -1423,7 +1434,7 @@ mod tests {
         // floating-origin rebases.
         let (mut game, mut h) = started();
         let entities_at_start = h.scene().world().len() as usize;
-        let (mut rebases, mut max_entities, mut max_obstacles) = (0, 0, 0);
+        let (mut rebases, mut max_entities, mut max_obstacles, mut max_bodies) = (0, 0, 0, 0);
         for _ in 0..5000 {
             if game.state == GameState::GameOver {
                 h.input_mut().press_key(Key::Space);
@@ -1435,10 +1446,11 @@ mod tests {
             max_entities = max_entities.max(h.scene().world().len() as usize);
             let obstacles = h.scene().world().query::<&Obstacle>().iter().count();
             max_obstacles = max_obstacles.max(obstacles);
+            max_bodies = max_bodies.max(h.scene().physics().rigid_body_set.len());
         }
         println!(
             "start {entities_at_start}, max entities {max_entities}, max obstacles \
-             {max_obstacles}, rebases {rebases}, travel {}",
+             {max_obstacles}, max bodies {max_bodies}, rebases {rebases}, travel {}",
             game.travel
         );
         assert!(rebases > 0, "the run crossed a floating-origin rebase");
@@ -1450,6 +1462,37 @@ mod tests {
             max_obstacles > 0 && max_obstacles <= max_entities,
             "{max_obstacles} obstacles"
         );
+        // Every physics body belongs to a live obstacle, and every obstacle has one:
+        // despawning an obstacle (behind the player, or on a replay) removed its body.
+        let obstacles = h.scene().world().query::<&Obstacle>().iter().count();
+        let with_body = h
+            .scene()
+            .world()
+            .query::<(&Obstacle, &PhysicsBodyComponent)>()
+            .iter()
+            .count();
+        assert_eq!(with_body, obstacles, "every obstacle has a physics body");
+        assert_eq!(
+            h.scene().physics().rigid_body_set.len(),
+            obstacles,
+            "every physics body still belongs to a live obstacle"
+        );
+        assert!(max_bodies <= max_entities, "{max_bodies} bodies");
+        // Rebases shifted each body by the same offset as its obstacle's transform.
+        for (_e, (t, body)) in h
+            .scene()
+            .world()
+            .query::<(&TransformComponent, &PhysicsBodyComponent)>()
+            .iter()
+        {
+            let at = h
+                .scene()
+                .physics()
+                .get_transform(body.handle)
+                .expect("a live body");
+            let drift = (at.position - t.transform.position).length();
+            assert!(drift < 1e-3, "a body drifted {drift} from its obstacle");
+        }
         assert!(
             h.renderer().protocol_violations().is_empty(),
             "the demo made seam calls the Metal backend would ignore: {:?}",
