@@ -537,14 +537,29 @@ mod tests {
 
     #[test]
     fn the_night_lights_are_off_by_day_and_full_at_night() {
-        for phase in [Phase::Morning, Phase::Noon, Phase::Afternoon] {
+        for phase in [Phase::Dawn, Phase::Morning, Phase::Noon, Phase::Afternoon] {
             assert_eq!(phase.look().night, 0.0, "{phase:?} is daylight");
         }
         assert_eq!(NIGHT.night, 1.0);
-        for phase in [Phase::Dawn, Phase::Dusk] {
-            let night = phase.look().night;
-            assert!(night > 0.0 && night < 1.0, "{phase:?} is twilight: {night}");
-        }
+        let dusk = DUSK.night;
+        assert!(dusk > 0.0 && dusk < 1.0, "dusk is twilight: {dusk}");
+
+        // The lights go out in the blend from night into dawn, steadily, and are
+        // out by the time dawn holds.
+        let night_starts =
+            Phase::ALL.iter().position(|p| *p == Phase::Night).unwrap() as f32 * DAY_PHASE_SECONDS;
+        let blend_starts = night_starts + DAY_PHASE_HOLD_SECONDS;
+        let levels: Vec<f32> = (0..=100)
+            .map(|i| look_at(blend_starts + DAY_PHASE_BLEND_SECONDS * i as f32 / 100.0).night)
+            .collect();
+        assert_eq!(levels[0], 1.0, "full until night's blend begins");
+        assert_eq!(levels[100], 0.0, "out as dawn begins");
+        assert!(
+            levels
+                .windows(2)
+                .all(|w| w[1] <= w[0] && w[0] - w[1] < 0.05),
+            "the lights go out gradually: {levels:?}"
+        );
         // The moon is dimmer than any sun, and its sky darker than any day's.
         for phase in Phase::ALL.iter().filter(|p| **p != Phase::Night) {
             let day = phase.look().sky;

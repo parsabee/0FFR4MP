@@ -11,9 +11,12 @@
 //! A frame's lights are added in priority order, because a backend that runs out
 //! of budget drops the lights added last: the player's own two headlight beams
 //! first, then the streetlights nearest the player first, then one beam for each
-//! of the [`LIT_TRAFFIC_CARS`] traffic cars nearest the player. That is a couple
-//! of dozen lights, well inside the engine's
-//! [`MAX_LIGHTS`](stickshift_render_api::MAX_LIGHTS).
+//! traffic car, nearest first. That is a few dozen lights, well inside the
+//! engine's [`MAX_LIGHTS`](stickshift_render_api::MAX_LIGHTS).
+//!
+//! No kind of light is capped at a count. A cap would switch a light on in view
+//! the moment its car or lamp moved into the counted few. Instead every light
+//! fades in with distance (below), out where the fog hides it doing so.
 //!
 //! The tighter budget is the Metal backend's count of screen regions the lights
 //! cover: a light whose reach takes in the camera covers the whole screen, and a
@@ -26,10 +29,11 @@
 //!
 //! Far ahead, the lights fade out by how far ahead of the car their reach ends,
 //! between [`NIGHT_LIGHT_FADE_START`] and [`NIGHT_LIGHT_FADE_END`], and a light
-//! faded out entirely is not added at all. That keeps every light off the skyline
-//! backdrop, which stands just beyond, where a streetlight newly out of the fog
-//! would otherwise paint a streak on the billboard. The fog out there is most of
-//! the way to opaque already, so the fade itself is never seen.
+//! faded out entirely is not added at all. The fade ends short of the streaming
+//! edge, so a streetlight that streams in starts out unlit and comes up gradually
+//! as it approaches, instead of switching on at full strength in view. The fog
+//! out there is most of the way to opaque at road level, so the fade itself is
+//! never seen.
 //!
 //! The glow of lamps, windows and lamp heads is not here: that is each part's
 //! emissive colour, which lights nothing around it (see [`crate::render`]).
@@ -43,10 +47,10 @@ use crate::assets::pick_model;
 use crate::components::{Obstacle, StreetlightTag, TrafficVariant};
 use crate::config::{
     FORWARD, HEADLIGHT_COLOR, HEADLIGHT_INNER_DEG, HEADLIGHT_INTENSITY, HEADLIGHT_OUTER_DEG,
-    HEADLIGHT_PITCH_DEG, HEADLIGHT_RANGE, LIT_TRAFFIC_CARS, NIGHT_LIGHT_FADE_END,
-    NIGHT_LIGHT_FADE_START, STREETLIGHT_COLOR, STREETLIGHT_INNER_DEG, STREETLIGHT_INTENSITY,
-    STREETLIGHT_OUTER_DEG, STREETLIGHT_RANGE, TRAFFIC_BEAM_INNER_DEG, TRAFFIC_BEAM_INTENSITY,
-    TRAFFIC_BEAM_OUTER_DEG, TRAFFIC_BEAM_RANGE,
+    HEADLIGHT_PITCH_DEG, HEADLIGHT_RANGE, NIGHT_LIGHT_FADE_END, NIGHT_LIGHT_FADE_START,
+    STREETLIGHT_COLOR, STREETLIGHT_INNER_DEG, STREETLIGHT_INTENSITY, STREETLIGHT_OUTER_DEG,
+    STREETLIGHT_RANGE, TRAFFIC_BEAM_INNER_DEG, TRAFFIC_BEAM_INTENSITY, TRAFFIC_BEAM_OUTER_DEG,
+    TRAFFIC_BEAM_RANGE,
 };
 use crate::game::CarRunner;
 use crate::scenery::streetlamp_position;
@@ -94,16 +98,17 @@ impl CarRunner {
             }
         }
 
-        // 3. The traffic nearest the player: one beam per car, from between its
-        //    two lamps. The cars all face the travel direction, like the player's,
-        //    so a beam lights the road ahead of its car.
+        // 3. The traffic, nearest first: one beam per car, from between its two
+        //    lamps, fading in far ahead with every other light. The cars all face
+        //    the travel direction, like the player's, so a beam lights the road
+        //    ahead of its car.
         let mut traffic: Vec<(Vec3, usize)> = world
             .query::<(&TransformComponent, &Obstacle, &TrafficVariant)>()
             .iter()
             .map(|(_, (t, _, variant))| (t.transform.position, variant.0))
             .collect();
         traffic.sort_by(|a, b| a.0.distance(player).total_cmp(&b.0.distance(player)));
-        for (at, variant) in traffic.into_iter().take(LIT_TRAFFIC_CARS) {
+        for (at, variant) in traffic {
             let Some(model) = pick_model(&self.traffic_cars, variant) else {
                 continue;
             };
@@ -130,7 +135,7 @@ impl CarRunner {
 /// (see the module docs): `1` while its reach ends no further than
 /// [`NIGHT_LIGHT_FADE_START`] ahead of the car at `player`, easing to `0` by
 /// [`NIGHT_LIGHT_FADE_END`].
-fn far_fade(player: Vec3, at: Vec3, range: f32) -> f32 {
+pub(crate) fn far_fade(player: Vec3, at: Vec3, range: f32) -> f32 {
     let reach = (at - player).dot(FORWARD) + range;
     let t = ((reach - NIGHT_LIGHT_FADE_START) / (NIGHT_LIGHT_FADE_END - NIGHT_LIGHT_FADE_START))
         .clamp(0.0, 1.0);

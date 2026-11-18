@@ -22,19 +22,19 @@ precompiled-shaders = ["stickshift-render/precompiled-shaders"]
 # engine crate names the same `tag`; move them together.
 [dependencies]
 clap = { version = "4.5", features = ["derive"] }
-stickshift-assets = { git = "https://github.com/parsabee/StickShiftEngine", branch = "engine/material-names" }
-stickshift-camera = { git = "https://github.com/parsabee/StickShiftEngine", branch = "engine/material-names" }
-stickshift-core = { git = "https://github.com/parsabee/StickShiftEngine", branch = "engine/material-names" }
-stickshift-ecs = { git = "https://github.com/parsabee/StickShiftEngine", branch = "engine/material-names" }
-stickshift-math = { git = "https://github.com/parsabee/StickShiftEngine", branch = "engine/material-names" }
-stickshift-render-api = { git = "https://github.com/parsabee/StickShiftEngine", branch = "engine/material-names" }
-stickshift-scene = { git = "https://github.com/parsabee/StickShiftEngine", branch = "engine/material-names" }
+stickshift-assets = { git = "https://github.com/parsabee/StickShiftEngine", branch = "engine/sky-by-elevation" }
+stickshift-camera = { git = "https://github.com/parsabee/StickShiftEngine", branch = "engine/sky-by-elevation" }
+stickshift-core = { git = "https://github.com/parsabee/StickShiftEngine", branch = "engine/sky-by-elevation" }
+stickshift-ecs = { git = "https://github.com/parsabee/StickShiftEngine", branch = "engine/sky-by-elevation" }
+stickshift-math = { git = "https://github.com/parsabee/StickShiftEngine", branch = "engine/sky-by-elevation" }
+stickshift-render-api = { git = "https://github.com/parsabee/StickShiftEngine", branch = "engine/sky-by-elevation" }
+stickshift-scene = { git = "https://github.com/parsabee/StickShiftEngine", branch = "engine/sky-by-elevation" }
 
 # The Metal backend lives below the engine's render seam. Only the game binary
 # depends on `stickshift-render` (and thus `metal`); it constructs the backend and
 # hands it to the engine through a factory.
 [target.'cfg(target_os = "macos")'.dependencies]
-stickshift-render = { git = "https://github.com/parsabee/StickShiftEngine", branch = "engine/material-names" }
+stickshift-render = { git = "https://github.com/parsabee/StickShiftEngine", branch = "engine/sky-by-elevation" }
 
 # `image` and `fontdue` are dev-dependencies only: the asset bakers and the GIF
 # recorder use them. The game decodes its embedded PNGs through stickshift-assets.

@@ -8,14 +8,17 @@
 //! in this order, so each pipeline switch and texture bind happens once per group
 //! rather than once per entity:
 //!
-//! 1. The distant skyline **backdrop** (textured pipeline).
-//! 2. The **road tiles**, then every **textured** model part — car/building
+//! 1. The **road tiles**, then every **textured** model part — car/building
 //!    primitives whose material carries a base-color texture (textured
 //!    pipeline).
-//! 3. The **ground terrain**, then the **guardrails** and the **streetlights**,
+//! 2. The **ground terrain**, then the **guardrails** and the **streetlights**,
 //!    then every **untextured** model part — primitives with no base-color
 //!    texture, drawn with the material color the importer packed as their vertex
 //!    color (Phong pipeline).
+//!
+//! The model parts include the far city band ([`crate::city`]): the buildings of
+//! the slots beyond the streamed edge, drawn exactly as they will be once they
+//! stream in.
 //!
 //! After dark, the parts that glow (a car's lamps, a building's windows, a
 //! streetlight's lamp head) are drawn with an emissive colour scaled by the
@@ -28,7 +31,7 @@
 
 use stickshift_core::EngineCtx;
 use stickshift_ecs::{RenderComponent, TransformComponent};
-use stickshift_math::glam::{Quat, Vec3};
+use stickshift_math::glam::Vec3;
 use stickshift_math::Transform;
 use stickshift_render_api::MaterialParams;
 
@@ -37,10 +40,7 @@ use crate::components::{
     BuildingVariant, GuardrailTag, Obstacle, PlacedModel, StreetlightTag, TrafficVariant,
     WindowLight,
 };
-use crate::config::{
-    BACKDROP_DIST, BACKDROP_H, BACKDROP_SCALE, BACKDROP_W, BACKDROP_Y, CHASE_HEIGHT, HEADLAMP_GLOW,
-    PLAYER_Y, STREETLAMP_GLOW, TAIL_LIGHT_GLOW, WINDOW_GLOW,
-};
+use crate::config::{HEADLAMP_GLOW, STREETLAMP_GLOW, TAIL_LIGHT_GLOW, WINDOW_GLOW};
 use crate::game::CarRunner;
 
 impl CarRunner {
@@ -96,8 +96,9 @@ impl CarRunner {
             .collect();
 
         // Model placements: each imported-model entity's transform + which model it
-        // draws — the player's car, a traffic car (obstacle), or a roadside building.
-        let model_draws: Vec<(Transform, PlacedModel)> = ctx
+        // draws — the player's car, a traffic car (obstacle), or a roadside building
+        // — then the far city band's buildings beyond the streamed edge.
+        let mut model_draws: Vec<(Transform, PlacedModel)> = ctx
             .world()
             .query::<(&TransformComponent, &RenderComponent)>()
             .iter()
@@ -119,6 +120,14 @@ impl CarRunner {
                 }
             })
             .collect();
+        model_draws.extend(
+            self.far_city(ctx.world(), ctx.scene().config())
+                .into_iter()
+                .map(|far| {
+                    let b = far.building;
+                    (b.transform, PlacedModel::Building(b.prefab, b.windows))
+                }),
+        );
 
         // The time of day: this frame's sun and sky, how far the night lights are
         // on, and the lights themselves (none by day).
@@ -129,11 +138,6 @@ impl CarRunner {
         let textured_pipeline = self.textured_pipeline.expect("textured pipeline in init");
         let pipeline = self.pipeline.expect("pipeline created in init");
         let asphalt = self.asphalt.expect("asphalt texture created in init");
-        let backdrop = self.backdrop_mesh.expect("backdrop mesh created in init");
-        let backdrop_texture = self
-            .backdrop_texture
-            .expect("backdrop texture created in init");
-        let backdrop_transform = self.backdrop_transform();
         let terrain = self.hills_mesh.expect("terrain mesh created in init");
         let terrain_transform = self.terrain_transform();
         let renderer = ctx.renderer();
@@ -147,12 +151,7 @@ impl CarRunner {
             renderer.add_light(light);
         }
 
-        // Distant skyline backdrop first: far ahead and locked to the
-        // camera's XZ, so it sits behind the gameplay and in front of the gradient
-        // sky, blended toward the horizon by the distance fog.
         renderer.set_pipeline(textured_pipeline);
-        renderer.bind_texture(backdrop_texture);
-        renderer.draw_mesh(backdrop, &backdrop_transform, &MaterialParams::default());
 
         // Textured pass: the asphalt road, then every textured model part (each
         // binds its own base-color texture).
@@ -223,30 +222,6 @@ impl CarRunner {
     /// slides it.
     fn terrain_transform(&self) -> Transform {
         Transform::from_position(Vec3::new(0.0, 0.0, self.player_position().z))
-    }
-
-    /// The world transform for the skyline backdrop billboard this frame:
-    /// a wide, tall quad placed [`BACKDROP_DIST`] units ahead of the player along
-    /// the travel axis and **locked to the player's XZ** (centered on `x = 0`) so a
-    /// world stream/rebase never shifts it — it reads as a fixed far skyline. Sits
-    /// inside the camera far plane ([`CAMERA_FAR`](crate::config::CAMERA_FAR)) so
-    /// it is not clipped.
-    ///
-    /// Drawn [`BACKDROP_SCALE`]× its authored size, scaled about the chase camera's
-    /// eye height, so it covers the same part of the screen it was authored for.
-    /// `scale.z` scales the depth of the mesh's curve along with it.
-    fn backdrop_transform(&self) -> Transform {
-        let player = self.player_position();
-        let eye_y = PLAYER_Y + CHASE_HEIGHT;
-        Transform {
-            position: Vec3::new(
-                0.0,
-                eye_y + (BACKDROP_Y - eye_y) * BACKDROP_SCALE,
-                player.z - BACKDROP_DIST,
-            ),
-            rotation: Quat::IDENTITY,
-            scale: Vec3::new(BACKDROP_W, BACKDROP_H, 1.0) * BACKDROP_SCALE,
-        }
     }
 }
 

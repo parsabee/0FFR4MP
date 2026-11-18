@@ -30,12 +30,14 @@ use crate::asset_root::asset_path;
 use crate::assets::{
     building_fit, color_layout, fit_transform, load_model, load_textured_mesh, Model,
 };
+use crate::city::roadside_building;
 use crate::components::{
-    BuildingVariant, GuardrailTag, Obstacle, StreetlightTag, TrafficVariant, WindowLight,
+    BuildingVariant, GuardrailTag, Obstacle, StreamSlot, StreetlightTag, TrafficVariant,
+    WindowLight,
 };
 use crate::config;
 use crate::daytime::{DayClock, Look, TimeOfDay};
-use crate::rng::{building_for_slot, hash_u64, variant_for_slot, window_light_for_slot, Rng};
+use crate::rng::{variant_for_slot, Rng};
 use crate::scenery::{guardrail_geometry, streetlight_geometry, terrain_geometry, Geometry};
 
 /// The offramp game state.
@@ -94,13 +96,6 @@ pub(crate) struct CarRunner {
     /// that rises into hills on both flanks, so the buildings sit on ground and the
     /// sky doesn't show through the mid-ground.
     pub(crate) hills_mesh: Option<MeshHandle>,
-    /// The distant city skyline backdrop — a billboard quad imported once from
-    /// `assets/skyline.gltf`, drawn far ahead and locked to the camera's
-    /// XZ so it reads as a far skyline behind the fog.
-    pub(crate) backdrop_mesh: Option<MeshHandle>,
-    /// The skyline base-color texture, uploaded once and bound before the
-    /// backdrop draw.
-    pub(crate) backdrop_texture: Option<TextureHandle>,
     /// The **player** car model, imported once from the CC0 `assets/sports_car.glb`:
     /// one part per drawable mesh-node, fit to the road, plus where its headlamps
     /// are. Uploaded once and reused every frame.
@@ -113,8 +108,9 @@ pub(crate) struct CarRunner {
     /// The roadside **building** prefabs — the CC0 Kenney City Kit models
     /// ([`crate::config::BUILDING_ASSETS`]), imported once and streamed along both
     /// sides of the elevated road. Each streamed building draws one of these,
-    /// chosen by a weighted per-slot pick ([`building_for_slot`]); shared across
-    /// all instances.
+    /// chosen by a weighted per-slot pick
+    /// ([`building_for_slot`](crate::rng::building_for_slot)); shared across all
+    /// instances.
     pub(crate) buildings: Vec<Model>,
     /// The chase camera controller that keeps the player framed. It
     /// trails the box from behind and above along the travel axis, with light
@@ -174,7 +170,7 @@ impl CarRunner {
     /// The player's current world position (lane along `X`, monotonic travel along
     /// `-Z`). A pure function of game state, so it matches the ECS transform and is
     /// used for the streaming focus, the overlap test, and (via
-    /// [`crate::render`]) the camera-locked backdrop/terrain placement.
+    /// [`crate::render`]) the camera-locked terrain placement.
     pub(crate) fn player_position(&self) -> Vec3 {
         Vec3::new(Self::lane_x(self.lane), config::PLAYER_Y, -self.travel)
     }
@@ -196,8 +192,6 @@ impl CarRunner {
             streetlight_mesh: None,
             streetlamp_mesh: None,
             hills_mesh: None,
-            backdrop_mesh: None,
-            backdrop_texture: None,
             player_car: Model::default(),
             traffic_cars: Vec::new(),
             buildings: Vec::new(),
@@ -440,31 +434,22 @@ impl CarRunner {
             cx.spawned(obstacle);
         }
 
-        // Roadside buildings: one on each side of the road at this slot,
-        // sitting on the ground plane BELOW the road so the freeway reads as raised.
-        // Non-colliding decoration (no `Obstacle` marker, no physics body);
-        // deterministic per slot + side (weighted prefab, jittered offset) and
+        // Roadside buildings: one on each side of the road at this slot, placed
+        // by `roadside_building` (which the far city band uses too, so a building
+        // drawn there before it streams in is drawn identically once it has).
+        // Non-colliding decoration (no `Obstacle` marker, no physics body),
         // independent of the lane PRNG.
         for side in 0..2u64 {
-            let sign = if side == 0 { -1.0 } else { 1.0 };
-            let variant = building_for_slot(cx.slot, side);
-            let jitter = (hash_u64(cx.slot as u64 ^ (side << 40) ^ 0xB57D) % 1000) as f32 / 1000.0;
-            let x = sign * (config::BUILDING_SIDE_X + jitter * config::BUILDING_SIDE_JITTER);
-            // Turn each building 90° to face the freeway: the left row (`x < 0`)
-            // faces `+X` toward the road, the right row (`x > 0`) faces `-X`.
-            let facing = Quat::from_rotation_y(-sign * std::f32::consts::FRAC_PI_2);
-            let building = cx.world.spawn((
-                TransformComponent::new(Transform {
-                    position: Vec3::new(x, config::GROUND_Y, road_z),
-                    rotation: facing,
-                    ..Transform::identity()
-                }),
+            let building = roadside_building(cx.slot, side, road_z);
+            let entity = cx.world.spawn((
+                TransformComponent::new(building.transform),
                 RenderComponent::cube([0.5, 0.5, 0.5]),
-                BuildingVariant(variant),
-                WindowLight(window_light_for_slot(cx.slot, side)),
+                BuildingVariant(building.prefab),
+                WindowLight(building.windows),
+                StreamSlot(cx.slot),
                 StaticTag,
             ));
-            cx.spawned(building);
+            cx.spawned(entity);
         }
 
         // Streetlights: along each road edge every `STREETLIGHT_EVERY` slots, the
@@ -618,13 +603,6 @@ impl Game for CarRunner {
             load_textured_mesh(&mut cache, renderer, &asset_path(config::ROAD_ASSET));
         self.road_mesh = Some(road_mesh);
         self.asphalt = Some(asphalt);
-
-        // Distant city skyline backdrop: a textured billboard quad,
-        // uploaded once and drawn far ahead, locked to the camera's XZ.
-        let (backdrop_mesh, backdrop_texture) =
-            load_textured_mesh(&mut cache, renderer, &asset_path(config::SKYLINE_ASSET));
-        self.backdrop_mesh = Some(backdrop_mesh);
-        self.backdrop_texture = Some(backdrop_texture);
 
         self.player_car = load_model(
             &mut cache,
@@ -821,8 +799,11 @@ impl Game for CarRunner {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::assets::Glow;
+    use crate::assets::{pick_model, Glow};
+    use crate::city::FarBuilding;
     use crate::daytime::Phase;
+    use crate::lighting::far_fade;
+    use std::collections::HashMap;
     use stickshift_core::headless::Headless;
     use stickshift_render_api::{Light, LightKind, RecordedDraw, MAX_LIGHTS};
 
@@ -884,7 +865,8 @@ mod tests {
         );
 
         // The camera was given the demo's clip range (whose layering against the
-        // spawn edge, backdrop and terrain `config.rs` checks at compile time).
+        // spawn edge, the far city band and the terrain `config.rs` checks at
+        // compile time).
         assert_eq!(
             harness.camera().clip_planes(),
             (config::CAMERA_NEAR, config::CAMERA_FAR)
@@ -1119,6 +1101,183 @@ mod tests {
         );
     }
 
+    /// The furthest slot the stream has spawned buildings for.
+    fn streamed_edge(h: &Headless) -> i64 {
+        h.world()
+            .query::<(&StreamSlot, &BuildingVariant)>()
+            .iter()
+            .map(|(_, (slot, _))| slot.0)
+            .max()
+            .expect("the stream has spawned buildings")
+    }
+
+    #[test]
+    fn the_far_city_hands_each_building_over_exactly_as_it_streams_in() {
+        // Until a slot streams in, the far band draws its buildings; once it has,
+        // its entities do. They must be the same buildings in the same places, or
+        // the hand-over shows. Driven through a floating-origin rebase, which moves
+        // the world under both: band placements recorded before it are dropped,
+        // and those recorded after it must still line up.
+        let (mut game, mut h) = started();
+        let mut awaiting: Vec<FarBuilding> = Vec::new();
+        let (mut handed_over, mut after_rebase, mut rebases) = (0, 0, 0);
+        // Drive until well past the first rebase (replaying after each crash).
+        for _ in 0..20_000 {
+            if rebases > 0 && after_rebase >= 40 {
+                break;
+            }
+            if game.state == GameState::GameOver {
+                h.input_mut().press_key(Key::Space);
+                h.run(&mut game, 1);
+                h.input_mut().release_key(Key::Space);
+            }
+            h.run(&mut game, 1);
+            if game.rebased_last_step {
+                rebases += 1;
+                awaiting.clear();
+            }
+
+            // Every building awaiting hand-over whose slot has now streamed in.
+            let edge = streamed_edge(&h);
+            for far in awaiting.iter().filter(|far| far.slot <= edge) {
+                let b = far.building;
+                let side_left = b.transform.position.x < 0.0;
+                let (t, prefab, windows) = h
+                    .world()
+                    .query::<(
+                        &TransformComponent,
+                        &StreamSlot,
+                        &BuildingVariant,
+                        &WindowLight,
+                    )>()
+                    .iter()
+                    .find(|(_, (t, slot, _, _))| {
+                        slot.0 == far.slot && (t.transform.position.x < 0.0) == side_left
+                    })
+                    .map(|(_, (t, _, prefab, windows))| (t.transform, prefab.0, windows.0))
+                    .expect("the streamed building for a slot the band drew");
+                assert!(
+                    (t.position - b.transform.position).length() < 1e-3,
+                    "slot {}: the band drew it at {}, the stream placed it at {}",
+                    far.slot,
+                    b.transform.position,
+                    t.position
+                );
+                assert!(t.rotation.abs_diff_eq(b.transform.rotation, 1e-6));
+                assert_eq!(t.scale, b.transform.scale, "drawn at full height by both");
+                assert_eq!((prefab, windows), (b.prefab, b.windows));
+                handed_over += 1;
+                after_rebase += u32::from(rebases > 0);
+            }
+            awaiting.retain(|far| far.slot > edge);
+
+            // The band's buildings in the next slot to stream, at full height.
+            let band = game.far_city(h.world(), h.scene().config());
+            awaiting.extend(band.iter().filter(|far| far.slot == edge + 1));
+        }
+        assert!(rebases > 0, "the drive crossed a floating-origin rebase");
+        assert!(
+            after_rebase >= 40,
+            "only {after_rebase} hand-overs checked after the rebase"
+        );
+        assert!(handed_over > 100, "only {handed_over} hand-overs checked");
+    }
+
+    #[test]
+    fn no_building_ever_appears_at_full_height() {
+        // What made tall buildings pop in: one appearing out of nothing. Every
+        // building drawn, streamed or in the far band, must either have been
+        // drawn the frame before or come in barely risen, at the band's far end.
+        let (mut game, mut h) = started();
+        let drawn = |game: &CarRunner, h: &Headless| {
+            let mut buildings: Vec<((i64, bool), f32)> = h
+                .world()
+                .query::<(&TransformComponent, &StreamSlot, &BuildingVariant)>()
+                .iter()
+                .map(|(_, (t, slot, _))| ((slot.0, t.transform.position.x < 0.0), 1.0))
+                .collect();
+            buildings.extend(
+                game.far_city(h.world(), h.scene().config())
+                    .iter()
+                    .map(|far| {
+                        let t = far.building.transform;
+                        ((far.slot, t.position.x < 0.0), t.scale.y)
+                    }),
+            );
+            buildings
+        };
+        let mut before = drawn(&game, &h);
+        let mut arrivals = 0;
+        for _ in 0..1500 {
+            if game.state == GameState::GameOver {
+                h.input_mut().press_key(Key::Space);
+                h.run(&mut game, 1);
+                h.input_mut().release_key(Key::Space);
+            }
+            h.run(&mut game, 1);
+            let now = drawn(&game, &h);
+            for (building, height) in &now {
+                if !before.iter().any(|(seen, _)| seen == building) {
+                    assert!(
+                        *height < 0.05,
+                        "building {building:?} appeared at {:.0}% of its height",
+                        height * 100.0
+                    );
+                    arrivals += 1;
+                }
+            }
+            before = now;
+        }
+        assert!(arrivals > 50, "only {arrivals} buildings came into view");
+    }
+
+    #[test]
+    fn the_far_city_reaches_from_the_streamed_edge_and_rises_at_its_far_end() {
+        let (mut game, mut h) = started();
+        h.run(&mut game, 30);
+        let config = h.scene().config();
+        let band = game.far_city(h.world(), config);
+        let edge = streamed_edge(&h);
+        let player = game.player_position();
+        let ahead = |far: &FarBuilding| player.z - far.building.transform.position.z;
+
+        // It starts at the slot after the streamed edge, with no slot both
+        // streamed and in the band, and reaches out to its reach.
+        assert_eq!(band.first().map(|far| far.slot), Some(edge + 1));
+        assert!(band.iter().all(|far| far.slot > edge));
+        let furthest = band.iter().map(ahead).fold(0.0, f32::max);
+        assert!(furthest <= config::FAR_CITY_AHEAD);
+        assert!(furthest > config::FAR_CITY_AHEAD - 2.0 * config.spawn_interval);
+
+        // Full height near the edge; lower and lower over the last stretch.
+        for pair in band.windows(2) {
+            assert!(pair[1].building.transform.scale.y <= pair[0].building.transform.scale.y);
+        }
+        for far in &band {
+            let height = far.building.transform.scale.y;
+            if ahead(far) < config::FAR_CITY_AHEAD - config::FAR_CITY_RISE {
+                assert_eq!(height, 1.0, "full height at {}", ahead(far));
+            }
+        }
+        let last = band.last().expect("a band").building.transform.scale.y;
+        assert!(
+            last < 0.1,
+            "the furthest buildings have barely risen: {last}"
+        );
+
+        // The Graphics menu's draw distance scales the streaming reach; the band's
+        // reach scales with it.
+        let half = StreamingConfig {
+            spawn_ahead: config.spawn_ahead / 2.0,
+            ..config
+        };
+        let near = game.far_city(h.world(), half);
+        assert!(!near.is_empty());
+        assert!(near
+            .iter()
+            .all(|far| ahead(far) <= config::FAR_CITY_AHEAD / 2.0));
+    }
+
     #[test]
     fn streetlights_stand_on_both_edges_alternating_every_twelve_units() {
         let mut game = CarRunner::new();
@@ -1193,22 +1352,119 @@ mod tests {
             )
             .count();
         assert!(downward >= 8, "{downward} streetlights lit");
-        let traffic = lights.len() - 2 - downward;
+
+        // And a beam from between the lamps of every traffic car out to where the
+        // far fade ends: no car is left dark for being outside a counted few.
+        let unfaded: Vec<Vec3> = traffic_beams(&game, &h)
+            .into_iter()
+            .map(|(_, at)| at)
+            .filter(|at| far_fade(player, *at, config::TRAFFIC_BEAM_RANGE) > 0.0)
+            .collect();
         assert_eq!(
-            traffic,
-            config::LIT_TRAFFIC_CARS,
-            "one beam each for the nearest traffic"
+            lights.len() - 2 - downward,
+            unfaded.len(),
+            "one beam each for every traffic car short of the fade's end"
         );
+        for at in &unfaded {
+            assert!(
+                lights.iter().any(|l| l.position == *at),
+                "the traffic car whose lamps are at {at} has its beam"
+            );
+        }
 
         let (mut game, mut h) = started_at(Phase::Noon);
         h.run(&mut game, 30);
         assert!(h.renderer().lights().is_empty(), "no lights by day");
     }
 
+    /// Move the car into a lane with no traffic in the danger window just ahead,
+    /// if its own lane has some, so a test can drive on without crashing.
+    fn steer_clear(game: &mut CarRunner, h: &Headless) {
+        let player = game.player_position();
+        let mut blocked = [false; config::LANES];
+        for (_e, (t, _body)) in h.world().query::<(&TransformComponent, &Obstacle)>().iter() {
+            let p = t.transform.position;
+            // "Ahead" is -Z; keep a little margin behind us too.
+            if p.z < player.z + 2.0 && p.z > player.z - 14.0 {
+                for (lane, slot) in blocked.iter_mut().enumerate() {
+                    if (p.x - CarRunner::lane_x(lane)).abs() < 1.0 {
+                        *slot = true;
+                    }
+                }
+            }
+        }
+        if blocked[game.lane] {
+            if let Some(free) = (0..config::LANES).find(|&l| !blocked[l]) {
+                game.lane = free;
+            }
+        }
+    }
+
+    /// Each traffic car with headlamps, and where its beam starts: between its
+    /// lamps.
+    fn traffic_beams(game: &CarRunner, h: &Headless) -> Vec<(Entity, Vec3)> {
+        h.world()
+            .query::<(&TransformComponent, &Obstacle, &TrafficVariant)>()
+            .iter()
+            .filter_map(|(entity, (t, _, variant))| {
+                let model = pick_model(&game.traffic_cars, variant.0)?;
+                let lamps = &model.headlamps;
+                (!lamps.is_empty()).then(|| {
+                    let centre = lamps.iter().sum::<Vec3>() / lamps.len() as f32;
+                    (entity, t.transform.position + centre)
+                })
+            })
+            .collect()
+    }
+
     #[test]
-    fn no_night_light_reaches_the_skyline_backdrop() {
-        // A light reaching the billboard paints a streak on it. Far ahead, the
-        // lights fade out by where their reach ends, gone well short of it.
+    fn no_traffic_beam_ever_switches_on_at_strength() {
+        // A traffic car's beam comes up through the far fade as the car approaches
+        // and changes only a little from one frame to the next: it never switches
+        // on in view, as it would if beams were capped at the nearest few cars.
+        let (mut game, mut h) = started_at(Phase::Night);
+        let full = config::TRAFFIC_BEAM_INTENSITY;
+        // Each traffic car's beam strength in the frame just drawn (0 if unlit).
+        let beams = |game: &CarRunner, h: &Headless| -> HashMap<Entity, f32> {
+            let lights = h.renderer().lights();
+            traffic_beams(game, h)
+                .into_iter()
+                .map(|(car, at)| {
+                    let beam = lights.iter().find(|l| l.position == at);
+                    (car, beam.map_or(0.0, |l| l.intensity))
+                })
+                .collect()
+        };
+        let mut last = beams(&game, &h);
+        let (mut came_up, mut most) = (0, 0);
+        for frame in 1..=1800 {
+            steer_clear(&mut game, &h);
+            h.run(&mut game, 1);
+            assert_eq!(game.state, GameState::Playing, "the drive went on");
+            let now = beams(&game, &h);
+            for (car, &intensity) in &now {
+                // A car that has just streamed in starts out dark.
+                let before = last.get(car).copied().unwrap_or(0.0);
+                assert!(
+                    (intensity - before).abs() < 0.1 * full,
+                    "frame {frame}: a traffic beam went from {before:.1} to {intensity:.1}"
+                );
+                if before == 0.0 && intensity > 0.0 {
+                    came_up += 1;
+                }
+            }
+            most = most.max(now.values().filter(|&&i| i > 0.0).count());
+            last = now;
+        }
+        assert!(came_up > 0, "some traffic beams came up during the drive");
+        println!("{came_up} traffic beams came up; at most {most} lit at once");
+    }
+
+    #[test]
+    fn night_lights_come_up_gradually_far_ahead() {
+        // Far ahead the lights fade out by where their reach ends, gone short of
+        // the streaming edge, so a streetlight that streams in starts unlit and
+        // comes up gradually instead of switching on at full strength in view.
         let (mut game, mut h) = started_at(Phase::Night);
         let (mut faded, mut far_poles) = (0, 0);
         for _ in 0..8 {
@@ -1218,9 +1474,8 @@ mod tests {
                 let reach = (light.position - player).dot(config::FORWARD) + light.range;
                 assert!(
                     reach < config::NIGHT_LIGHT_FADE_END,
-                    "a light reaches {reach:.1} ahead, past the fade and toward the backdrop \
-                     at {}",
-                    config::BACKDROP_DIST
+                    "a light reaches {reach:.1} ahead, past the fade's end at {}",
+                    config::NIGHT_LIGHT_FADE_END
                 );
                 let streetlight = matches!(
                     light.kind,
@@ -1479,27 +1734,7 @@ mod tests {
         let mut rebases = 0u32;
 
         for step in 0..20_000u32 {
-            let player = game.player_position();
-
-            // Choose a lane with no traffic in the danger window ahead of us.
-            let mut blocked = [false; config::LANES];
-            for (_e, (t, _body)) in h.world().query::<(&TransformComponent, &Obstacle)>().iter() {
-                let p = t.transform.position;
-                // "Ahead" is -Z; keep a little margin behind us too.
-                if p.z < player.z + 2.0 && p.z > player.z - 14.0 {
-                    for (lane, slot) in blocked.iter_mut().enumerate() {
-                        if (p.x - CarRunner::lane_x(lane)).abs() < 1.0 {
-                            *slot = true;
-                        }
-                    }
-                }
-            }
-            if blocked[game.lane] {
-                if let Some(free) = (0..config::LANES).find(|&l| !blocked[l]) {
-                    game.lane = free;
-                }
-            }
-
+            steer_clear(&mut game, &h);
             h.run(&mut game, 1);
             if game.rebased_last_step {
                 rebases += 1;
@@ -1534,23 +1769,7 @@ mod tests {
         let mut saw_rebase = false;
         for _ in 0..20_000u32 {
             // Keep dodging so the run survives long enough to rebase.
-            let player = game.player_position();
-            let mut blocked = [false; config::LANES];
-            for (_e, (t, _body)) in h.world().query::<(&TransformComponent, &Obstacle)>().iter() {
-                let p = t.transform.position;
-                if p.z < player.z + 2.0 && p.z > player.z - 14.0 {
-                    for (lane, slot) in blocked.iter_mut().enumerate() {
-                        if (p.x - CarRunner::lane_x(lane)).abs() < 1.0 {
-                            *slot = true;
-                        }
-                    }
-                }
-            }
-            if blocked[game.lane] {
-                if let Some(free) = (0..config::LANES).find(|&l| !blocked[l]) {
-                    game.lane = free;
-                }
-            }
+            steer_clear(&mut game, &h);
 
             // The camera's pose *relative to the car* is what the player actually
             // sees. Capture it before the step so we can prove the rebase does not

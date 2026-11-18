@@ -4,7 +4,7 @@
 //! fit them to the road.
 //!
 //! Every model the demo draws (the player car, the traffic cars, the roadside
-//! buildings, the road tile, the skyline backdrop) is a committed `.glb`/`.gltf`
+//! buildings, the road tile) is a committed `.glb`/`.gltf`
 //! file loaded exactly once via [`AssetCache`] and then shared by handle
 //! (the engine's "upload once, reference by handle" rule, applied to whole asset
 //! files). This module holds the two load paths — [`load_model`] for a
@@ -240,8 +240,8 @@ pub(crate) fn fit_transform(scene: &stickshift_assets::SceneAsset) -> Transform 
 }
 
 /// Import a **single-mesh textured** glTF (a unit quad whose material carries an
-/// embedded base-color PNG — the asphalt road tile or the skyline
-/// billboard) and return `(mesh handle, base-color texture handle)`.
+/// embedded base-color PNG, such as the asphalt road tile) and return
+/// `(mesh handle, base-color texture handle)`.
 ///
 /// The importer packs the quad on the `[pos,normal,uv]` textured layout and
 /// `AssetCache::load` uploads it as a textured mesh (one handle); the decoded

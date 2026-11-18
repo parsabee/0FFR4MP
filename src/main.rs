@@ -42,7 +42,7 @@
 //! # Module map
 //!
 //! - [`config`] — every tuning constant, grouped by area (lanes/speed/camera,
-//!   car fit, asset paths, buildings, guardrail, terrain, backdrop, HUD,
+//!   car fit, asset paths, buildings, guardrail, terrain, the far city, HUD,
 //!   time of day, night lights, audio mix).
 //! - [`rng`] — the seeded lane-obstacle PRNG and the independent per-slot
 //!   scenery hash.
@@ -52,6 +52,8 @@
 //!   parts glow after dark, and the vertex-layout helpers.
 //! - [`scenery`] — procedural geometry (guardrails, streetlights, hill terrain)
 //!   built once and streamed/positioned by transform.
+//! - [`city`] — where each slot's roadside buildings stand, and the far city
+//!   band that draws them before they stream in, so none ever pops into view.
 //! - [`components`] — the game-side ECS components and the model-placement enum.
 //! - [`daytime`] — the time of day: the six looks and the driving-time clock that
 //!   blends between them.
@@ -84,6 +86,7 @@ use clap::Parser;
 
 mod asset_root;
 mod assets;
+mod city;
 mod components;
 mod config;
 mod daytime;

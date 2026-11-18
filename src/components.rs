@@ -51,6 +51,15 @@ pub(crate) struct WindowLight(
     pub(crate) f32,
 );
 
+/// A game-side ECS component recording the streaming slot an entity was spawned
+/// for. The roadside buildings carry it, so the far city band knows which slot
+/// the streamed city has reached and starts at the next.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct StreamSlot(
+    /// The slot index (see `stickshift_scene::SpawnCtx::slot`).
+    pub(crate) i64,
+);
+
 /// A game-side ECS marker for a streamed guardrail segment, so the
 /// renderer draws it with the shared guardrail mesh and excludes it from the road
 /// pass. Non-colliding decoration.
