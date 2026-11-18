@@ -70,16 +70,16 @@ pub(crate) const CHASE_HALF_LIFE: f32 = 0.052;
 /// The car's travel direction (the streaming axis, `-Z`); the chase camera
 /// trails along it.
 pub(crate) const FORWARD: Vec3 = Vec3::new(0.0, 0.0, -1.0);
-/// Near clip distance of the chase camera. Raised from the engine default `0.1`
-/// in proportion to [`CAMERA_FAR`], which keeps the depth buffer's precision
-/// (set by `near`) where it was; nothing is ever closer than ~6 units to the
-/// camera, which trails [`CHASE_DISTANCE`] behind and [`CHASE_HEIGHT`] above.
+/// Near clip distance of the chase camera. Raised from the engine default `0.1`,
+/// which keeps the depth buffer precise enough out at the far city band (a few
+/// centimetres at 450); nothing is ever closer than ~6 units to the camera, which
+/// trails [`CHASE_DISTANCE`] behind and [`CHASE_HEIGHT`] above.
 pub(crate) const CAMERA_NEAR: f32 = 0.3;
 /// Far clip distance of the chase camera: beyond everything the demo draws — the
-/// spawn edge ([`SPAWN_AHEAD`] + [`CHASE_DISTANCE`] = 192 from the camera), the
-/// skyline backdrop (~171) and the far edge of the terrain sheet
-/// ([`TERRAIN_Z_FAR`], 252).
-pub(crate) const CAMERA_FAR: f32 = 300.0;
+/// far city band ([`FAR_CITY_AHEAD`] plus a building's depth, ~470 from the
+/// camera) and the far edge of the terrain sheet under it ([`TERRAIN_Z_FAR`],
+/// 492).
+pub(crate) const CAMERA_FAR: f32 = 520.0;
 
 // ---------------------------------------------------------------------------
 // Streaming (draw distance)
@@ -91,11 +91,21 @@ pub(crate) const CAMERA_FAR: f32 = 300.0;
 /// This is the draw distance. It only decides how far out content *exists*;
 /// traffic density per unit of road, lane choice and difficulty are all per-slot
 /// and so unaffected by it. Three times the engine default (60). The far end is
-/// never seen being filled: new slots appear behind the skyline backdrop
-/// ([`BACKDROP_DIST`]), and everything short of it fades into the distance fog
-/// (the render backend's default, which clears to 105 and is ~98% opaque at 165
-/// view depth).
+/// never seen being filled. At road level the distance fog hides it (the render
+/// backend's default, which clears to 105 and is ~98% opaque at 165 view depth),
+/// and the buildings, which stand far above that ground-hugging fog, are already
+/// drawn there by the far city band ([`FAR_CITY_AHEAD`]) before they stream in.
 pub(crate) const SPAWN_AHEAD: f32 = 180.0;
+/// How far ahead the far city band reaches ([`crate::city`]). Beyond the streaming
+/// edge ([`SPAWN_AHEAD`]) the roadside buildings are drawn, render-only, out to
+/// here, so a tall building never appears from nothing as its slot streams in. At
+/// the full draw distance: like the streaming reach, it scales with the Graphics
+/// menu's draw distance.
+pub(crate) const FAR_CITY_AHEAD: f32 = 450.0;
+/// Over the last this many units of the far city band, its buildings rise out of
+/// the ground instead of appearing at full height. That far out a building is
+/// small, and its rising reads as the skyline coming up over the horizon.
+pub(crate) const FAR_CITY_RISE: f32 = 70.0;
 /// How far behind the car a streamed entity may fall before it is despawned.
 ///
 /// Not just past the camera, which trails [`CHASE_DISTANCE`] (12) behind: an
@@ -109,12 +119,13 @@ pub(crate) const SPAWN_AHEAD: f32 = 180.0;
 /// building and the beam's reach, and holds this to it.
 pub(crate) const DESPAWN_BEHIND: f32 = 40.0;
 
-// The draw-distance layering, checked at compile time: new slots fill in behind
-// the backdrop, the ground runs on under it, and the far plane (measured from the
-// camera, which trails `CHASE_DISTANCE` behind the car) covers all of it.
-const _: () = assert!(BACKDROP_DIST < SPAWN_AHEAD);
-const _: () = assert!(-TERRAIN_Z_FAR > BACKDROP_DIST);
-const _: () = assert!(SPAWN_AHEAD + CHASE_DISTANCE < CAMERA_FAR);
+// The draw-distance layering, checked at compile time: the far city band reaches
+// past the streaming edge, the ground runs on under all of it, and the far plane
+// (measured from the camera, which trails `CHASE_DISTANCE` behind the car) covers
+// all of it.
+const _: () = assert!(FAR_CITY_AHEAD > SPAWN_AHEAD + FAR_CITY_RISE);
+const _: () = assert!(-TERRAIN_Z_FAR > FAR_CITY_AHEAD + BUILDING_FOOTPRINT);
+const _: () = assert!(FAR_CITY_AHEAD + BUILDING_FOOTPRINT + CHASE_DISTANCE < CAMERA_FAR);
 const _: () = assert!(-TERRAIN_Z_FAR + CHASE_DISTANCE < CAMERA_FAR);
 
 // ---------------------------------------------------------------------------
@@ -173,10 +184,6 @@ pub(crate) const BUILDING_WEIGHTS: [u32; 8] = [4, 4, 18, 18, 19, 12, 12, 13];
 /// textured quad carrying the tiling UVs plus an embedded asphalt base-color PNG.
 pub(crate) const ROAD_ASSET: &str = "road.gltf";
 
-/// The committed city skyline backdrop glTF: a vertical billboard quad
-/// with an embedded skyline base-color PNG cropped from a CC0 photo.
-pub(crate) const SKYLINE_ASSET: &str = "skyline.gltf";
-
 /// The committed driving-music track: a ~27 s 16-bit stereo PCM WAV,
 /// looped seamlessly for the whole session once a run starts.
 pub(crate) const MUSIC_ASSET: &str = "runner_loop.wav";
@@ -227,10 +234,11 @@ pub(crate) const TERRAIN_W: f32 = 260.0;
 /// (camera-locked, relative `Z`).
 pub(crate) const TERRAIN_Z_NEAR: f32 = 30.0;
 /// How far ahead the terrain sheet extends (camera-locked, relative `Z`): past
-/// the skyline backdrop ([`BACKDROP_DIST`]) so the ground runs all the way under
-/// it, and inside the camera's far plane ([`CAMERA_FAR`]; the edge is 252 from
-/// the trailing camera) so it never clips.
-pub(crate) const TERRAIN_Z_FAR: f32 = -240.0;
+/// the far city band ([`FAR_CITY_AHEAD`]) so the ground runs on under every
+/// building drawn, and inside the camera's far plane ([`CAMERA_FAR`]; the edge is
+/// 492 from the trailing camera) so it never clips. Its far edge lies in fog that
+/// is opaque at ground level, and the sky is the fog's colour there.
+pub(crate) const TERRAIN_Z_FAR: f32 = -480.0;
 /// Half-width of the flat valley floor the road and buildings sit on — the terrain
 /// stays level at [`GROUND_Y`] out to here, so buildings rest flush, then rises.
 pub(crate) const TERRAIN_FLAT_HALF: f32 = 13.0;
@@ -239,48 +247,6 @@ pub(crate) const TERRAIN_FLAT_HALF: f32 = 13.0;
 pub(crate) const HILL_CREST: f32 = 13.0;
 /// Number of columns across the terrain sheet (smoothness of the hill profile).
 pub(crate) const TERRAIN_COLUMNS: u32 = 96;
-
-// ---------------------------------------------------------------------------
-// Backdrop
-// ---------------------------------------------------------------------------
-
-/// How far ahead of the player (along the travel axis, `-Z`) the skyline backdrop
-/// sits: 171 units from the trailing camera, 3× the 57 it was before the draw
-/// distance was tripled.
-///
-/// It sits a little short of the spawn edge ([`SPAWN_AHEAD`]) on purpose: new
-/// slots are filled *behind* it, so a tall building never visibly pops in (the
-/// fog hugs the ground, so it cannot hide a skyscraper's upper floors on its
-/// own). Everything in front of it is drawn. Under the camera far plane
-/// ([`CAMERA_FAR`]), so it never clips; far enough that the distance fog blends
-/// its base toward the horizon so it reads as a far skyline.
-pub(crate) const BACKDROP_DIST: f32 = 159.0;
-/// How much larger the backdrop is drawn than its authored size
-/// ([`BACKDROP_W`] × [`BACKDROP_H`] at [`BACKDROP_Y`], which is what
-/// `examples/gen_skyline.rs` is built against).
-///
-/// The backdrop was authored to be seen from 57 units; it is now 3× as far, so
-/// it is scaled 3× **about the chase camera's eye** (width, height, the depth of
-/// its curve, and its height offset from the eye). That keeps its on-screen size,
-/// position and curvature exactly as they were: the skyline frames the view the
-/// same way, there is just 3× more road in front of it.
-pub(crate) const BACKDROP_SCALE: f32 = 3.0;
-/// Authored backdrop billboard width in world units (before [`BACKDROP_SCALE`]) —
-/// wide enough to span the view frustum.
-pub(crate) const BACKDROP_W: f32 = 150.0;
-/// Authored backdrop billboard height in world units (before
-/// [`BACKDROP_SCALE`]). One full image height renders as 17
-/// units; the extra height extends the frame **downward** (the generator's
-/// `V_SPAN` matches, so the picture keeps its scale and position and the extra
-/// frame just shows more of the image's bottom). Keep in sync with the
-/// `FRAME_WORLD_H` constant in `examples/gen_skyline.rs`.
-pub(crate) const BACKDROP_H: f32 = 24.0;
-/// Authored world `Y` of the backdrop's center (before [`BACKDROP_SCALE`], which
-/// scales its offset from the camera's eye height). Chosen so the frame's **top
-/// edge stays at `13.5`** while [`BACKDROP_H`] grows downward (`Y = 13.5 - H/2`),
-/// extending the frame's bottom to cover the mid-ground without moving the skyline
-/// picture.
-pub(crate) const BACKDROP_Y: f32 = 1.5;
 
 // ---------------------------------------------------------------------------
 // HUD
@@ -330,8 +296,9 @@ pub(crate) const HUD_BLACK_COLOR: [f32; 4] = [0.0, 0.0, 0.0, 1.0];
 // while the colours hold and then blend.
 //
 // Colours are linear RGB. The horizon colour is load-bearing beyond the sky: the
-// distance fog blends toward it, so it is also the colour the streaming spawn edge,
-// the far hills and the base of the skyline backdrop dissolve into.
+// distance fog blends toward it, so it is also the colour the streaming spawn edge
+// and the far end of the ground dissolve into, and the renderer makes the sky that
+// colour at the horizon and below, so the two meet without a seam.
 
 /// How long the clock holds each phase's look, in seconds of driving.
 pub(crate) const DAY_PHASE_HOLD_SECONDS: f32 = 60.0;
@@ -348,7 +315,8 @@ pub(crate) const START_PHASE: Phase = Phase::Afternoon;
 /// **Dawn**: the sun just up in the east-northeast, off the car's right, low and
 /// pale gold. Cooler than dusk: a rose-lavender horizon under a soft blue sky,
 /// with a little more sky fill, since the air is clearer in the morning. The
-/// night lights are going out.
+/// night lights are out: they go out in the blend from night into dawn, as the
+/// sun comes up.
 pub(crate) const DAWN: Look = Look {
     sky: SunSky {
         sun_elevation_deg: 5.0,
@@ -360,7 +328,7 @@ pub(crate) const DAWN: Look = Look {
         sky_horizon_color: [0.80, 0.62, 0.66],
     },
     body: Body::Sun,
-    night: 0.3,
+    night: 0.0,
 };
 
 /// **Morning**, about 9am: the sun climbing in the east-southeast, off the car's
@@ -414,8 +382,8 @@ pub(crate) const NOON: Look = Look {
 /// - **Sky fill 0.22** against that sun leaves a face the sun misses at ~19% of a
 ///   lit one: a deep but not black shadow side, as in open sunlight.
 /// - The horizon is a bright, faintly warm haze close to the engine's own default
-///   (`0.55, 0.62, 0.72`), because the backdrop stands in front of it and the two
-///   have to meet without a seam.
+///   (`0.55, 0.62, 0.72`). The chase camera sees only a sliver of sky just above
+///   the horizon, so this is most of the sky it sees.
 pub(crate) const AFTERNOON: Look = Look {
     sky: SunSky {
         sun_elevation_deg: 32.0,
@@ -470,7 +438,7 @@ pub(crate) const NIGHT: Look = Look {
 //
 // Every glow and light below is at its full strength at night and is scaled by
 // the look's `night` level, which is 0 in daylight, so the lights come up through
-// dusk and go out through dawn.
+// dusk and go out as dawn comes in.
 
 /// The materials that glow after dark, by the name the model's author gave them
 /// (`MeshAsset::material_name`), and what each glows as. The Quaternius cars name
@@ -514,10 +482,6 @@ pub(crate) const HEADLIGHT_OUTER_DEG: f32 = 22.0;
 /// How far below level a beam is aimed, in degrees, so it lights the road ahead.
 pub(crate) const HEADLIGHT_PITCH_DEG: f32 = 4.0;
 
-/// How many traffic cars, nearest first, light the road with a headlight beam.
-/// Every car's lamps glow; only these also light the road, to keep a frame's
-/// light count low.
-pub(crate) const LIT_TRAFFIC_CARS: usize = 10;
 /// Brightness of a traffic car's beam: one beam from between its two lamps,
 /// standing in for both, so a little brighter than one of the player's.
 pub(crate) const TRAFFIC_BEAM_INTENSITY: f32 = 320.0;
@@ -562,14 +526,13 @@ pub(crate) const STREETLAMP_GLOW: [f32; 3] = [5.0, 4.0, 2.9];
 /// Far ahead, the night lights fade out, by how far ahead of the car their reach
 /// ends: at full strength up to here...
 pub(crate) const NIGHT_LIGHT_FADE_START: f32 = 125.0;
-/// ...and gone by here. So no light ever reaches the skyline backdrop
-/// ([`BACKDROP_DIST`] ahead, a little nearer at its edges, which bow toward the
-/// camera), where a streetlight just out of the fog would paint a bright streak
-/// on the billboard, one that faded as the lamp came on past it. Out here the fog
-/// is already most of the way to opaque, so the lights fading is never seen.
+/// ...and gone by here, short of the streaming edge ([`SPAWN_AHEAD`]). So a light
+/// that streams in starts out unlit and comes up gradually as it approaches,
+/// instead of switching on at full strength in view. Out here the fog is most of
+/// the way to opaque at road level, so the change itself is never seen.
 pub(crate) const NIGHT_LIGHT_FADE_END: f32 = 150.0;
 const _: () = assert!(NIGHT_LIGHT_FADE_START < NIGHT_LIGHT_FADE_END);
-const _: () = assert!(NIGHT_LIGHT_FADE_END < BACKDROP_DIST - 3.0);
+const _: () = assert!(NIGHT_LIGHT_FADE_END < SPAWN_AHEAD);
 
 // ---------------------------------------------------------------------------
 // Audio mix

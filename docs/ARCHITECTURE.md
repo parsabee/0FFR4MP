@@ -22,9 +22,9 @@ The engine owns the loop. A game is any type implementing
 
 | Hook | Called | The demo's implementation |
 |---|---|---|
-| `init(&mut EngineCtx)` | exactly once, before the first `update` | [game.rs:541](../src/game.rs#L541) |
-| `update(&mut EngineCtx, dt)` | 0..N times per frame, `dt` always `FIXED_DT` | [game.rs:695](../src/game.rs#L695) |
-| `render(&mut EngineCtx)` | exactly once per frame, after that frame's updates | [game.rs:816](../src/game.rs#L816) → [render.rs:49](../src/render.rs#L49) |
+| `init(&mut EngineCtx)` | exactly once, before the first `update` | [game.rs:526](../src/game.rs#L526) |
+| `update(&mut EngineCtx, dt)` | 0..N times per frame, `dt` always `FIXED_DT` | [game.rs:673](../src/game.rs#L673) |
+| `render(&mut EngineCtx)` | exactly once per frame, after that frame's updates | [game.rs:794](../src/game.rs#L794) → [render.rs:49](../src/render.rs#L49) |
 
 [`EngineCtx`](https://github.com/parsabee/StickShiftEngine/blob/v0.2.0/crates/stickshift-core/src/context.rs#L89) is the only channel into the engine. It
 is built fresh by the driver for each hook call and dropped immediately after, so a game cannot
@@ -38,7 +38,7 @@ is no accessor for a window, a platform handle, a Metal device, or game state �
 **What the engine owns.** The event loop and the clock; the `Scene` (ECS `World` + streaming
 bookkeeping); the `Camera`; input collection; the render backend; the frame cadence.
 The demo's own struct holds none of these — see the field list on
-[`CarRunner`](../src/game.rs#L56): it holds lane, travel, score, best, PRNG,
+[`CarRunner`](../src/game.rs#L58): it holds lane, travel, score, best, PRNG,
 game state, and the resource *handles* it created in `init`. That is all.
 
 **What the game owns.** Its rules and its vocabulary. Lanes, obstacles, score, the state machine,
@@ -50,7 +50,7 @@ the collision test, the difficulty ramp, and the game-side ECS components
 renderer. The *game binary* does: `main.rs` calls
 [`run_with_backend`](https://github.com/parsabee/StickShiftEngine/blob/v0.2.0/crates/stickshift-core/src/app.rs#L158) with a factory closure that builds a
 `stickshift_render::MetalRenderer` and boxes it as `dyn Renderer`
-([main.rs:169](../src/main.rs#L169)). `metal` therefore reaches the process
+([main.rs:172](../src/main.rs#L172)). `metal` therefore reaches the process
 through `stickshift-render` and the game binary only, never through `stickshift-core` (ARCHITECTURE §2).
 The `stickshift-render` dependency is even `cfg`-gated to macOS in
 [Cargo.toml](../Cargo.toml#L36).
@@ -105,9 +105,9 @@ and a **spawn callback**; the scene owns the bookkeeping (which slots ahead are 
 streamed entities have fallen behind).
 
 The demo's focus is the player's position
-([`player_position`](../src/game.rs#L178)) and its callback is
-[`spawn_slot`](../src/game.rs#L400), called from `update` at
-[game.rs:805](../src/game.rs#L805). Per slot it spawns a road tile, an
+([`player_position`](../src/game.rs#L174)) and its callback is
+[`spawn_slot`](../src/game.rs#L394), called from `update` at
+[game.rs:783](../src/game.rs#L783). Per slot it spawns a road tile, an
 obstacle on a cadence (with a static physics body and a box collider), two roadside buildings and two guardrail segments, and on its own cadence a streetlight — reporting each via
 [`SpawnCtx::spawned`](https://github.com/parsabee/StickShiftEngine/blob/v0.2.0/crates/stickshift-scene/src/lib.rs#L667) so the scene despawns it, physics body and all, once it
 falls behind ([`Scene::despawn`](https://github.com/parsabee/StickShiftEngine/blob/v0.2.0/crates/stickshift-scene/src/lib.rs#L434)).
@@ -130,17 +130,47 @@ neither can reach the bottom of the view.
 from the camera, the day's sun path, the tallest building and the beam's reach (34.4 today, the
 moon's shadow of the tallest skyscraper being the worst case) and holds `DESPAWN_BEHIND` to it.
 
-The chase camera's clip range is set to
-match (`config::CAMERA_NEAR` 0.3 / `CAMERA_FAR` 300, from the engine's 0.1 / 100): the far plane
-clears the spawn edge (192 from the camera), and the near plane rose in proportion so the depth
-buffer keeps its precision. New slots appear behind the skyline backdrop (159 ahead, drawn 3× its
-authored size so it frames the view exactly as it did at 45), and the renderer's distance fog —
-clear to 105 view-depth units, ~98% opaque at 165 — dissolves everything short of it into the
-horizon, so nothing is ever seen popping in. Road tiles and the guardrail
+The chase camera's clip range is set to match (`config::CAMERA_NEAR` 0.3 / `CAMERA_FAR` 520,
+from the engine's 0.1 / 100): the far plane clears the far city band (below) and the ground under
+it, and the near plane rose from 0.1 so the depth buffer stays precise out there (a few
+centimetres at 450). Road tiles and the guardrail
 mesh are sized from `ctx.scene().config().spawn_interval` rather than a literal
-([game.rs:591](../src/game.rs#L591),
-[game.rs:657](../src/game.rs#L657)), so streamed segments abut flush whatever
+([game.rs:576](../src/game.rs#L576),
+[game.rs:635](../src/game.rs#L635)), so streamed segments abut flush whatever
 the interval is.
+
+### The far city band: nothing pops into view
+
+At road level, the renderer's distance fog (clear to 105 view-depth units, ~98% opaque at 165)
+dissolves the streaming edge into the horizon. But that fog hugs the ground: it thins above
+2 units and is nearly gone by 20, while the tallest buildings stand 22 above the deck. So a tall
+building streaming in at 180 would show its upper floors appearing out of nothing. Open-world
+cities never let a building appear from nothing: a cheaper stand-in is always there first (GTA's
+LOD and "SLOD" models, say).
+
+Here the city is generated per slot from a hash, so the building any slot will have is known long
+before it streams in. [city.rs](../src/city.rs) places a slot's buildings with one pure function,
+`roadside_building`, which `spawn_slot` uses too, and the **far city band** draws those buildings
+for every slot beyond the streamed edge, out to `config::FAR_CITY_AHEAD` (450): the real models at
+their real placements, render-only, with no entities or physics. When a slot streams in, its
+entities draw exactly what the band drew, so the hand-over changes nothing on screen.
+
+- **The band anchors on what has streamed.** Buildings carry their slot (`StreamSlot`), and the
+  band starts at the slot after the furthest one, stepping out from that building's own position.
+  So it can't drift a slot from the stream, it stays aligned across a rebase, and it follows the
+  Graphics menu's draw distance, which scales the streaming reach; its own reach scales with it.
+- **Its far end rises.** Buildings first come into view at the band's far end, so there they rise
+  out of the ground over the last `FAR_CITY_RISE` (70) units instead of appearing at full height.
+  That far out a building is small, and it reads as the skyline coming up over the horizon.
+- **What pins it.** `the_far_city_hands_each_building_over_exactly_as_it_streams_in` checks over
+  a hundred hand-overs, through a rebase, against the streamed entity's placement, prefab and
+  window light. `no_building_ever_appears_at_full_height` checks that every building drawn either
+  was drawn the frame before or comes in under 5% of its height; with the band switched off, it
+  fails.
+
+The band replaces a skyline billboard that used to stand 159 ahead to hide the streaming edge.
+Without it the view runs on into the haze, where the engine's sky, graded by elevation, meets the
+fogged ground without a seam.
 
 ### The rebase, and what the game must carry through it
 
@@ -157,31 +187,30 @@ demo holds two such things.
 
 1. **`travel`**, the monotonic along-axis distance the player's transform is rebuilt from. The
    demo folds the offset into it: `self.travel += offset.dot(axis)`
-   ([game.rs:758](../src/game.rs#L758)). Without this the player would be
+   ([game.rs:736](../src/game.rs#L736)). Without this the player would be
    rebuilt at its old coordinate in a world that has moved.
 2. **The camera.** The engine owns the `Camera`, but its position and target are world
    coordinates, so a rebase strands it a full threshold away. The demo translates both by the
-   same offset — [game.rs:760](../src/game.rs#L760), which carries a
+   same offset — [game.rs:738](../src/game.rs#L738), which carries a
    worked comment on exactly this. Note *why* it translates rather than re-deriving the pose from
    the car: a smoothed follow always trails its desired pose slightly, and snapping to the
    desired pose would erase that lag in one frame — a visible jolt. Shifting preserves the lag
    exactly, so the rebase is invisible.
 
 The demo's ordering within `update` is: **rebase → write the player transform → follow the camera
-→ stream** ([game.rs:753](../src/game.rs#L753) onward). Everything downstream
+→ stream** ([game.rs:731](../src/game.rs#L731) onward). Everything downstream
 of the rebase therefore sees one consistent coordinate space for the whole step.
 
 A third pattern worth noting: content that should *not* move with the world at all is drawn
 **camera-locked** instead of streamed — the ground terrain
-([render.rs:224](../src/render.rs#L224)) and the skyline backdrop
-([render.rs:238](../src/render.rs#L238)) are positioned from the player's `Z`
-every frame, so neither a stream nor a rebase can slide them.
+([render.rs:223](../src/render.rs#L223)) is positioned from the player's `Z`
+every frame, so neither a stream nor a rebase can slide it.
 
 Two headless tests pin all of this: `a_dodging_run_never_ends_without_an_actual_collision`
-([game.rs:1472](../src/game.rs#L1472)) drives far enough to cross the rebase
+([game.rs:1727](../src/game.rs#L1727)) drives far enough to cross the rebase
 threshold while steering clear of traffic and asserts the run never ends, and
 `the_camera_stays_with_the_car_across_a_rebase`
-([game.rs:1527](../src/game.rs#L1527)) asserts the camera's pose *relative to
+([game.rs:1762](../src/game.rs#L1762)) asserts the camera's pose *relative to
 the car* changes no more on a rebase step than on an ordinary one. Both fail if the rebase
 bookkeeping above is dropped.
 
@@ -201,7 +230,7 @@ Every model the demo draws is a committed glTF file imported exactly once throug
   importer passes through as `MeshAsset::material_name`, decides what it glows as after dark
   ([§5](#night-lights)).
 - [`load_textured_mesh`](../src/assets.rs#L251) — a single always-textured
-  mesh (the road tile, the skyline billboard).
+  mesh (the road tile).
 
 Both go through [`AssetCache::load`](https://github.com/parsabee/StickShiftEngine/blob/v0.2.0/crates/stickshift-assets/src/lib.rs), which dedups by path so
 one file is parsed and uploaded once (the engine's "upload once, reference by handle" rule). The *fit*
@@ -227,26 +256,24 @@ the binary is installed.
 | `car.glb`, `car2.glb`, `police_car.glb` | traffic cars | Quaternius, CC0 |
 | `skyscraper_{a,b}.glb`, `large_{a,b,c}.glb`, `small_{a,b}.glb`, `low_a.glb` | roadside buildings | Kenney City Kit, CC0 |
 | `road.gltf` | textured asphalt road tile (dashed white lane dividers, solid yellow edge lines) | baked by `gen_asphalt` from `asphalt_src.jpg` (Poly Haven `asphalt_02`, CC0) |
-| `skyline.gltf` | distant skyline billboard | baked by `gen_skyline` from `skyline_src.jpg` (Wikimedia Commons, CC0) |
 | `font.bin` | SDF font atlas for the HUD | baked by `gen_font` from `font.ttf` (Roboto, SIL OFL 1.1 — licence text in `assets/font-OFL.txt`) |
 | `runner_loop.wav` | the looping driving music | generated with Claude for this project, CC0 (16-bit stereo PCM, ~27 s) |
 | `car_crash_impact_only.wav` | the impact one-shot played when a run ends | generated with Claude for this project, CC0 (16-bit mono PCM, ~2.3 s) |
 
 ### Derived assets are baked by `examples/`, not at runtime
 
-Three assets are *derived* — a PNG-carrying glTF and a font atlas — and each has a one-shot
+Two assets are *derived* — a PNG-carrying glTF and a font atlas — and each has a one-shot
 generator under [`examples/`](../examples):
 
 ```sh
 cargo run -p offramp --example gen_asphalt   # → assets/road.gltf
-cargo run -p offramp --example gen_skyline   # → assets/skyline.gltf
 cargo run -p offramp --example gen_font      # → assets/font.bin
 ```
 
 The deliverable is the committed output, not the tool: a normal build never runs these. That is
 the point of shipping them as examples — `image` and `fontdue` stay **dev-dependencies**
 ([Cargo.toml:41](../Cargo.toml#L41)), so the shipped binary gains neither an
-image codec nor a font parser. At runtime the embedded road/skyline PNGs are decoded by
+image codec nor a font parser. At runtime the embedded road PNG is decoded by
 `stickshift-assets`, and `font.bin` is a self-contained `KFNT` blob of metrics plus a single-channel
 distance field that [`load_font`](../src/hud.rs#L99) parses by hand.
 
@@ -272,7 +299,7 @@ The demo creates everything in `init`: two pipelines (`vertex_main`/`fragment_ma
 `[pos,normal,color]` layout, `textured_vertex_main`/`textured_fragment_main` on
 `[pos,normal,uv]`), the imported meshes and textures, the procedural meshes (the guardrail, the
 streetlight's pole and lamp head, the terrain), and the font
-atlas — [game.rs:541](../src/game.rs#L541). It keeps only the handles.
+atlas — [game.rs:526](../src/game.rs#L526). It keeps only the handles.
 
 [`render_frame`](../src/render.rs#L49) then records a frame with **no
 allocation of GPU resources and no pipeline thrash**: it first gathers this frame's transforms out
@@ -280,11 +307,12 @@ of the ECS world by role (road tiles, guardrails, streetlights, model placements
 of day's sun and adds the night lights, then draws them grouped so each pipeline switch and texture
 bind happens once per group:
 
-1. the skyline backdrop (textured pipeline),
-2. the road tiles, then every textured model part,
-3. the ground terrain, the guardrails and streetlights, then every untextured model part (Phong
+1. the road tiles, then every textured model part,
+2. the ground terrain, the guardrails and streetlights, then every untextured model part (Phong
    pipeline),
-4. the HUD.
+3. the HUD.
+
+The model parts include the far city band's buildings beyond the streamed edge.
 
 Role is read off the entity, not tracked separately: the player is `self.player`, an obstacle is
 any entity with the demo's `Obstacle` marker, a building carries `BuildingVariant`, a guardrail
@@ -308,13 +336,14 @@ original one: about 4pm, 32° above the horizon at a bearing of 284°, a *gentle
 (`1.0, 0.96, 0.88`) rather than an orange golden-hour cast, with a sky fill of `0.22` against a sun
 of `1.15`, so a face the sun misses sits at about 19% of a lit one. Every look's horizon colour is
 load-bearing beyond the sky: the ground-hugging distance fog blends toward it, so it is also what
-the streaming spawn edge, the far hills and the skyline backdrop dissolve into, and at night they
-dissolve into the dark.
+the streaming spawn edge and the far end of the ground dissolve into, and at night they dissolve
+into the dark. The engine makes the sky that colour at the horizon and below, so the two meet
+without a seam.
 
 **The clock.** A [`DayClock`](../src/daytime.rs#L277) holds each look's colours, sky and night
 level for 60 seconds, then blends them into the next look's over 20, so a day takes eight minutes.
 It counts **driving** time: `update`
-advances it from the `Playing` branch only ([game.rs:743](../src/game.rs#L743)), so it stands
+advances it from the `Playing` branch only ([game.rs:721](../src/game.rs#L721)), so it stands
 still on the title and game-over screens and carries on across a crash and a replay. Runs are
 short, and this is what lets a session see the whole day. A session opens on the afternoon;
 `--time-of-day <phase>` holds one look instead. The clock moves only by the fixed `dt`, so the sky
@@ -343,7 +372,7 @@ by more than a hundredth.
 
 **Pushed every frame.** The sun is sticky across the seam, so a fixed sun could be pushed once; a
 moving one is pushed by `render_frame` before the frame's first draw
-([render.rs:144](../src/render.rs#L144)), because whatever is in effect then lights the frame, sky
+([render.rs:148](../src/render.rs#L148)), because whatever is in effect then lights the frame, sky
 pass and shadow fit included. `init` also pushes the opening look, so it is in effect before
 anything is drawn.
 
@@ -370,14 +399,16 @@ vector.
 ### Night lights
 
 Everything below is scaled by the look's `night` level, so the lights come up through dusk and go
-out through dawn; by day there are none.
+out in the blend from night into dawn (dawn itself is daylight); by day there are none.
 
 **Lights.** The engine's point and spot lights are added to the open frame with `add_light` and
-last that frame only, so [`night_lights`](../src/lighting.rs#L57) rebuilds them every frame from the
+last that frame only, so [`night_lights`](../src/lighting.rs#L61) rebuilds them every frame from the
 game's state: the player's two headlight beams, from where its headlamps are in the model, aimed
 ahead and 4° down; a streetlight every 12 units, alternating sides, shining straight down; and one
-beam each for the ten traffic cars nearest the player. The streetlights are streamed by slot like
-the guardrails, without the lane PRNG, so the obstacle world is unchanged by them.
+beam for each traffic car. No kind of light is capped at a count: a cap would switch a car's beam on
+in view the moment it became one of the counted few, so instead every light comes up through the
+far fade below. The streetlights are streamed by slot like the guardrails, without the lane PRNG,
+so the obstacle world is unchanged by them.
 
 **The light budget.** The Metal backend bins lights into screen clusters and caps how many
 cluster entries a frame may use; a light whose reach takes in the camera covers the whole screen and
@@ -391,16 +422,16 @@ it draws them all.
 
 **Fading out far ahead.** Far ahead, the lights fade out by how far ahead of the car their reach
 ends, from full strength at `NIGHT_LIGHT_FADE_START` (125) to none at `NIGHT_LIGHT_FADE_END` (150),
-and a light faded out entirely is not added at all. That keeps every light off the skyline
-backdrop, which stands 159 ahead: a streetlight just out of the fog would otherwise paint a streak
-on the billboard, one that faded again as the lamp came on past it. Out there the fog is most of the
-way to opaque, so the fade itself is never seen; `no_night_light_reaches_the_skyline_backdrop`
-pins it.
+and a light faded out entirely is not added at all. The fade ends short of the streaming edge,
+so a streetlight or a traffic car that streams in starts unlit and comes up gradually as it
+approaches, instead of switching on at full strength in view. Out there the fog is most of the way
+to opaque at road level, so the fade itself is never seen; `night_lights_come_up_gradually_far_ahead`
+and `no_traffic_beam_ever_switches_on_at_strength` pin it.
 
 **Glow.** Parts that give off light without lighting anything around them (car headlamps and tail
 lights, building windows, streetlight lamp heads) are drawn with an emissive `MaterialParams`
 colour, which costs nothing per light. Parts are picked out by their material names
-([`GLOW_MATERIALS`](../src/config.rs#L479)): the Quaternius cars name theirs `Headlights`,
+([`GLOW_MATERIALS`](../src/config.rs#L447)): the Quaternius cars name theirs `Headlights`,
 `TailLights` and `BrakeLight`, the Kenney buildings name their glass `window`. A test pins the
 committed models' names to that table. Each building lights its windows at its own brightness, or
 not at all for about one in four, picked per slot from the cosmetic hash. A building's windows are
@@ -508,12 +539,12 @@ building is drawn beside them.
 **The `--smoke` oracle.** `cargo run -p offramp -- --smoke` boots the same `Game` under the
 headless driver, runs **120 frames** against a `NullRenderer` with no GPU and no Metal device,
 asserts the driver ran exactly that many frames, prints `smoke: 120 frames OK`, and exits 0
-([main.rs:186](../src/main.rs#L186)). It taps `Space` on the first frame —
+([main.rs:189](../src/main.rs#L189)). It taps `Space` on the first frame —
 without that it would replay 120 frames of a motionless title screen and assert nothing — then
 releases it, so the car runs straight down the middle lane on empty input. It is the game's
 continuous oracle: CI runs it on every push to `main` and every pull request
 ([ci.yml](../.github/workflows/ci.yml)), and two unit tests pin both the run and the exact stdout
-contract line ([main.rs:218](../src/main.rs#L218)).
+contract line ([main.rs:221](../src/main.rs#L221)).
 
 **The headless harness.** [`Headless`](https://github.com/parsabee/StickShiftEngine/blob/v0.2.0/crates/stickshift-core/src/headless.rs#L92) is what makes
 gameplay testable at all. It owns the engine state a `Game` runs against — scene, input, perf,
@@ -524,7 +555,7 @@ game asked to hear** (`audio`). Those last two accessors are why the demo can te
 behaviour with no GPU and no speakers — `the_camera_stays_with_the_car_across_a_rebase` asserts on
 real camera poses, and the two audio tests on real play requests, in a plain `cargo test`.
 
-The demo's own suite ([game.rs:822](../src/game.rs#L822) onward) covers, all
+The demo's own suite ([game.rs:800](../src/game.rs#L800) onward) covers, all
 headlessly: lane geometry and edge clamping, edge-triggered input (a held key moves exactly one
 lane), the frozen title state and the opening fade retiring on the fixed timestep, the difficulty
 ramp and its cap (including that the cap keeps per-step motion below the AABB overlap window, so
@@ -537,13 +568,14 @@ one-minute phases and eight minutes, no visible jump anywhere in it (the sky fil
 renderer tints it included), a sun that never turns faster than a degree a second, the sun handed
 to the moon only in the dark, a clock that runs only while driving and carries across a crash, the
 clock's sun pushed every frame, the night lights and glows present at night and absent by day and
-inside the light cap, no night light reaching the skyline backdrop, the committed models' lamp and
-window names, and the streetlight layout ([daytime.rs](../src/daytime.rs) has the clock's own
-tests).
+inside the light cap, night lights coming up gradually far ahead, the committed models' lamp and
+window names, the streetlight layout, and the far city band: its exact hand-over to the stream
+(through a rebase), and no building ever appearing at full height ([daytime.rs](../src/daytime.rs)
+has the clock's own tests).
 
 Two things the demo deliberately does *not* do, so you don't go looking for them: collision is a
 game-side AABB test over entity transforms
-([`overlaps`](../src/game.rs#L286)), not a contact query against the obstacles' physics bodies;
+([`overlaps`](../src/game.rs#L280)), not a contact query against the obstacles' physics bodies;
 and player motion is **kinematic**, its transform written directly, never solved (the engine's
 [ARCHITECTURE §5](https://github.com/parsabee/StickShiftEngine/blob/v0.2.0/docs/ARCHITECTURE.md#5-physics-decision)).
 
@@ -606,8 +638,8 @@ cargo run -p offramp -- --time-of-day dusk  # hold dawn, morning, noon, afternoo
 | `Space` | Start the run from the title screen; replay after a crash |
 | `Escape` | Quit |
 
-Controls are handled at [game.rs:270](../src/game.rs#L270) (lanes) and
-[game.rs:700](../src/game.rs#L700) (`Space`, per state); `Escape` is handled
+Controls are handled at [game.rs:264](../src/game.rs#L264) (lanes) and
+[game.rs:678](../src/game.rs#L678) (`Space`, per state); `Escape` is handled
 by the engine's windowed entry.
 
 The **Graphics** menu in the macOS menu bar adjusts shadows, shadow distance, draw distance and

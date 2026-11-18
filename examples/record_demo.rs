@@ -29,6 +29,8 @@
 mod asset_root;
 #[path = "../src/assets.rs"]
 mod assets;
+#[path = "../src/city.rs"]
+mod city;
 #[path = "../src/components.rs"]
 mod components;
 #[path = "../src/config.rs"]

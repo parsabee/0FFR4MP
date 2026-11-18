@@ -52,9 +52,9 @@ cargo run -p offramp -- --print-assets-dir
 OFFRAMP_ASSETS=/path/to/assets cargo run -p offramp -- --smoke
 ```
 
-Only the files the demo loads ship in an installed `assets/` (the models, `road.gltf`,
-`skyline.gltf`, the two WAVs, `font.bin` and its licence `font-OFL.txt`); the baker sources
-(`*_src.jpg`, `font.ttf`) stay in the source tree.
+Only the files the demo loads ship in an installed `assets/` (the models, `road.gltf`, the two
+WAVs, `font.bin` and its licence `font-OFL.txt`); the baker sources (`asphalt_src.jpg`,
+`font.ttf`) stay in the source tree.
 
 ### Controls
 
@@ -90,7 +90,7 @@ its runs.
 
 After dark the cars' headlight beams light the road, streetlights light pools along
 it, tail lights glow, and about three buildings in four have their windows lit. The
-lights come up through dusk and go out through dawn.
+lights come up through dusk and go out as night turns to dawn.
 
 `--time-of-day <PHASE>` holds one time of day for the whole session, where `PHASE` is
 `dawn`, `morning`, `noon`, `afternoon`, `dusk` or `night`. It works with `--smoke` too.
@@ -103,20 +103,21 @@ One line per module in [`src/`](src), and what it owns:
 | --- | --- |
 | [`main.rs`](src/main.rs) | The binary: CLI parsing, the windowed entry (builds the Metal backend and injects it via a factory), and the `--smoke` oracle. |
 | [`asset_root.rs`](src/asset_root.rs) | Finds the `assets/` directory once at startup (`$OFFRAMP_ASSETS`, an installed `share/offramp/assets`, or the checkout) and joins asset names onto it. |
-| [`config.rs`](src/config.rs) | Every tuning constant, grouped by area — lanes/speed/camera, car fit, asset file names, buildings, guardrail, terrain, backdrop, HUD, the six times of day, night lights, audio mix. No logic. |
+| [`config.rs`](src/config.rs) | Every tuning constant, grouped by area — lanes/speed/camera, car fit, asset file names, buildings, guardrail, terrain, the far city band, HUD, the six times of day, night lights, audio mix. No logic. |
 | [`rng.rs`](src/rng.rs) | Deterministic randomness: the seeded SplitMix64 lane PRNG, and the independent per-slot hash that picks cosmetic variants (and which buildings light their windows) without perturbing it. |
 | [`assets.rs`](src/assets.rs) | glTF import through `stickshift-assets` (load once, share by handle), the fit transforms that place a model on the road, which parts glow after dark (by material name) and where a car's headlamps are, and the vertex-layout helpers. |
 | [`scenery.rs`](src/scenery.rs) | Procedural geometry built once in `init`: the guardrail segment, the streetlight, and the hill-terrain sheet, packed as raw `[pos,normal,color]` vertex bytes. |
-| [`components.rs`](src/components.rs) | The game-side ECS components (`Obstacle`, `TrafficVariant`, `BuildingVariant`, `WindowLight`, `GuardrailTag`, `StreetlightTag`) and the `PlacedModel` enum. These name game concepts, which is why they live here and not in `stickshift-ecs`. |
+| [`components.rs`](src/components.rs) | The game-side ECS components (`Obstacle`, `TrafficVariant`, `BuildingVariant`, `WindowLight`, `StreamSlot`, `GuardrailTag`, `StreetlightTag`) and the `PlacedModel` enum. These name game concepts, which is why they live here and not in `stickshift-ecs`. |
+| [`city.rs`](src/city.rs) | The roadside city: where each slot's buildings stand (one pure function the stream and the band share), and the **far city band** that draws the buildings of the slots beyond the streaming edge, real models at their real placements, out to 450 ahead, rising out of the ground at its far end, so a building never pops into view. |
 | [`daytime.rs`](src/daytime.rs) | The time of day: the six phases, the blend between two looks (the sun along its arc, or a fade through darkness between sun and moon), and the driving-time clock. |
 | [`game.rs`](src/game.rs) | `CarRunner`, the `stickshift_core::Game` implementation: lane input, the state machine, the difficulty ramp, scoring, the day clock, streaming, the rebase bookkeeping, collision, and the two sound triggers (music on the start transition, impact on the end of a run). |
-| [`lighting.rs`](src/lighting.rs) | The night lights a frame adds: the player's headlight beams, the streetlights and the nearest traffic's beams, in priority order and inside the renderer's light budget. |
+| [`lighting.rs`](src/lighting.rs) | The night lights a frame adds: the player's headlight beams, the streetlights and every traffic car's beam, in priority order, fading in far ahead and inside the renderer's light budget. |
 | [`render.rs`](src/render.rs) | The render pass: pushes the time of day's sun and sky and adds the night lights, gathers this frame's transforms from the ECS world, and records the draws grouped by pipeline and texture, with glowing parts emissive after dark. Allocates no GPU resources. |
 | [`hud.rs`](src/hud.rs) | The on-screen HUD: loads the SDF font atlas, and draws the score, the title/game-over banners and the screen washes through the engine's 2D overlay seam. Allocation-free text via `StackStr` + `FontAtlas::layout`. |
 
 ## Asset bakers (`examples/`)
 
-Three assets are *derived*, and each has a one-shot generator. **The generated assets
+Two assets are *derived*, and each has a one-shot generator. **The generated assets
 are committed**, so a clean checkout builds and runs with no asset step — a normal
 build never runs these. That is why they are examples: it keeps `image` and `fontdue`
 as **dev-dependencies only**, so the shipped binary gains neither an image codec nor
@@ -125,12 +126,10 @@ a font parser.
 | Example | Produces | From |
 | --- | --- | --- |
 | [`gen_asphalt`](examples/gen_asphalt.rs) | `assets/road.gltf` — a road-tile quad with an embedded asphalt PNG, dashed white lane dividers and solid yellow edge lines | `assets/asphalt_src.jpg` |
-| [`gen_skyline`](examples/gen_skyline.rs) | `assets/skyline.gltf` — a billboard quad with an embedded skyline PNG | `assets/skyline_src.jpg` |
 | [`gen_font`](examples/gen_font.rs) | `assets/font.bin` — a self-contained `KFNT` SDF atlas (metrics + distance field) | `assets/font.ttf` |
 
 ```sh
 cargo run -p offramp --example gen_asphalt
-cargo run -p offramp --example gen_skyline
 cargo run -p offramp --example gen_font
 ```
 
@@ -157,7 +156,6 @@ font's full licence text is committed alongside it as `assets/font-OFL.txt`.
 | `sports_car.glb` (player), `car.glb`, `car2.glb`, `police_car.glb` (traffic) | **Quaternius** car models | CC0 1.0 — public domain, no attribution required |
 | `skyscraper_a.glb`, `skyscraper_b.glb`, `large_a.glb`, `large_b.glb`, `large_c.glb`, `small_a.glb`, `small_b.glb`, `low_a.glb` | **Kenney** City Kit | CC0 1.0 — public domain, no attribution required |
 | `asphalt_src.jpg` (baked into `road.gltf`) | **Poly Haven** [`asphalt_02`](https://polyhaven.com/a/asphalt_02) diffuse | CC0 1.0 — public domain, no attribution required |
-| `skyline_src.jpg` (baked into `skyline.gltf`) | New York City skyline photo, **Wikimedia Commons** | CC0 1.0 / public domain |
 | `font.ttf` (baked into `font.bin`) | **Roboto**, © 2011 The Roboto Project Authors | SIL Open Font License 1.1 — see `assets/font-OFL.txt` |
 | `runner_loop.wav` (music), `car_crash_impact_only.wav` (impact) | Generated for this project with **Claude** (Anthropic) | CC0 1.0 — public domain, no attribution required |
 
