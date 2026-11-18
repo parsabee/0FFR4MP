@@ -1,0 +1,46 @@
+name: CI
+
+# Every push to main and every pull request must build, test, lint clean and boot the
+# headless smoke oracle on macOS.
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    name: build / test / clippy / smoke (macOS)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # The toolchain pinned in rust-toolchain.toml.
+      - name: Install Rust toolchain (rust-toolchain.toml)
+        run: |
+          rustup toolchain install --no-self-update
+          pinned=$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)
+          rustc --version | grep -q " $pinned " || { echo "rustc is not the pinned $pinned"; exit 1; }
+
+      - name: Format check (rustfmt)
+        run: cargo fmt --all -- --check
+
+      - name: Cache cargo build
+        uses: Swatinem/rust-cache@v2
+
+      - name: Build
+        run: cargo build --locked --all-targets
+
+      - name: Clippy (deny warnings)
+        run: cargo clippy --locked --all-targets -- -D warnings
+
+      - name: Test
+        run: cargo test --locked
+
+      # The headless smoke oracle: 120 frames with no GPU.
+      - name: Smoke oracle
+        run: cargo run --locked -- --smoke
