@@ -10,7 +10,7 @@ guardrails and the terrain are all **streamed** as you go, so the run is endless
 and the score climbs with distance travelled until you hit something.
 
 The game uses nothing but the engine's public API; the engine comes from its repository,
-pinned to one commit in [`Cargo.toml`](Cargo.toml). [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
+pinned to a release tag in [`Cargo.toml`](Cargo.toml). [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
 walks through how the game is built: the `Game`/`EngineCtx` boundary, the fixed-timestep loop,
 streaming and the floating-origin rebase, asset loading, the render seam and the HUD.
 
