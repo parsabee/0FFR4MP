@@ -39,11 +39,29 @@ pub(crate) struct BuildingVariant(
     pub(crate) usize,
 );
 
+/// A game-side ECS component giving a streamed building how brightly its windows
+/// are lit at night, as a multiple of
+/// [`WINDOW_GLOW`](crate::config::WINDOW_GLOW): `0` for a building whose windows
+/// stay dark. Picked once at spawn from the streaming slot, so a building keeps
+/// its lights for its whole life.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct WindowLight(
+    /// Window brightness, `0` (dark) or within
+    /// [`WINDOW_LIGHT_RANGE`](crate::config::WINDOW_LIGHT_RANGE).
+    pub(crate) f32,
+);
+
 /// A game-side ECS marker for a streamed guardrail segment, so the
 /// renderer draws it with the shared guardrail mesh and excludes it from the road
 /// pass. Non-colliding decoration.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct GuardrailTag;
+
+/// A game-side ECS marker for a streamed streetlight, so the renderer draws it
+/// with the shared pole and lamp-head meshes and lights the road below its lamp
+/// at night. Non-colliding decoration.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct StreetlightTag;
 
 /// Which imported model a placed entity draws: the player's car, one of the
 /// traffic-car variants, or one of the roadside building prefabs.
@@ -55,6 +73,7 @@ pub(crate) enum PlacedModel {
     /// [`crate::game::CarRunner::traffic_cars`]).
     Traffic(usize),
     /// A roadside building, by prefab index (into
-    /// [`crate::game::CarRunner::buildings`]).
-    Building(usize),
+    /// [`crate::game::CarRunner::buildings`]), and how brightly its windows are
+    /// lit at night ([`WindowLight`]).
+    Building(usize, f32),
 }

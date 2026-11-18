@@ -1,18 +1,23 @@
 // Copyright (c) 2026 NoSlopWorks. All rights reserved.
 
 //! Procedural geometry for the parts of the scene that aren't imported models:
-//! the guardrails and the hill terrain.
+//! the guardrails, the streetlights and the hill terrain.
 //!
-//! Both are built once (in [`Game::init`](stickshift_core::Game::init)) as raw
+//! All are built once (in [`Game::init`](stickshift_core::Game::init)) as raw
 //! `[pos,normal,color]` vertex bytes ready for
 //! [`RenderDevice::create_mesh`](stickshift_render_api::RenderDevice::create_mesh),
 //! then streamed/positioned every frame by transform alone — no per-frame
-//! allocation. [`push_box`] is the shared low-level primitive both build on.
+//! allocation. [`push_box`] is the shared low-level primitive they build on.
+
+use stickshift_math::glam::Vec3;
 
 use crate::config::{
-    GROUND_Y, GUARDRAIL_H, GUARDRAIL_POST_SPACING, HILL_CREST, TERRAIN_COLUMNS, TERRAIN_FLAT_HALF,
-    TERRAIN_W, TERRAIN_Z_FAR, TERRAIN_Z_NEAR,
+    GROUND_Y, GUARDRAIL_H, GUARDRAIL_POST_SPACING, HILL_CREST, STREETLIGHT_H, STREETLIGHT_REACH,
+    TERRAIN_COLUMNS, TERRAIN_FLAT_HALF, TERRAIN_W, TERRAIN_Z_FAR, TERRAIN_Z_NEAR,
 };
+
+/// Vertex bytes and indices for one procedural mesh.
+pub(crate) type Geometry = (Vec<u8>, Vec<u32>);
 
 /// Append an axis-aligned box (6 outward-facing quads) at `center` with the given
 /// `half`-extents and a flat `color`, packed onto the `[pos,normal,color]` layout.
@@ -144,6 +149,57 @@ pub(crate) fn guardrail_geometry(length: f32) -> (Vec<u8>, Vec<u32>) {
     }
 
     (bytes, indices)
+}
+
+/// Where a streetlight's light shines down from, in the streetlight's local
+/// space: just under the middle of its lamp head.
+pub(crate) fn streetlamp_position() -> Vec3 {
+    Vec3::new(-STREETLIGHT_REACH + 0.2, STREETLIGHT_H - 0.3, 0.0)
+}
+
+/// Build one streetlight, local origin at the foot of its pole so a spawn
+/// transform stands it on the road deck: a pole [`STREETLIGHT_H`] tall and an arm
+/// reaching [`STREETLIGHT_REACH`] toward local `-X`, and the lamp head at the
+/// arm's end, around [`streetlamp_position`].
+///
+/// Returned as two meshes, `(pole and arm, lamp head)`, so the lamp head can be
+/// drawn glowing at night on its own. Built for the right-hand row, whose arm
+/// reaches in over the road; the left-hand row stands turned half a turn about
+/// `Y`. Packed on the `[pos,normal,color]` layout (untextured pipeline).
+pub(crate) fn streetlight_geometry() -> (Geometry, Geometry) {
+    let pole_color = [0.34, 0.35, 0.37];
+    let lamp_color = [0.82, 0.82, 0.78];
+
+    let mut pole = (Vec::new(), Vec::new());
+    // The pole, and the arm along its top reaching over the road.
+    push_box(
+        &mut pole.0,
+        &mut pole.1,
+        [0.0, STREETLIGHT_H * 0.5, 0.0],
+        [0.09, STREETLIGHT_H * 0.5, 0.09],
+        pole_color,
+    );
+    push_box(
+        &mut pole.0,
+        &mut pole.1,
+        [-STREETLIGHT_REACH * 0.5, STREETLIGHT_H - 0.06, 0.0],
+        [STREETLIGHT_REACH * 0.5, 0.05, 0.05],
+        pole_color,
+    );
+
+    // The lamp head under the end of the arm, just above where its light sits: a
+    // flat box, longer along the road than across it.
+    let mut lamp = (Vec::new(), Vec::new());
+    let light = streetlamp_position();
+    push_box(
+        &mut lamp.0,
+        &mut lamp.1,
+        [light.x, STREETLIGHT_H - 0.16, light.z],
+        [0.2, 0.06, 0.36],
+        lamp_color,
+    );
+
+    (pole, lamp)
 }
 
 /// Ground height at lateral position `x`: a flat valley floor at [`GROUND_Y`] out to

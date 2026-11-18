@@ -23,6 +23,11 @@
 //! despawns. Traffic appears in deterministic (seeded PRNG) lanes ahead; colliding
 //! with it ends the run. Score climbs with distance travelled.
 //!
+//! The day moves as you drive: six times of day (dawn, morning, noon, afternoon,
+//! dusk, night), a minute of each and then a blend into the next, from the
+//! afternoon on. After dark the headlights, streetlights and windows come on.
+//! `--time-of-day <PHASE>` holds one of them instead.
+//!
 //! # Controls
 //!
 //! - **Left** — move one lane left.
@@ -38,20 +43,24 @@
 //!
 //! - [`config`] — every tuning constant, grouped by area (lanes/speed/camera,
 //!   car fit, asset paths, buildings, guardrail, terrain, backdrop, HUD,
-//!   sun/sky, audio mix).
+//!   time of day, night lights, audio mix).
 //! - [`rng`] — the seeded lane-obstacle PRNG and the independent per-slot
 //!   scenery hash.
 //! - [`asset_root`] — where `assets/` lives at runtime (`$OFFRAMP_ASSETS`, an
 //!   installed `share/offramp/assets`, or the source checkout), resolved once.
-//! - [`assets`] — glTF import through `stickshift-assets`, fit transforms, and the
-//!   vertex-layout helpers.
-//! - [`scenery`] — procedural geometry (guardrails, hill terrain) built once and
-//!   streamed/positioned by transform.
+//! - [`assets`] — glTF import through `stickshift-assets`, fit transforms, which
+//!   parts glow after dark, and the vertex-layout helpers.
+//! - [`scenery`] — procedural geometry (guardrails, streetlights, hill terrain)
+//!   built once and streamed/positioned by transform.
 //! - [`components`] — the game-side ECS components and the model-placement enum.
+//! - [`daytime`] — the time of day: the six looks and the driving-time clock that
+//!   blends between them.
 //! - [`game`] — [`game::CarRunner`], the [`stickshift_core::Game`] implementation:
 //!   lane input, scoring, streaming, collision.
 //! - [`hud`] — the on-screen score and game-over overlay, drawn through the
 //!   engine's 2D overlay seam.
+//! - [`lighting`] — the night lights each frame adds: headlights and
+//!   streetlights.
 //! - [`render`] — the render pass: how a frame is drawn from that state through
 //!   the engine's render seam.
 //!
@@ -77,12 +86,15 @@ mod asset_root;
 mod assets;
 mod components;
 mod config;
+mod daytime;
 mod game;
 mod hud;
+mod lighting;
 mod render;
 mod rng;
 mod scenery;
 
+use daytime::{Phase, TimeOfDay};
 use game::CarRunner;
 
 /// Number of frames the smoke oracle simulates before exiting.
@@ -104,6 +116,20 @@ struct Cli {
     /// Print the resolved assets directory and exit (see `OFFRAMP_ASSETS`).
     #[arg(long)]
     print_assets_dir: bool,
+
+    /// Hold the time of day at one phase instead of moving through the day.
+    ///
+    /// Without it the day cycles from the afternoon: a minute of driving in each
+    /// phase, then a blend into the next.
+    #[arg(long, value_enum, value_name = "PHASE")]
+    time_of_day: Option<Phase>,
+}
+
+impl Cli {
+    /// The time of day the flags ask for: a fixed phase, or the cycling day.
+    fn time_of_day(&self) -> TimeOfDay {
+        self.time_of_day.map_or(TimeOfDay::Cycle, TimeOfDay::Fixed)
+    }
 }
 
 fn main() {
@@ -124,7 +150,7 @@ fn main() {
     }
 
     if cli.smoke {
-        run_smoke(SMOKE_FRAMES);
+        run_smoke(SMOKE_FRAMES, cli.time_of_day());
         return;
     }
 
@@ -132,7 +158,7 @@ fn main() {
     // Metal backend. The backend is constructed below the render seam by
     // `stickshift-render` and injected via a factory, so `stickshift-core` never depends on
     // `metal` (ARCHITECTURE §2).
-    let mut game = CarRunner::new();
+    let mut game = CarRunner::new().with_time_of_day(cli.time_of_day());
     run_windowed(&mut game);
 }
 
@@ -155,13 +181,13 @@ fn run_windowed(game: &mut CarRunner) {
     stickshift_core::run(game);
 }
 
-/// Boot the `offramp` [`Game`](stickshift_core::Game) and drive `frames` frames
-/// headlessly, then report success.
-fn run_smoke(frames: u32) {
+/// Boot the `offramp` [`Game`](stickshift_core::Game) at `time_of_day` and drive
+/// `frames` frames headlessly, then report success.
+fn run_smoke(frames: u32, time_of_day: TimeOfDay) {
     use stickshift_core::headless::Headless;
     use stickshift_core::input::Key;
 
-    let mut game = CarRunner::new();
+    let mut game = CarRunner::new().with_time_of_day(time_of_day);
     let mut harness = Headless::new();
 
     // The demo opens frozen on its title prompt, so tap the start key on the first
@@ -195,7 +221,42 @@ mod tests {
     #[test]
     fn smoke_runs_without_panicking() {
         // The oracle must complete for the fixed frame count without requiring a GPU.
-        run_smoke(SMOKE_FRAMES);
+        run_smoke(SMOKE_FRAMES, TimeOfDay::Cycle);
+    }
+
+    #[test]
+    fn smoke_runs_at_night_too() {
+        // The night path adds lights and glowing parts every frame; it must run
+        // headlessly just the same.
+        run_smoke(SMOKE_FRAMES, TimeOfDay::Fixed(Phase::Night));
+    }
+
+    #[test]
+    fn the_time_of_day_flag_takes_every_phase_by_name() {
+        let parse = |args: &[&str]| {
+            Cli::try_parse_from(args)
+                .expect("valid flags")
+                .time_of_day()
+        };
+        assert_eq!(
+            parse(&["offramp"]),
+            TimeOfDay::Cycle,
+            "the day cycles by default"
+        );
+        for (name, phase) in [
+            ("dawn", Phase::Dawn),
+            ("morning", Phase::Morning),
+            ("noon", Phase::Noon),
+            ("afternoon", Phase::Afternoon),
+            ("dusk", Phase::Dusk),
+            ("night", Phase::Night),
+        ] {
+            assert_eq!(
+                parse(&["offramp", "--time-of-day", name]),
+                TimeOfDay::Fixed(phase)
+            );
+        }
+        assert!(Cli::try_parse_from(["offramp", "--time-of-day", "midnight"]).is_err());
     }
 
     #[test]

@@ -6,19 +6,22 @@ An endless freeway runner on [Stick Shift Engine](https://github.com/parsabee/St
 
 You drive a car forward down a three-lane elevated freeway through a city. Traffic
 streams toward you; dodge it. The road, the traffic, the roadside buildings, the
-guardrails and the terrain are all **streamed** as you go, so the run is endless,
-and the score climbs with distance travelled until you hit something.
+guardrails, the streetlights and the terrain are all **streamed** as you go, so the
+run is endless, and the score climbs with distance travelled until you hit something.
+The day moves as you drive, from afternoon through dusk and night to dawn and back.
 
 The game uses nothing but the engine's public API; the engine comes from its repository,
 pinned to a release tag in [`Cargo.toml`](Cargo.toml). [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
 walks through how the game is built: the `Game`/`EngineCtx` boundary, the fixed-timestep loop,
-streaming and the floating-origin rebase, asset loading, the render seam and the HUD.
+streaming and the floating-origin rebase, asset loading, the render seam, the time of day and
+the night lights, and the HUD.
 
 ## Run it
 
 ```sh
-cargo run -p offramp             # windowed, Metal backend (macOS)
-cargo run -p offramp -- --smoke  # headless oracle: 120 frames, exits 0
+cargo run -p offramp                        # windowed, Metal backend (macOS)
+cargo run -p offramp -- --smoke             # headless oracle: 120 frames, exits 0
+cargo run -p offramp -- --time-of-day night # hold one time of day instead of cycling
 ```
 
 The windowed path opens a Metal window. The `--smoke` path boots the same game under
@@ -75,6 +78,23 @@ loops for the rest of the session, across crashes and replays alike; an impact p
 once each time a run ends. The `--smoke` path and every test are **silent and open no
 audio device**, so neither needs sound hardware.
 
+### Time of day
+
+The day has six times: **dawn, morning, noon, afternoon, dusk and night**. Each holds
+its colours for a minute of driving and then blends into the next over 20 seconds, so a
+full day and night takes eight minutes; meanwhile the sun crosses the sky at a steady
+pace, so shadows creep rather than race. A session starts in the afternoon. The clock
+runs only while you drive: it stands still on the title and game-over screens and
+carries on across a crash and a replay, so a session moves through the whole day across
+its runs.
+
+After dark the cars' headlight beams light the road, streetlights light pools along
+it, tail lights glow, and about three buildings in four have their windows lit. The
+lights come up through dusk and go out through dawn.
+
+`--time-of-day <PHASE>` holds one time of day for the whole session, where `PHASE` is
+`dawn`, `morning`, `noon`, `afternoon`, `dusk` or `night`. It works with `--smoke` too.
+
 ## Code layout
 
 One line per module in [`src/`](src), and what it owns:
@@ -83,13 +103,15 @@ One line per module in [`src/`](src), and what it owns:
 | --- | --- |
 | [`main.rs`](src/main.rs) | The binary: CLI parsing, the windowed entry (builds the Metal backend and injects it via a factory), and the `--smoke` oracle. |
 | [`asset_root.rs`](src/asset_root.rs) | Finds the `assets/` directory once at startup (`$OFFRAMP_ASSETS`, an installed `share/offramp/assets`, or the checkout) and joins asset names onto it. |
-| [`config.rs`](src/config.rs) | Every tuning constant, grouped by area — lanes/speed/camera, car fit, asset file names, buildings, guardrail, terrain, backdrop, HUD, sun/sky, audio mix. No logic. |
-| [`rng.rs`](src/rng.rs) | Deterministic randomness: the seeded SplitMix64 lane PRNG, and the independent per-slot hash that picks cosmetic variants without perturbing it. |
-| [`assets.rs`](src/assets.rs) | glTF import through `stickshift-assets` (load once, share by handle), the fit transforms that place a model on the road, and the vertex-layout helpers. |
-| [`scenery.rs`](src/scenery.rs) | Procedural geometry built once in `init`: the guardrail segment and the hill-terrain sheet, packed as raw `[pos,normal,color]` vertex bytes. |
-| [`components.rs`](src/components.rs) | The game-side ECS components (`TrafficVariant`, `BuildingVariant`, `GuardrailTag`) and the `PlacedModel` enum. These name game concepts, which is why they live here and not in `stickshift-ecs`. |
-| [`game.rs`](src/game.rs) | `CarRunner`, the `stickshift_core::Game` implementation: lane input, the state machine, the difficulty ramp, scoring, streaming, the rebase bookkeeping, collision, and the two sound triggers (music on the start transition, impact on the end of a run). |
-| [`render.rs`](src/render.rs) | The render pass: gathers this frame's transforms from the ECS world and records the draws grouped by pipeline and texture. Allocates no GPU resources. |
+| [`config.rs`](src/config.rs) | Every tuning constant, grouped by area — lanes/speed/camera, car fit, asset file names, buildings, guardrail, terrain, backdrop, HUD, the six times of day, night lights, audio mix. No logic. |
+| [`rng.rs`](src/rng.rs) | Deterministic randomness: the seeded SplitMix64 lane PRNG, and the independent per-slot hash that picks cosmetic variants (and which buildings light their windows) without perturbing it. |
+| [`assets.rs`](src/assets.rs) | glTF import through `stickshift-assets` (load once, share by handle), the fit transforms that place a model on the road, which parts glow after dark (by material name) and where a car's headlamps are, and the vertex-layout helpers. |
+| [`scenery.rs`](src/scenery.rs) | Procedural geometry built once in `init`: the guardrail segment, the streetlight, and the hill-terrain sheet, packed as raw `[pos,normal,color]` vertex bytes. |
+| [`components.rs`](src/components.rs) | The game-side ECS components (`Obstacle`, `TrafficVariant`, `BuildingVariant`, `WindowLight`, `GuardrailTag`, `StreetlightTag`) and the `PlacedModel` enum. These name game concepts, which is why they live here and not in `stickshift-ecs`. |
+| [`daytime.rs`](src/daytime.rs) | The time of day: the six phases, the blend between two looks (the sun along its arc, or a fade through darkness between sun and moon), and the driving-time clock. |
+| [`game.rs`](src/game.rs) | `CarRunner`, the `stickshift_core::Game` implementation: lane input, the state machine, the difficulty ramp, scoring, the day clock, streaming, the rebase bookkeeping, collision, and the two sound triggers (music on the start transition, impact on the end of a run). |
+| [`lighting.rs`](src/lighting.rs) | The night lights a frame adds: the player's headlight beams, the streetlights and the nearest traffic's beams, in priority order and inside the renderer's light budget. |
+| [`render.rs`](src/render.rs) | The render pass: pushes the time of day's sun and sky and adds the night lights, gathers this frame's transforms from the ECS world, and records the draws grouped by pipeline and texture, with glowing parts emissive after dark. Allocates no GPU resources. |
 | [`hud.rs`](src/hud.rs) | The on-screen HUD: loads the SDF font atlas, and draws the score, the title/game-over banners and the screen washes through the engine's 2D overlay seam. Allocation-free text via `StackStr` + `FontAtlas::layout`. |
 
 ## Asset bakers (`examples/`)
@@ -115,7 +137,9 @@ cargo run -p offramp --example gen_font
 One more example records the demo rather than baking an asset.
 [`record_demo`](examples/record_demo.rs) runs the game offscreen through the Metal backend, with
 an autopilot steering around traffic, and writes PNG frames. Traffic is seeded, so it records the
-same clip every time. [`scripts/record-gif.sh`](scripts/record-gif.sh) runs it and
+same clip every time. A second argument records at one time of day
+(`cargo run --release -p offramp --example record_demo -- <out-dir> night`), and it reports any
+lights the renderer could not draw. [`scripts/record-gif.sh`](scripts/record-gif.sh) runs it and
 assembles the frames into the README's `docs/images/offramp.gif` with
 [`frames_to_gif`](examples/frames_to_gif.rs):
 

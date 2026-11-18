@@ -21,7 +21,7 @@
 //! Both live in the game crate on purpose: randomness (and how it's spent) is a
 //! *game* concern, not an engine one, so it stays out of the `stickshift-*` crates.
 
-use crate::config::BUILDING_WEIGHTS;
+use crate::config::{BUILDING_WEIGHTS, DARK_WINDOWS_PERCENT, WINDOW_LIGHT_RANGE};
 
 /// A tiny deterministic PRNG (SplitMix64) so obstacle placement is reproducible
 /// from a seed — no wall-clock time is ever read, which the smoke path and the
@@ -93,4 +93,49 @@ pub(crate) fn building_for_slot(slot: i64, side: u64) -> usize {
         }
     }
     BUILDING_WEIGHTS.len() - 1
+}
+
+/// How brightly the building at streaming `slot` and `side` (0 = left, 1 =
+/// right) has its windows lit at night: `0` for the [`DARK_WINDOWS_PERCENT`] of
+/// buildings left dark, otherwise a brightness within [`WINDOW_LIGHT_RANGE`].
+/// Deterministic and independent of the lane PRNG.
+pub(crate) fn window_light_for_slot(slot: i64, side: u64) -> f32 {
+    let h = hash_u64((slot as u64).wrapping_mul(0x9FB2_1C65_1E98_DF25) ^ (side + 0x51));
+    if h % 100 < DARK_WINDOWS_PERCENT {
+        return 0.0;
+    }
+    let (dim, bright) = WINDOW_LIGHT_RANGE;
+    dim + (bright - dim) * ((h >> 32) % 1001) as f32 / 1000.0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn about_a_quarter_of_buildings_stay_dark_and_the_rest_vary() {
+        let lights: Vec<f32> = (0..2000i64)
+            .flat_map(|slot| {
+                [
+                    window_light_for_slot(slot, 0),
+                    window_light_for_slot(slot, 1),
+                ]
+            })
+            .collect();
+        let dark = lights.iter().filter(|l| **l == 0.0).count() as f32 / lights.len() as f32;
+        assert!((0.2..0.3).contains(&dark), "{:.0}% dark", dark * 100.0);
+
+        let (dim, bright) = WINDOW_LIGHT_RANGE;
+        let lit: Vec<f32> = lights.into_iter().filter(|l| *l > 0.0).collect();
+        assert!(lit.iter().all(|l| (dim..=bright).contains(l)));
+        let spread =
+            lit.iter().copied().fold(f32::MAX, f32::min)..lit.iter().copied().fold(0.0, f32::max);
+        assert!(
+            spread.end - spread.start > (bright - dim) * 0.9,
+            "brightness varies: {spread:?}"
+        );
+
+        // A building keeps its lights: the same slot and side, the same answer.
+        assert_eq!(window_light_for_slot(42, 1), window_light_for_slot(42, 1));
+    }
 }

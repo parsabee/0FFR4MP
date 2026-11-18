@@ -11,8 +11,12 @@
 //! Traffic is seeded, so the same command records the same frames.
 //!
 //! ```sh
-//! cargo run --release -p offramp --example record_demo -- <out-dir>
+//! cargo run --release -p offramp --example record_demo -- <out-dir> [phase]
 //! ```
+//!
+//! With a `phase` (`dawn`, `morning`, `noon`, `afternoon`, `dusk` or `night`, as
+//! for the game's `--time-of-day` flag) the clip is recorded at that time of day;
+//! without one the day cycles as in the game, from the afternoon.
 //!
 //! `scripts/record-gif.sh` runs this and assembles `docs/images/offramp.gif`.
 //! macOS only (it needs a Metal device).
@@ -29,10 +33,14 @@ mod assets;
 mod components;
 #[path = "../src/config.rs"]
 mod config;
+#[path = "../src/daytime.rs"]
+mod daytime;
 #[path = "../src/game.rs"]
 mod game;
 #[path = "../src/hud.rs"]
 mod hud;
+#[path = "../src/lighting.rs"]
+mod lighting;
 #[path = "../src/render.rs"]
 mod render;
 #[path = "../src/rng.rs"]
@@ -52,6 +60,7 @@ use stickshift_render::MetalRenderer;
 use stickshift_render_api::RenderDevice;
 
 use components::TrafficVariant;
+use daytime::{Phase, TimeOfDay};
 use game::CarRunner;
 
 /// Rendered frame size, in pixels (the GIF is scaled down from this).
@@ -86,6 +95,16 @@ fn main() {
         .nth(1)
         .map_or_else(|| PathBuf::from("target/record-demo"), PathBuf::from);
     std::fs::create_dir_all(&out).expect("create the output directory");
+    let time_of_day = match std::env::args().nth(2) {
+        None => TimeOfDay::Cycle,
+        Some(name) => match <Phase as clap::ValueEnum>::from_str(&name, true) {
+            Ok(phase) => TimeOfDay::Fixed(phase),
+            Err(_) => {
+                eprintln!("error: unknown phase `{name}`");
+                std::process::exit(1);
+            }
+        },
+    };
     if let Err(e) = asset_root::init() {
         eprintln!("error: {e}");
         std::process::exit(1);
@@ -96,7 +115,7 @@ fn main() {
     renderer.resize_surface(WIDTH, HEIGHT, 1.0);
     let mut lp = Loop::new();
     lp.camera.set_aspect_ratio(WIDTH as f32 / HEIGHT as f32);
-    let mut game = CarRunner::new();
+    let mut game = CarRunner::new().with_time_of_day(time_of_day);
     lp.init_once(&mut game, &mut renderer);
 
     let mut held: Option<Key> = None;
@@ -155,6 +174,15 @@ fn main() {
         "wrote {written} frames ({lane_changes} lane changes) to {}",
         out.display()
     );
+    // Lights the backend could not draw: invalid ones, and ones past a frame's
+    // budget. Either means the clip does not show every light the game added.
+    let (rejected, dropped) = (
+        renderer.rejected_light_count(),
+        renderer.dropped_light_count(),
+    );
+    if rejected + dropped > 0 {
+        println!("lights not drawn: {rejected} invalid, {dropped} over budget");
+    }
 }
 
 /// The lane index of world `x`.
