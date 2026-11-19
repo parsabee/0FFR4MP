@@ -16,7 +16,8 @@
 //!
 //! - **Title** (`Ready`): the logo, a green guide sign reading OFF-RAMP with an
 //!   exit arrow, over the black title screen. Under it "PRESS [SPACE] TO START",
-//!   the key drawn as a key cap, and at the foot a quiet "← → STEER" hint.
+//!   the key drawn as a key cap, and at the foot a quiet
+//!   "← → STEER  ↑ ACCELERATE" hint.
 //! - **Playing**: the score on a small green plate in the top-left corner, like a
 //!   mile marker. It is at least five digits wide, and the digits are tabular,
 //!   so it holds still as the score counts up.
@@ -79,13 +80,13 @@ use crate::config::{
     HUD_BADGE_ARROW_PT, HUD_BADGE_FRAME, HUD_BADGE_GAP, HUD_BADGE_PAD, HUD_BADGE_PT,
     HUD_BLACK_COLOR, HUD_BOARD_FRAME, HUD_BOARD_LABEL_PT, HUD_BOARD_PAD, HUD_BOARD_ROW_GAP,
     HUD_BOARD_VALUE_PT, HUD_BOARD_WIDTH, HUD_DIM_COLOR, HUD_GLOW_MAX, HUD_GLOW_RGB, HUD_GREEN,
-    HUD_HINT_ARROW_PT, HUD_HINT_BOTTOM, HUD_HINT_COLOR, HUD_HINT_GAP, HUD_HINT_KEY, HUD_HINT_PT,
-    HUD_INK, HUD_KEY_PAD, HUD_KEY_RADIUS, HUD_MARGIN, HUD_PLAQUE_FRAME, HUD_PLAQUE_PAD,
-    HUD_PLAQUE_PT, HUD_PROMPT_GAP, HUD_PROMPT_PT, HUD_REPLAY_GAP, HUD_SCORE_FRAME, HUD_SCORE_GAP,
-    HUD_SCORE_LABEL_PT, HUD_SCORE_MIN_DIGITS, HUD_SCORE_PAD, HUD_SCORE_PT, HUD_STACK_GAP,
-    HUD_STRIP_PAD, HUD_STRIP_PT, HUD_TITLE_GAP, HUD_TRACK_HINT, HUD_TRACK_KEY, HUD_TRACK_LABEL,
-    HUD_TRACK_PROMPT, HUD_TRACK_ROW, HUD_TRACK_STRIP, HUD_TRACK_WORDMARK, HUD_WHITE, HUD_WORDMARK,
-    HUD_YELLOW,
+    HUD_HINT_ARROW_PT, HUD_HINT_BOTTOM, HUD_HINT_COLOR, HUD_HINT_GAP, HUD_HINT_GROUP_GAP,
+    HUD_HINT_KEY, HUD_HINT_PT, HUD_INK, HUD_KEY_PAD, HUD_KEY_RADIUS, HUD_MARGIN, HUD_PLAQUE_FRAME,
+    HUD_PLAQUE_PAD, HUD_PLAQUE_PT, HUD_PROMPT_GAP, HUD_PROMPT_PT, HUD_REPLAY_GAP, HUD_SCORE_FRAME,
+    HUD_SCORE_GAP, HUD_SCORE_LABEL_PT, HUD_SCORE_MIN_DIGITS, HUD_SCORE_PAD, HUD_SCORE_PT,
+    HUD_STACK_GAP, HUD_STRIP_PAD, HUD_STRIP_PT, HUD_TITLE_GAP, HUD_TRACK_HINT, HUD_TRACK_KEY,
+    HUD_TRACK_LABEL, HUD_TRACK_PROMPT, HUD_TRACK_ROW, HUD_TRACK_STRIP, HUD_TRACK_WORDMARK,
+    HUD_WHITE, HUD_WORDMARK, HUD_YELLOW,
 };
 use crate::game::{CarRunner, GameState};
 use crate::signs::{inset, Arrow, SignKit};
@@ -471,28 +472,41 @@ impl HudAssets {
         self.steer_hint(screen, emit);
     }
 
-    /// "← → STEER" at the foot of the title screen, in the hint colour.
+    /// "← → STEER  ↑ ACCELERATE" at the foot of the title screen, in the hint
+    /// colour: each control's keys as key caps, then what they do.
     fn steer_hint(&self, screen: &Screen, emit: &mut impl FnMut(OverlayQuad)) {
+        const CONTROLS: [(&[Arrow], &str); 2] = [
+            (&[Arrow::Left, Arrow::Right], "STEER"),
+            (&[Arrow::Up], "ACCELERATE"),
+        ];
         let label = Style::new(screen.pt(HUD_HINT_PT), HUD_HINT_COLOR).tracked(HUD_TRACK_HINT);
         let [key_w, key_h] = HUD_HINT_KEY.map(|p| screen.pt(p));
         let gap = screen.pt(HUD_HINT_GAP);
+        let between = screen.pt(HUD_HINT_GROUP_GAP);
         let radius = screen.pt(HUD_KEY_RADIUS);
         let arrow = screen.pt(HUD_HINT_ARROW_PT);
-        let label_w = self.width("STEER", label);
         let [cx, _] = screen.centre();
         let top = screen.safe[1] + screen.safe[3] - screen.pt(HUD_HINT_BOTTOM) - key_h;
-
-        let mut x = cx - (2.0 * (key_w + gap) + label_w) * 0.5;
-        for direction in [Arrow::Left, Arrow::Right] {
-            let key = [x, top, key_w, key_h];
-            self.signs.outline(key, radius, HUD_HINT_COLOR, emit);
-            let centre = [x + key_w * 0.5, top + key_h * 0.5];
-            self.signs
-                .arrow(centre, arrow, direction, HUD_HINT_COLOR, emit);
-            x += key_w + gap;
-        }
         let baseline = top + (key_h + self.cap_px(label.px)) * 0.5;
-        self.text("STEER", [x, baseline], label, emit);
+
+        let width = |(keys, words): &(&[Arrow], &str)| {
+            keys.len() as f32 * (key_w + gap) + self.width(words, label)
+        };
+        let total = CONTROLS.iter().map(width).sum::<f32>() + between;
+        let mut x = cx - total * 0.5;
+        for control @ (keys, words) in &CONTROLS {
+            let start = x;
+            for &direction in *keys {
+                let key = [x, top, key_w, key_h];
+                self.signs.outline(key, radius, HUD_HINT_COLOR, emit);
+                let centre = [x + key_w * 0.5, top + key_h * 0.5];
+                self.signs
+                    .arrow(centre, arrow, direction, HUD_HINT_COLOR, emit);
+                x += key_w + gap;
+            }
+            self.text(words, [x, baseline], label, emit);
+            x = start + width(control) + between;
+        }
     }
 
     /// The live score on its plate in the top-left of the safe area.
@@ -1016,7 +1030,14 @@ mod tests {
         // the expected value is derived from the atlas rather than hardcoded.
         let expected = glyphs_in(
             &game,
-            &[HUD_WORDMARK, "PRESS", "SPACE", "TO START", "STEER"],
+            &[
+                HUD_WORDMARK,
+                "PRESS",
+                "SPACE",
+                "TO START",
+                "STEER",
+                "ACCELERATE",
+            ],
         );
         assert_eq!(
             text_quads(&game, &quads).len(),

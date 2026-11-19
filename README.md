@@ -65,6 +65,7 @@ WAVs, `font.bin` and its licence `font-OFL.txt`); the baker sources (`asphalt_sr
 | --- | --- |
 | `Left` | Steer left, for as long as it is held |
 | `Right` | Steer right, for as long as it is held |
+| `Up` | Accelerate, for as long as it is held |
 | `Space` | Start the run from the title screen; replay after a crash |
 | `Escape` | Quit (handled by the engine's windowed entry) |
 
@@ -73,7 +74,11 @@ The car drives forward by itself, speeding up as the run goes on, and the arrow 
 point. Let go and it lines up with the road on its own, wherever it is on it: on a
 straight it straightens up, and in a curve it follows the curve round. The
 faster you go, the less the wheels can turn, so a lane change takes about the same half
-second at any speed. Hit another car or a guardrail hard enough and the run ends in a
+second at any speed. Hold `Up` to **accelerate**: the car speeds up to twice the run's
+speed over a second held and stays there, and eases back over half a second once you let
+go. As the power comes on the car squats back on its rear wheels, its nose kicking up and
+settling level once it is up to speed; ease off and the nose dips. Going faster scores faster, but it makes every hit harder (below), the traffic does
+not speed up with you, and a bump knocks the accelerating out. Hit another car or a guardrail hard enough and the run ends in a
 crash; anything softer is a bump, and the run goes on (below). `Space` does nothing
 mid-run: it starts the run, skips the rest of a crash, and replays.
 

@@ -35,8 +35,27 @@ pub(crate) const SPEED_RAMP_SECONDS: f32 = 5.0;
 /// the cars' footprints at their positions each step, so a car that moved
 /// further in one step than the half lengths of two cars together (about 2.8
 /// units) could pass straight through traffic: about 170 u/s at the fixed
-/// timestep. This stays far below that.
+/// timestep. This stays far below that, and so does twice it, the most
+/// accelerating reaches ([`BOOST_MAX`]).
 pub(crate) const SPEED_MAX: f32 = 45.0;
+/// Holding Up accelerates: the car speeds up to this many times the run's
+/// speed (its speed-up so far, [`SPEED_RAMP`]) and holds there...
+pub(crate) const BOOST_MAX: f32 = 2.0;
+/// ...getting there over this many seconds held, from the run's speed...
+pub(crate) const BOOST_UP_SECONDS: f32 = 1.0;
+/// ...and coming back to the run's speed over this many once let go.
+pub(crate) const BOOST_DOWN_SECONDS: f32 = 0.5;
+/// How far the car's nose lifts while it accelerates, in degrees: the body
+/// squatting back on its rear wheels for as long as the speed builds. Once at
+/// full speed it settles level.
+pub(crate) const SQUAT_DEG: f32 = 4.0;
+/// How far its nose dips while it eases off, in degrees.
+pub(crate) const SQUAT_DIP_DEG: f32 = 1.5;
+/// How fast the body rocks on its springs, in cycles a second...
+pub(crate) const SQUAT_HZ: f32 = 2.5;
+/// ...and how damped it is: under `1` it overshoots a touch before settling,
+/// which is the kick. Settled in under half a second.
+pub(crate) const SQUAT_DAMPING: f32 = 0.55;
 /// Number of traffic lanes.
 pub(crate) const LANES: usize = 3;
 /// Distance between adjacent lane centers along `X`, in world units.
@@ -584,7 +603,7 @@ pub(crate) const HUD_KEY_RADIUS: f32 = 6.0;
 /// Space inside a key cap around its legend: `[across, down]`.
 pub(crate) const HUD_KEY_PAD: [f32; 2] = [14.0, 8.0];
 
-/// Em size of the title's "← → STEER" hint.
+/// Em size of the title's "← → STEER  ↑ ACCELERATE" hint.
 pub(crate) const HUD_HINT_PT: f32 = 13.0;
 /// The hint's key caps, `[width, height]`.
 pub(crate) const HUD_HINT_KEY: [f32; 2] = [34.0, 26.0];
@@ -592,6 +611,8 @@ pub(crate) const HUD_HINT_KEY: [f32; 2] = [34.0, 26.0];
 pub(crate) const HUD_HINT_ARROW_PT: f32 = 12.0;
 /// Gap between the hint's key caps, and before its label.
 pub(crate) const HUD_HINT_GAP: f32 = 10.0;
+/// Gap between the hint's two controls, steering and accelerating.
+pub(crate) const HUD_HINT_GROUP_GAP: f32 = 36.0;
 /// Distance from the safe area's bottom edge to the hint's key caps.
 pub(crate) const HUD_HINT_BOTTOM: f32 = 48.0;
 
