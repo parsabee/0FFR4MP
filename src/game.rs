@@ -12,10 +12,11 @@
 //! and [`crate::render`] for how a frame built from this state is drawn.
 
 use std::collections::VecDeque;
+use std::time::Duration;
 use stickshift_assets::AssetCache;
 use stickshift_camera::ChaseController;
 use stickshift_core::input::Key;
-use stickshift_core::{EngineCtx, Game, SoundHandle};
+use stickshift_core::{EngineCtx, Game, LayerHandle, SoundHandle, Volume};
 
 use stickshift_ecs::hecs::Entity;
 use stickshift_ecs::{
@@ -165,13 +166,26 @@ pub(crate) struct CarRunner {
     /// What the HUD draws with (its font atlas and sign kit), loaded once in
     /// `init`. `None` until then — the HUD simply draws nothing.
     pub(crate) hud: Option<crate::hud::HudAssets>,
-    /// The looping driving-music track, loaded once in `init` and started
-    /// on the `Ready → Playing` transition. See [`Self::start_music`] for why it is
-    /// started there and never restarted.
-    music: Option<SoundHandle>,
-    /// The impact one-shot, loaded once in `init` and played exactly once
-    /// per ended run, from [`Self::game_over`].
-    impact: Option<SoundHandle>,
+    /// The sounds, loaded once in `init` ([`Sounds`]). The music and the
+    /// traffic ambience start on the `Ready → Playing` transition; see
+    /// [`Self::start_music`] for why there and never again.
+    pub(crate) sounds: Option<Sounds>,
+    /// The traffic ambience's layer, playing under the music from the first
+    /// run on.
+    pub(crate) traffic_layer: Option<LayerHandle>,
+    /// The engine's layers while the car drives ([`Self::engine_sounds`]).
+    pub(crate) engine: Option<EngineLayers>,
+    /// Whether the engine's roar is up (Up held).
+    roaring: bool,
+    /// The traffic cars that have honked at the player's this pass, kept while
+    /// they are still beside it: each honks once.
+    honked: Vec<Entity>,
+    /// How many sound variants have been picked, so they take turns.
+    picks: u32,
+    /// The wreck's effects, created in `init` ([`WreckFx`]).
+    pub(crate) wreck_fx: Option<WreckFx>,
+    /// How hard the run's crash was, while its wreck stands.
+    pub(crate) crash_tier: Option<CrashTier>,
     /// Seconds of the opening fade still to play. The title screen is fully black;
     /// starting a run sets this to [`config::HUD_FADE_SECONDS`] and it counts down
     /// on the fixed timestep, fading the black away to reveal the scene. Purely
@@ -355,6 +369,77 @@ fn mark_params(rate: f32) -> EmitterParams {
     }
 }
 
+/// The game's sounds, loaded once in `init`.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Sounds {
+    /// The driving music, on the engine's one loop channel.
+    pub(crate) music: SoundHandle,
+    /// The freeway's ambience, layered under the music.
+    pub(crate) traffic: SoundHandle,
+    /// The engine at a cruise, layered while the car drives.
+    pub(crate) engine_hum: SoundHandle,
+    /// The engine revving, faded in over the hum while Up is held.
+    pub(crate) engine_roar: SoundHandle,
+    /// Tyre chirps as Up is pressed, taking turns.
+    pub(crate) chirps: Vec<SoundHandle>,
+    /// Tyre skids as the marks begin, taking turns.
+    pub(crate) skids: Vec<SoundHandle>,
+    /// Horns honked at a close pass, taking turns.
+    pub(crate) horns: Vec<SoundHandle>,
+    /// A hit that bumps rather than crashes.
+    pub(crate) bump: SoundHandle,
+    /// A low crash.
+    pub(crate) crash_low: SoundHandle,
+    /// A medium or high crash.
+    pub(crate) crash_high: SoundHandle,
+}
+
+/// The engine's two layers while the car drives.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct EngineLayers {
+    /// The hum, always up.
+    pub(crate) hum: LayerHandle,
+    /// The roar, faded in while Up is held.
+    pub(crate) roar: LayerHandle,
+}
+
+/// How hard a crash was, by its magnitude ([`config::CRASH_TIERS`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum CrashTier {
+    /// Under the first tier: the car steams; the crash crunches.
+    Low,
+    /// From the first: the car smokes black; the crash smashes.
+    Medium,
+    /// From the second: the car smokes black and burns.
+    High,
+}
+
+impl CrashTier {
+    /// The tier of a crash of `magnitude`.
+    pub(crate) fn of(magnitude: f32) -> Self {
+        let [medium, high] = config::CRASH_TIERS;
+        if magnitude >= high {
+            Self::High
+        } else if magnitude >= medium {
+            Self::Medium
+        } else {
+            Self::Low
+        }
+    }
+}
+
+/// The wreck's effects: emitters under the player's car's bonnet, off until a
+/// crash turns on the ones its tier calls for.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct WreckFx {
+    /// White steam: a low crash.
+    pub(crate) steam: EmitterHandle,
+    /// Black smoke: a medium or high crash.
+    pub(crate) smoke: EmitterHandle,
+    /// Flames: a high crash.
+    pub(crate) flames: EmitterHandle,
+}
+
 /// What the player's car passed beside: a traffic car, or a guardrail.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Beside {
@@ -372,6 +457,76 @@ pub(crate) struct Bonus {
     pub(crate) points: u32,
     /// Seconds since it was paid.
     pub(crate) age: f32,
+}
+
+/// A plume rising from a wrecked car's bonnet, emitting `rate` a second, with
+/// particles living `lifetime`, `size` across and `color` over their lives,
+/// blended by `blend`: the steam, smoke and flames share their motion.
+fn plume(
+    rate: f32,
+    lifetime: [f32; 2],
+    size: [f32; 2],
+    color: [[f32; 4]; 2],
+    blend: ParticleBlend,
+) -> EmitterParams {
+    EmitterParams {
+        rate,
+        lifetime,
+        speed: [0.6, 1.6],
+        direction: Vec3::Y,
+        spread_deg: 22.0,
+        radius: 0.15,
+        inherit: 0.3,
+        gravity: Vec3::new(0.0, 1.0, 0.0),
+        drag: 1.2,
+        floor: None,
+        size,
+        color,
+        stretch: 0.0,
+        blend,
+        facing: ParticleFacing::Camera,
+    }
+}
+
+/// The wreck's steam, emitting `rate` a second.
+fn steam_params(rate: f32) -> EmitterParams {
+    plume(
+        rate,
+        config::STEAM_LIFETIME,
+        config::STEAM_SIZE,
+        config::STEAM_COLOR,
+        ParticleBlend::Alpha,
+    )
+}
+
+/// The wreck's black smoke, emitting `rate` a second.
+fn wreck_smoke_params(rate: f32) -> EmitterParams {
+    plume(
+        rate,
+        config::WRECK_SMOKE_LIFETIME,
+        config::WRECK_SMOKE_SIZE,
+        config::WRECK_SMOKE_COLOR,
+        ParticleBlend::Alpha,
+    )
+}
+
+/// The wreck's flames, emitting `rate` a second: quicker and hotter, licking
+/// upward as streaks.
+fn flame_params(rate: f32) -> EmitterParams {
+    EmitterParams {
+        speed: [0.8, 2.2],
+        gravity: Vec3::new(0.0, 3.0, 0.0),
+        drag: 0.6,
+        radius: 0.3,
+        stretch: 0.08,
+        ..plume(
+            rate,
+            config::FLAME_LIFETIME,
+            config::FLAME_SIZE,
+            config::FLAME_COLOR,
+            ParticleBlend::Additive,
+        )
+    }
 }
 
 /// The emitters on the rear tyres, left then right: their smoke, and their
@@ -498,8 +653,14 @@ impl CarRunner {
                 .with_half_life(config::CHASE_HALF_LIFE),
             state: GameState::Ready,
             hud: None,
-            music: None,
-            impact: None,
+            sounds: None,
+            traffic_layer: None,
+            engine: None,
+            roaring: false,
+            honked: Vec::new(),
+            picks: 0,
+            wreck_fx: None,
+            crash_tier: None,
             fade_remaining: 0.0,
             run_time: 0.0,
             ramp_lost: 0.0,
@@ -805,9 +966,159 @@ impl CarRunner {
     /// layer has a single loop channel where re-asking for the sound already looping
     /// starts nothing. `audio.loop_starts()` counts the starts that really happened,
     /// which is what the test pins.
-    fn start_music(&self, ctx: &mut EngineCtx) {
-        if let Some(music) = self.music {
-            ctx.audio().play_looping(music, config::MUSIC_VOLUME);
+    ///
+    /// The freeway's traffic comes up with it, under it, on an audio layer of its
+    /// own (layers loop beside the loop channel), and the same way: once a
+    /// session, kept running across crashes and replays.
+    fn start_music(&mut self, ctx: &mut EngineCtx) {
+        let Some(sounds) = &self.sounds else {
+            return;
+        };
+        let audio = ctx.audio();
+        audio.play_looping(sounds.music, config::MUSIC_VOLUME);
+        // The freeway's ambience comes up with it, under it, the same way: once.
+        if self.traffic_layer.is_none() {
+            self.traffic_layer = Some(audio.play_layer(sounds.traffic, config::TRAFFIC_VOLUME));
+        }
+    }
+
+    /// Start the engine: its hum, and its roar, silent until Up is held. Each
+    /// run starts it; a crash stops it ([`Self::stop_engine`]).
+    fn start_engine(&mut self, ctx: &mut EngineCtx) {
+        let Some(sounds) = &self.sounds else {
+            return;
+        };
+        if self.engine.is_some() {
+            return;
+        }
+        let audio = ctx.audio();
+        self.engine = Some(EngineLayers {
+            hum: audio.play_layer(sounds.engine_hum, config::ENGINE_HUM_VOLUME),
+            roar: audio.play_layer(sounds.engine_roar, Volume::SILENT),
+        });
+        self.roaring = false;
+    }
+
+    /// Stop the engine, dying away over [`config::ENGINE_STOP_FADE`]: the car
+    /// has crashed.
+    fn stop_engine(&mut self, ctx: &mut EngineCtx) {
+        if let Some(engine) = self.engine.take() {
+            let fade = Duration::from_secs_f32(config::ENGINE_STOP_FADE);
+            ctx.audio().stop_layer(engine.hum, fade);
+            ctx.audio().stop_layer(engine.roar, fade);
+        }
+        self.roaring = false;
+    }
+
+    /// The engine's roar this step: fading in over the hum as Up is held, and
+    /// away once it is let go; and a tyre chirp as Up is `pressed`.
+    fn engine_sounds(&mut self, ctx: &mut EngineCtx, pressed: bool) {
+        let Some(engine) = self.engine else {
+            return;
+        };
+        let roaring = Self::accelerating(ctx);
+        if roaring != self.roaring {
+            let (rise, fall) = config::ENGINE_ROAR_FADE;
+            let (level, fade) = if roaring {
+                (config::ENGINE_ROAR_VOLUME, rise)
+            } else {
+                (Volume::SILENT, fall)
+            };
+            ctx.audio()
+                .set_layer_volume(engine.roar, level, Duration::from_secs_f32(fade));
+            self.roaring = roaring;
+        }
+        if pressed {
+            self.play_variant(ctx, |sounds| &sounds.chirps, config::CHIRP_VOLUME);
+        }
+    }
+
+    /// Play one of a set of variant sounds, taking turns, at `volume`.
+    fn play_variant(
+        &mut self,
+        ctx: &mut EngineCtx,
+        set: impl Fn(&Sounds) -> &Vec<SoundHandle>,
+        volume: Volume,
+    ) {
+        let Some(sounds) = &self.sounds else {
+            return;
+        };
+        let variants = set(sounds);
+        if variants.is_empty() {
+            return;
+        }
+        let sound = variants[self.picks as usize % variants.len()];
+        self.picks = self.picks.wrapping_add(1);
+        ctx.audio().play_once(sound, volume);
+    }
+
+    /// Turn on the wreck's effects for a crash of `tier`: steam for a low one,
+    /// black smoke for a medium one, and black smoke and flames for a high one.
+    fn ignite_wreck(&mut self, ctx: &mut EngineCtx, tier: Option<CrashTier>) {
+        self.crash_tier = tier;
+        let Some(fx) = self.wreck_fx else {
+            return;
+        };
+        let on = |wanted: bool, rate: f32| if wanted { rate } else { 0.0 };
+        let renderer = ctx.renderer();
+        renderer.set_emitter(
+            fx.steam,
+            &steam_params(on(tier == Some(CrashTier::Low), config::STEAM_RATE)),
+        );
+        renderer.set_emitter(
+            fx.smoke,
+            &wreck_smoke_params(on(
+                tier.is_some_and(|t| t >= CrashTier::Medium),
+                config::WRECK_SMOKE_RATE,
+            )),
+        );
+        renderer.set_emitter(
+            fx.flames,
+            &flame_params(on(tier == Some(CrashTier::High), config::FLAME_RATE)),
+        );
+    }
+
+    /// Put the wreck's emitters under the player's wrecked car's bonnet, moving
+    /// with it, turned upright so its plumes rise.
+    ///
+    /// A car on its side or its roof has its bonnet down by the road, inside
+    /// the body, where the body would hide the flames: the emitters rise to sit
+    /// as far under the body's top as the bonnet sits under the roof of a car
+    /// on its wheels.
+    fn place_wreck_fx(&self, ctx: &mut EngineCtx) {
+        let (Some(fx), Some(car)) = (self.wreck_fx, self.wreck.as_ref().and_then(Wreck::player))
+        else {
+            return;
+        };
+        let (position, rotation) = car.transform(&self.road);
+        let [ahead, up] = config::WRECK_BONNET;
+        let half = Vec3::new(
+            self.player_car.footprint.x,
+            self.player_car.half_height,
+            self.player_car.footprint.y,
+        );
+        let centre = Vec3::Y * (config::CAR_BOTTOM + half.y);
+        let below_top = half.y * (2.0 - 2.0 * up);
+        let bonnet = centre + Vec3::new(0.0, half.y - below_top, -half.z * ahead);
+        let mut at = position + rotation * bonnet;
+        // How far the body reaches up from its centre, turned as it is.
+        let reach = (rotation.inverse() * Vec3::Y).abs().dot(half);
+        at.y =
+            at.y.max((position + rotation * centre).y + reach - below_top);
+        // Smoke draws over flames, so over a fire it rises from above them.
+        let smoke_at = if self.crash_tier == Some(CrashTier::High) {
+            at + Vec3::Y * config::WRECK_SMOKE_OVER_FLAMES
+        } else {
+            at
+        };
+        let velocity = Vec3::new(
+            car.velocity.x as f32,
+            car.rise as f32,
+            -car.velocity.y as f32,
+        );
+        let renderer = ctx.renderer();
+        for (emitter, at) in [(fx.steam, at), (fx.smoke, smoke_at), (fx.flames, at)] {
+            renderer.place_emitter(emitter, &Transform::from_position(at), velocity);
         }
     }
 
@@ -848,9 +1159,17 @@ impl CarRunner {
         hit: &[Entity],
         punch: f32,
     ) {
-        if let Some(impact) = self.impact {
-            ctx.audio().play_once(impact, config::IMPACT_VOLUME);
+        let tier = CrashTier::of(punch + config::CRASH_MAGNITUDE);
+        if let Some(sounds) = &self.sounds {
+            let (crash, volume) = match tier {
+                CrashTier::Low => (sounds.crash_low, config::CRASH_LOW_VOLUME),
+                CrashTier::Medium | CrashTier::High => {
+                    (sounds.crash_high, config::CRASH_HIGH_VOLUME)
+                }
+            };
+            ctx.audio().play_once(crash, volume);
         }
+        self.stop_engine(ctx);
         self.stop_tyres(ctx);
         self.doubled = false;
         (self.s, self.car) = before;
@@ -877,6 +1196,8 @@ impl CarRunner {
         self.camera_drift = Vec3::new(ahead.x as f32, 0.0, -ahead.y as f32);
         self.wreck = Some(wreck);
         self.place_player(ctx);
+        self.ignite_wreck(ctx, Some(tier));
+        self.place_wreck_fx(ctx);
         self.state = GameState::Crashing;
     }
 
@@ -921,6 +1242,11 @@ impl CarRunner {
         for spark in std::mem::take(&mut wreck.sparks) {
             self.throw_wreck_sparks(ctx, &spark);
         }
+        self.wreck = Some(wreck);
+        self.place_wreck_fx(ctx);
+        let Some(mut wreck) = self.wreck.take() else {
+            return;
+        };
 
         // Every car where the wreck put it: the player's through how far along
         // and across the road it is, the traffic's transforms directly.
@@ -1092,6 +1418,10 @@ impl CarRunner {
         self.doubled = false;
         self.bonuses.clear();
         self.threaded.clear();
+        self.honked.clear();
+        // The wreck's steam, smoke or fire dies down, and the engine starts again.
+        self.ignite_wreck(ctx, None);
+        self.start_engine(ctx);
         // A fresh run starts at the base speed again, and no traffic car is ever
         // faster than the player.
         self.run_time = 0.0;
@@ -1571,8 +1901,8 @@ impl CarRunner {
             // Never below the run's starting speed.
             self.ramp_lost = (self.ramp_lost + config::CRASH_BUMP_SLOWDOWN).min(self.run_time);
             self.bump_cooldown = config::CRASH_BUMP_COOLDOWN;
-            if let Some(impact) = self.impact {
-                ctx.audio().play_once(impact, config::CRASH_BUMP_VOLUME);
+            if let Some(sounds) = &self.sounds {
+                ctx.audio().play_once(sounds.bump, config::BUMP_VOLUME);
             }
         }
         self.place_player(ctx);
@@ -1665,6 +1995,10 @@ impl CarRunner {
                 renderer.emit(emitter, puff);
             }
         }
+        // The tyres squeal as the marks begin.
+        if mark_rate > 0.0 && self.tyre_rates.1 == 0.0 {
+            self.play_variant(ctx, |sounds| &sounds.skids, config::SKID_VOLUME);
+        }
         self.set_tyre_rates(ctx, smoke_rate, mark_rate);
     }
 
@@ -1697,7 +2031,7 @@ impl CarRunner {
     /// beside the player's: [`config::NEAR_MISS_POINTS`], scaled by how far the
     /// run has sped up, and by [`config::SCORE_BOOST`] while Up is held. The
     /// bonus shows over the car ([`Self::bonuses`]).
-    fn near_misses(&mut self, ctx: &EngineCtx) {
+    fn near_misses(&mut self, ctx: &mut EngineCtx) {
         let half = self.player_car.footprint;
         let mine = reach(half, self.car.heading);
         // The nearest obstacle on a side so far, and its gap.
@@ -1709,6 +2043,7 @@ impl CarRunner {
             }
         };
         let mut beside_now = Vec::new();
+        let mut honk = Vec::new();
         for (entity, (driver, variant)) in ctx.world().query::<(&Driver, &TrafficVariant)>().iter()
         {
             let Some(model) = pick_model(&self.traffic_cars, variant.0) else {
@@ -1721,12 +2056,23 @@ impl CarRunner {
             beside_now.push(Beside::Car(entity));
             let across = driver.car.offset - self.car.offset;
             let gap = across.abs() - mine - reach(model.footprint, driver.car.heading);
+            if gap <= config::NEAR_MISS_GAP && !self.honked.contains(&entity) {
+                honk.push(entity);
+            }
             let side = if across < 0.0 { &mut left } else { &mut right };
             nearer(side, Beside::Car(entity), gap);
         }
         let face = config::GUARDRAIL_X - config::GUARDRAIL_POST_HALF;
         nearer(&mut left, Beside::Rail, face + self.car.offset - mine);
         nearer(&mut right, Beside::Rail, face - self.car.offset - mine);
+
+        // A car passed this close honks, once while it is beside the car.
+        self.honked
+            .retain(|car| beside_now.contains(&Beside::Car(*car)));
+        for car in honk {
+            self.honked.push(car);
+            self.play_variant(ctx, |sounds| &sounds.horns, config::HORN_VOLUME);
+        }
 
         // Forget the pairs that have fallen behind.
         self.threaded.retain(|pair| {
@@ -1859,8 +2205,20 @@ impl Game for CarRunner {
         // `--smoke` these calls are silent no-ops that still hand back valid handles.
         let audio = ctx.audio();
         audio.set_master_volume(config::MASTER_VOLUME);
-        self.music = Some(audio.load(asset_path(config::MUSIC_ASSET)));
-        self.impact = Some(audio.load(asset_path(config::IMPACT_ASSET)));
+        let mut load = |name: &str| audio.load(asset_path(name));
+        let sounds = Sounds {
+            music: load(config::MUSIC_ASSET),
+            traffic: load(config::TRAFFIC_ASSET),
+            engine_hum: load(config::ENGINE_HUM_ASSET),
+            engine_roar: load(config::ENGINE_ROAR_ASSET),
+            chirps: config::CHIRP_ASSETS.iter().map(|name| load(name)).collect(),
+            skids: config::SKID_ASSETS.iter().map(|name| load(name)).collect(),
+            horns: config::HORN_ASSETS.iter().map(|name| load(name)).collect(),
+            bump: load(config::BUMP_ASSET),
+            crash_low: load(config::CRASH_LOW_ASSET),
+            crash_high: load(config::CRASH_HIGH_ASSET),
+        };
+        self.sounds = Some(sounds);
 
         // The sparks: one emitter, placed and fired wherever a hit happens.
         // Its particles bounce off the road.
@@ -1872,6 +2230,12 @@ impl Game for CarRunner {
         self.tyres = Some(Tyres {
             smoke: [make(&smoke_params(0.0)), make(&smoke_params(0.0))],
             marks: [make(&mark_params(0.0)), make(&mark_params(0.0))],
+        });
+        // The wreck: steam, smoke and flames, off until a crash.
+        self.wreck_fx = Some(WreckFx {
+            steam: make(&steam_params(0.0)),
+            smoke: make(&wreck_smoke_params(0.0)),
+            flames: make(&flame_params(0.0)),
         });
 
         // The cars are **imported** through `stickshift-assets` from
@@ -1962,6 +2326,7 @@ impl Game for CarRunner {
                 // ...and bring the music up with it. This transition is
                 // the only place it starts: the title screen stays silent.
                 self.start_music(ctx);
+                self.start_engine(ctx);
             }
             self.follow_camera(ctx, dt);
             return;
@@ -2044,6 +2409,7 @@ impl Game for CarRunner {
         // steers hard, from where they now are.
         let pressed = ctx.input().is_key_just_pressed(Key::Up);
         self.tyre_effects(ctx, steer, pressed, speed, dt);
+        self.engine_sounds(ctx, pressed);
 
         // Follow the car with the chase camera: trail it from behind and above
         // down the road, turning with the road through a curve, looking at it.
@@ -3710,17 +4076,39 @@ mod tests {
             h.audio().is_silent(),
             "a headless run opens no audio device"
         );
+        let files =
+            7 + config::CHIRP_ASSETS.len() + config::SKID_ASSETS.len() + config::HORN_ASSETS.len();
         assert_eq!(
             h.audio().sound_count(),
-            2,
-            "the music and the impact, loaded once each"
+            files,
+            "every sound, loaded once each"
         );
         assert_eq!(h.audio().decode_count(), 0, "silent mode decodes nothing");
-        assert_ne!(game.music, game.impact, "two distinct handles");
+        let sounds = game.sounds.clone().expect("loaded in init");
+        let mut distinct = vec![
+            sounds.music,
+            sounds.traffic,
+            sounds.engine_hum,
+            sounds.engine_roar,
+            sounds.bump,
+            sounds.crash_low,
+            sounds.crash_high,
+        ];
+        distinct.extend(
+            sounds
+                .chirps
+                .iter()
+                .chain(&sounds.skids)
+                .chain(&sounds.horns),
+        );
+        distinct.sort_by_key(|s| format!("{s:?}"));
+        distinct.dedup();
+        assert_eq!(distinct.len(), files, "distinct handles");
         assert_eq!(h.audio().master_volume(), config::MASTER_VOLUME);
 
         // Thirty frames of frozen title prompt: nothing has played.
         assert_eq!(h.audio().looping(), None, "no music under the title prompt");
+        assert_eq!(h.audio().layer_count(), 0, "no traffic, no engine");
         assert_eq!(h.audio().one_shots_played(), 0);
 
         // The start key brings the music up — this transition, and only it.
@@ -3729,10 +4117,26 @@ mod tests {
         h.input_mut().release_key(Key::Space);
         assert_eq!(
             h.audio().looping(),
-            game.music,
+            Some(sounds.music),
             "the start key starts the music"
         );
         assert_eq!(h.audio().loop_starts(), 1);
+        assert_eq!(
+            h.audio().layer_count(),
+            3,
+            "and the traffic under it, and the engine's hum and roar"
+        );
+    }
+
+    /// One-shots played so far of `sound`.
+    fn plays_of(h: &Headless, sound: SoundHandle) -> u32 {
+        h.audio().one_shots_of(sound)
+    }
+
+    /// Crash sounds played so far.
+    fn crashes_heard(game: &CarRunner, h: &Headless) -> u32 {
+        let sounds = game.sounds.as_ref().expect("loaded");
+        plays_of(h, sounds.crash_low) + plays_of(h, sounds.crash_high)
     }
 
     #[test]
@@ -3744,11 +4148,8 @@ mod tests {
         // a session no matter how many runs it contains.
         let (mut game, mut h) = drive_to_game_over();
         assert_eq!(h.audio().loop_starts(), 1);
-        assert_eq!(
-            h.audio().one_shots_played(),
-            1,
-            "one impact for the first run"
-        );
+        assert_eq!(crashes_heard(&game, &h), 1, "one crash for the first run");
+        let traffic = game.traffic_layer.expect("started with the music");
 
         // Replay: GameOver -> Playing.
         h.input_mut().press_key(Key::Space);
@@ -3768,24 +4169,37 @@ mod tests {
             "the music must still be the one loop started at the beginning of the \
              session — a replay that restarts it layers a second copy",
         );
-        assert_eq!(h.audio().looping(), game.music, "and it is still playing");
-        assert_eq!(h.audio().one_shots_played(), 2, "one impact per ended run");
+        assert_eq!(
+            h.audio().looping(),
+            game.sounds.as_ref().map(|s| s.music),
+            "and it is still playing"
+        );
+        assert_eq!(crashes_heard(&game, &h), 2, "one crash per ended run");
+        assert_eq!(
+            game.traffic_layer,
+            Some(traffic),
+            "the traffic, never restarted"
+        );
+        assert!(
+            h.audio().layer_volume(traffic).is_some(),
+            "and still playing"
+        );
     }
 
     #[test]
-    fn the_impact_fires_once_per_ended_run_and_not_once_per_frame() {
+    fn a_crash_sounds_once_per_ended_run_and_not_once_per_frame() {
         // Edge-triggered, not state-triggered: `crash` is the single transition
         // out of `Playing`, and the `Crashing` and `GameOver` branches of `update`
         // return before the collision test can run again. Playing the crash out
         // and sitting in `GameOver` must therefore not re-fire the sound — the
         // failure mode being a machine-gun effect for as long as the banner is up.
         let (mut game, mut h) = drive_to_game_over();
-        let impact = game.impact.expect("loaded in init");
         assert_eq!(
-            h.audio().one_shots_of(impact),
+            crashes_heard(&game, &h),
             1,
-            "exactly one impact on the crash"
+            "exactly one crash on the crash"
         );
+        let heard = h.audio().one_shots_played();
 
         // Sit in GameOver for a long time (no input, so no replay).
         h.run(&mut game, 500);
@@ -3795,13 +4209,13 @@ mod tests {
             "still waiting for the replay key"
         );
         assert_eq!(
-            h.audio().one_shots_of(impact),
+            crashes_heard(&game, &h),
             1,
-            "500 frames of GameOver must not play the impact again",
+            "500 frames of GameOver must not play the crash again",
         );
         assert_eq!(
             h.audio().one_shots_played(),
-            1,
+            heard,
             "and nothing else played either"
         );
     }
@@ -3836,28 +4250,44 @@ mod tests {
             return;
         }
 
-        let (music_path, impact_path) = (
-            crate::asset_root::asset_path(config::MUSIC_ASSET),
-            crate::asset_root::asset_path(config::IMPACT_ASSET),
-        );
-        let music = audio.load(&music_path);
-        let impact = audio.load(&impact_path);
+        let names: Vec<&str> = [
+            config::MUSIC_ASSET,
+            config::TRAFFIC_ASSET,
+            config::ENGINE_HUM_ASSET,
+            config::ENGINE_ROAR_ASSET,
+            config::BUMP_ASSET,
+            config::CRASH_LOW_ASSET,
+            config::CRASH_HIGH_ASSET,
+        ]
+        .into_iter()
+        .chain(config::CHIRP_ASSETS.iter().copied())
+        .chain(config::SKID_ASSETS.iter().copied())
+        .chain(config::HORN_ASSETS.iter().copied())
+        .collect();
+        let sounds: Vec<_> = names
+            .iter()
+            .map(|name| audio.load(crate::asset_root::asset_path(name)))
+            .collect();
         assert_eq!(
             audio.decode_count(),
-            2,
-            "both committed WAVs decoded ({music_path} and {impact_path})",
+            names.len(),
+            "every committed WAV decoded: {names:?}",
         );
 
         // Quiet enough to be inaudible, loud enough to exercise the real mixer.
         audio.set_master_volume(Volume(-60.0));
-        audio.play_looping(music, Volume(-60.0));
+        audio.play_looping(sounds[0], Volume(-60.0));
         assert_eq!(
             audio.looping(),
-            Some(music),
+            Some(sounds[0]),
             "the music took the loop channel"
         );
-        audio.play_once(impact, Volume(-60.0));
-        assert_eq!(audio.one_shots_of(impact), 1, "the impact played once");
+        let layer = audio.play_layer(sounds[1], Volume(-60.0));
+        assert!(audio.layer_volume(layer).is_some(), "the traffic layered");
+        for sound in &sounds[4..] {
+            audio.play_once(*sound, Volume(-60.0));
+        }
+        assert_eq!(audio.one_shots_played() as usize, names.len() - 4);
     }
 
     #[test]
@@ -5344,5 +5774,214 @@ mod tests {
         assert_eq!(game.state, GameState::Crashing, "into the back of it");
         assert!(!game.doubled, "no ×2 in a crash");
         let _ = cars;
+    }
+
+    /// The game's sounds.
+    fn sounds_of(game: &CarRunner) -> Sounds {
+        game.sounds.clone().expect("loaded in init")
+    }
+
+    /// One-shots played so far of any of `set`.
+    fn plays_of_any(h: &Headless, set: &[SoundHandle]) -> u32 {
+        set.iter().map(|&s| h.audio().one_shots_of(s)).sum()
+    }
+
+    #[test]
+    fn holding_up_roars_the_engine_over_its_hum_and_chirps_the_tyres_once() {
+        let (mut game, mut h) = started();
+        clear_traffic(&game, &h);
+        let (sounds, engine) = (sounds_of(&game), game.engine.expect("driving"));
+        let level = |h: &Headless, layer| h.audio().layer_volume(layer);
+        assert_eq!(
+            level(&h, engine.hum),
+            Some(config::ENGINE_HUM_VOLUME),
+            "the hum"
+        );
+        assert_eq!(level(&h, engine.roar), Some(Volume::SILENT), "no roar yet");
+
+        h.input_mut().press_key(Key::Up);
+        h.run(&mut game, 1);
+        assert_eq!(
+            level(&h, engine.roar),
+            Some(config::ENGINE_ROAR_VOLUME),
+            "a roar"
+        );
+        assert_eq!(plays_of_any(&h, &sounds.chirps), 1, "and a chirp");
+        h.run(&mut game, 60);
+        assert_eq!(
+            plays_of_any(&h, &sounds.chirps),
+            1,
+            "once, however long it is held"
+        );
+        h.input_mut().release_key(Key::Up);
+        h.run(&mut game, 1);
+        assert_eq!(
+            level(&h, engine.roar),
+            Some(Volume::SILENT),
+            "let go, it dies away"
+        );
+        assert_eq!(
+            level(&h, engine.hum),
+            Some(config::ENGINE_HUM_VOLUME),
+            "the hum stays"
+        );
+
+        h.input_mut().press_key(Key::Up);
+        h.run(&mut game, 1);
+        let chirped: Vec<u32> = sounds.chirps.iter().map(|&c| plays_of(&h, c)).collect();
+        assert_eq!(
+            chirped.iter().filter(|&&n| n == 1).count(),
+            2,
+            "a different chirp: {chirped:?}"
+        );
+    }
+
+    #[test]
+    fn the_tyres_skid_as_their_marks_begin_and_not_again_while_they_last() {
+        let (mut game, mut h) = room_to_steer();
+        let skids = sounds_of(&game).skids;
+        hold(&mut game, &mut h, Key::Right, 10);
+        assert_eq!(plays_of_any(&h, &skids), 0, "a quick lane change, no skid");
+        h.run(&mut game, 60);
+        game.car = CarState {
+            offset: -config::LANE_WIDTH,
+            ..CarState::default()
+        };
+        hold(&mut game, &mut h, Key::Right, 40);
+        assert_eq!(plays_of_any(&h, &skids), 1, "one skid as the marks begin");
+    }
+
+    #[test]
+    fn a_close_pass_honks_once_per_car_and_a_wide_one_does_not() {
+        let (mut game, mut h) = started();
+        let cars = cars_in_lanes(&game, &h, &[(5.0, 1), (5.0, 2)], 0.4);
+        game.car.offset =
+            (CarRunner::lane_x(1) + cars[0].1.x + CarRunner::lane_x(2) - cars[1].1.x) / 2.0;
+        let horns = sounds_of(&game).horns;
+        bonuses_paid(&mut game, &mut h, 90);
+        assert_eq!(plays_of_any(&h, &horns), 2, "each car honks once");
+
+        let (mut game, mut h) = started();
+        cars_in_lanes(&game, &h, &[(5.0, 0), (5.0, 2)], 0.4);
+        game.car.offset = CarRunner::lane_x(1);
+        bonuses_paid(&mut game, &mut h, 90);
+        assert_eq!(
+            plays_of_any(&h, &sounds_of(&game).horns),
+            0,
+            "a lane away, no honk"
+        );
+    }
+
+    #[test]
+    fn a_bump_thuds_and_does_not_crash() {
+        let (game, h, _, _) = swipe(10.0, 0.0);
+        assert_eq!(game.state, GameState::Playing);
+        let sounds = sounds_of(&game);
+        assert_eq!(plays_of(&h, sounds.bump), 1, "a thud");
+        assert_eq!(crashes_heard(&game, &h), 0, "and no crash");
+    }
+
+    /// Run into the back of a slow car `run_time` seconds into a run, until
+    /// the crash begins.
+    fn rear_end_at(run_time: f32) -> (CarRunner, Headless) {
+        let (mut game, mut h) = started();
+        game.run_time = run_time;
+        let speed = game.current_speed();
+        let (car, half) = one_car(&game, &h, 0.0, speed * 0.4);
+        let ahead = f64::from(game.player_car.footprint.y + half.y) + 0.5;
+        {
+            let mut driver = h.world().get::<&mut Driver>(car).expect("a traffic car");
+            driver.s = game.s + ahead;
+            game.car.offset = driver.car.offset;
+        }
+        for _ in 0..60 {
+            h.run(&mut game, 1);
+            if game.state != GameState::Playing {
+                break;
+            }
+        }
+        assert_eq!(game.state, GameState::Crashing);
+        (game, h)
+    }
+
+    #[test]
+    fn crash_tiers_follow_how_hard_the_hit_was() {
+        let [medium, high] = config::CRASH_TIERS;
+        assert_eq!(CrashTier::of(config::CRASH_MAGNITUDE), CrashTier::Low);
+        assert_eq!(CrashTier::of(medium - 0.01), CrashTier::Low);
+        assert_eq!(CrashTier::of(medium), CrashTier::Medium);
+        assert_eq!(CrashTier::of(high), CrashTier::High);
+        assert_eq!(CrashTier::of(90.0), CrashTier::High);
+    }
+
+    #[test]
+    fn a_low_crash_crunches_and_steams_and_the_engine_stops() {
+        let (game, h) = rear_end_at(0.0);
+        let sounds = sounds_of(&game);
+        assert_eq!(game.crash_tier, Some(CrashTier::Low));
+        assert_eq!(plays_of(&h, sounds.crash_low), 1, "a crunch");
+        assert_eq!(plays_of(&h, sounds.crash_high), 0);
+        let fx = game.wreck_fx.expect("created in init");
+        let rate = |e| h.renderer().emitter(e).expect("live").params.rate;
+        assert_eq!(rate(fx.steam), config::STEAM_RATE, "steaming");
+        assert_eq!((rate(fx.smoke), rate(fx.flames)), (0.0, 0.0), "not smoking");
+        assert!(game.engine.is_none(), "the engine has stopped");
+        assert_eq!(h.audio().layer_count(), 1, "only the traffic is left");
+    }
+
+    #[test]
+    fn a_medium_crash_smokes_and_a_high_one_burns_too() {
+        let (game, h) = rear_end_at(25.0);
+        assert_eq!(game.crash_tier, Some(CrashTier::Medium));
+        let fx = game.wreck_fx.expect("created in init");
+        let rate = |h: &Headless, e| h.renderer().emitter(e).expect("live").params.rate;
+        assert_eq!(rate(&h, fx.smoke), config::WRECK_SMOKE_RATE, "black smoke");
+        assert_eq!((rate(&h, fx.steam), rate(&h, fx.flames)), (0.0, 0.0));
+        assert_eq!(plays_of(&h, sounds_of(&game).crash_high), 1, "a smash");
+
+        let (game, h) = rear_end_at(60.0);
+        assert_eq!(game.crash_tier, Some(CrashTier::High));
+        assert_eq!(rate(&h, fx.smoke), config::WRECK_SMOKE_RATE, "black smoke");
+        assert_eq!(rate(&h, fx.flames), config::FLAME_RATE, "and flames");
+        assert_eq!(rate(&h, fx.steam), 0.0);
+    }
+
+    #[test]
+    fn the_wreck_burns_under_its_bonnet_as_it_moves_and_a_replay_puts_it_out() {
+        let (mut game, mut h) = rear_end_at(60.0);
+        let fx = game.wreck_fx.expect("created in init");
+        let mut furthest = 0.0f32;
+        while game.state == GameState::Crashing {
+            h.run(&mut game, 1);
+            let car = game
+                .wreck
+                .as_ref()
+                .and_then(Wreck::player)
+                .expect("wrecked");
+            let (position, _) = car.transform(&game.road);
+            let fire = h.renderer().emitter(fx.flames).expect("live").position;
+            furthest = furthest.max(fire.distance(position));
+        }
+        assert!(
+            furthest < 2.0,
+            "always at the car: {furthest:.2} away at most"
+        );
+        h.run(&mut game, 60);
+        let rate = |h: &Headless, e| h.renderer().emitter(e).expect("live").params.rate;
+        assert_eq!(
+            rate(&h, fx.flames),
+            config::FLAME_RATE,
+            "still burning at game over"
+        );
+
+        h.input_mut().press_key(Key::Space);
+        h.run(&mut game, 1);
+        h.input_mut().release_key(Key::Space);
+        assert_eq!(game.state, GameState::Playing);
+        for emitter in [fx.steam, fx.smoke, fx.flames] {
+            assert_eq!(rate(&h, emitter), 0.0, "put out");
+        }
+        assert_eq!(game.crash_tier, None);
+        assert!(game.engine.is_some(), "and the engine is running again");
     }
 }

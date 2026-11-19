@@ -128,6 +128,13 @@ roof. They streak off with the speed of the car they came off, slow in the air, 
 along the road as they cool from yellow to a fading orange. They are the engine's GPU
 particles.
 
+The wreck shows how hard the crash was, from under its bonnet, for as long as it stands.
+A crash only just hard enough to be one leaves the car steaming. A harder one pours black
+smoke: a square hit from about 20 seconds in, or from the start with the boost on. The
+hardest set it burning under its smoke: a square hit from about 45 seconds in, or a few
+seconds in with the boost on. Glancing hits and rails count for less, so they need more
+speed for each.
+
 ### Curves
 
 The road runs in straights and curves, each curve turning left or right by an angle of
@@ -171,8 +178,11 @@ night the green signs' borders and lettering glow, as real signs do in headlight
 Progress and the crash report are also printed to stdout.
 
 Sound: the music starts when you do — the title screen is silent — and then
-loops for the rest of the session, across crashes and replays alike; an impact plays
-once each time a run ends. The `--smoke` path and every test are **silent and open no
+loops for the rest of the session, across crashes and replays alike, over a soft bed of
+freeway traffic. Under them the car's engine hums, and roars while `Up` is held, its tyres
+chirping as you press it; the tyres skid as they start to leave marks, a car you pass
+close enough to count as a near miss honks at you, and a bump thuds. A crash crunches
+once as a run ends, a bigger crash for a harder hit, and the engine dies. The `--smoke` path and every test are **silent and open no
 audio device**, so neither needs sound hardware.
 
 ### Time of day
@@ -212,7 +222,7 @@ One line per module in [`src/`](src), and what it owns:
 | [`vehicle.rs`](src/vehicle.rs) | The car in motion: a kinematic bicycle model in the road's frame, with the road's curvature turning it under the car (wheels that turn at a limited rate, grip that narrows full lock at speed, an assist that straightens the car on a straight), the guardrails, and the car footprints the crash test compares. |
 | [`autopilot.rs`](src/autopilot.rs) | Built only for the tests and the demo recorder: a driver that plans a lane clear of the traffic ahead and steers there by holding the arrow keys, through the game's own input. |
 | [`crash.rs`](src/crash.rs) | Crashes: how hard a hit is (the speed, weighted by what was hit and how squarely), and the cars in a crash as boxes with mass, spin, height and tilt: impacts that keep momentum (and spin a car hit off its centre), a punch that grows with the hit and throws the cars up and over, landing and lying flat, the guardrails as walls along the curve, played out on the fixed timestep. |
-| [`game.rs`](src/game.rs) | `CarRunner`, the `stickshift_core::Game` implementation: steering input, the state machine, the difficulty ramp, scoring, the day clock and the curves' ramp, streaming the road in lots along it (including where traffic spawns, and building and freeing each lot's meshes), the rebase bookkeeping, collision with traffic and the guardrails, the traffic step, the chase camera, and the two sound triggers (music on the start transition, impact on the end of a run). |
+| [`game.rs`](src/game.rs) | `CarRunner`, the `stickshift_core::Game` implementation: steering input, the state machine, the difficulty ramp, scoring, the day clock and the curves' ramp, streaming the road in lots along it (including where traffic spawns, and building and freeing each lot's meshes), the rebase bookkeeping, collision with traffic and the guardrails, the traffic step, the chase camera, every sound (the music, traffic and engine beds and what sets off each one-shot), and the wreck's steam, smoke and flames. |
 | [`lighting.rs`](src/lighting.rs) | The night lights a frame adds: the player's headlight beams, the streetlights and every traffic car's beam, in priority order, fading in far ahead and inside the renderer's light budget. |
 | [`render.rs`](src/render.rs) | The render pass: pushes the time of day's sun and sky and adds the night lights, gathers this frame's transforms from the ECS world, and records the draws grouped by pipeline and texture, with glowing parts emissive after dark. Allocates no GPU resources. |
 | [`hud.rs`](src/hud.rs) | The on-screen HUD, laid out as freeway signs: loads the SDF font atlas and draws the title screen, the score plate, the game-over plaque and board, their night glow, and the screen washes through the engine's 2D overlay seam. Allocation-free, letter-spaced text via `StackStr` + `FontAtlas::layout`. |
@@ -272,17 +282,37 @@ font's full licence text is committed alongside it as `assets/font-OFL.txt`.
 | `skyscraper_a.glb`, `skyscraper_b.glb`, `large_a.glb`, `large_b.glb`, `large_c.glb`, `small_a.glb`, `small_b.glb`, `low_a.glb` | **Kenney** City Kit | CC0 1.0 — public domain, no attribution required |
 | `asphalt_src.jpg` (baked into `road.gltf`) | **Poly Haven** [`asphalt_02`](https://polyhaven.com/a/asphalt_02) diffuse | CC0 1.0 — public domain, no attribution required |
 | `font.ttf` (baked into `font.bin`) | **Overpass** ExtraBold, © 2021 The Overpass Project Authors ([RedHatOfficial/Overpass](https://github.com/RedHatOfficial/Overpass)) | SIL Open Font License 1.1 — see `assets/font-OFL.txt` |
-| `runner_loop.wav` (music), `car_crash_impact_only.wav` (impact) | Generated for this project with **Claude** (Anthropic) | CC0 1.0 — public domain, no attribution required |
+| `runner_loop.wav` (music) | Generated for this project with **Claude** (Anthropic) | CC0 1.0 — public domain, no attribution required |
+| `traffic_ambience.wav` | "standing on overpass above highway traffic (seamless)" by **msx2plus** ([Freesound 678350](https://freesound.org/s/678350/)) | CC0 1.0 — public domain, no attribution required |
+| `engine_hum.wav` | "S008_Engine_Medium_Rev_Mono" by **Pól** ([Freesound 385931](https://freesound.org/s/385931/)) | CC0 1.0 — public domain, no attribution required |
+| `engine_roar.wav` | "S007_Engine_High_Rev_Mono" by **Pól** ([Freesound 385932](https://freesound.org/s/385932/)) | CC0 1.0 — public domain, no attribution required |
+| `tyre_chirp_1.wav` | "Car peels off" by **therisingorder** ([Freesound 271337](https://freesound.org/s/271337/)) | CC0 1.0 — public domain, no attribution required |
+| `tyre_chirp_2.wav` | "Chrysler LHS tire squeal 03" by **audible-edge** ([Freesound 71738](https://freesound.org/s/71738/)) | CC0 1.0 — public domain, no attribution required |
+| `tyre_chirp_3.wav` | "Chrysler LHS tire squeal 01" by **audible-edge** ([Freesound 71736](https://freesound.org/s/71736/)) | CC0 1.0 — public domain, no attribution required |
+| `tyre_skid_1.wav`, `tyre_skid_2.wav`, `tyre_skid_3.wav` | "Screeching Tires #1", "#2" and "#3" by **Dorian CLAIR** (BigSoundBank [2368](https://bigsoundbank.com/screeching-tires-1-s2368.html), [2369](https://bigsoundbank.com/screeching-tires-2-s2369.html), [2370](https://bigsoundbank.com/screeching-tires-3-s2370.html)) | CC0 1.0 — public domain, no attribution required |
+| `horn_1.wav` | "JM_TRANSPORT_EXT_Horn 01a - Car_Short_Mini Countryman" by **Julien_Matthey** ([Freesound 436589](https://freesound.org/s/436589/)) | CC0 1.0 — public domain, no attribution required |
+| `horn_2.wav` | "Car Honking" by **MicktheMicGuy** ([Freesound 434878](https://freesound.org/s/434878/)) | CC0 1.0 — public domain, no attribution required |
+| `horn_3.wav` | "Recent Car Horn #7" by **Joseph SARDIN** ([BigSoundBank](https://bigsoundbank.com/recent-car-horn-7-s0969.html)) | CC0 1.0 — public domain, no attribution required |
+| `bump.wav` | "Car_Door_Hit.wav" by **mickyman5000** ([Freesound 340539](https://freesound.org/s/340539/)) | CC0 1.0 — public domain, no attribution required |
+| `crash_low.wav` | "Crash.wav" by **CogFireStudios** ([Freesound 420356](https://freesound.org/s/420356/)) | CC0 1.0 — public domain, no attribution required |
+| `crash_high.wav` | "Car Crash" by **squareal** ([Freesound 237375](https://freesound.org/s/237375/)) | CC0 1.0 — public domain, no attribution required |
 
 The credits above are given as courtesy; the CC0 assets impose no attribution
 requirement. Only the OFL font ships with a licence file, because only the OFL
 requires one.
 
-The two `.wav` files are original to this project: they were generated with
-Claude at the project author's direction, contain no third-party samples, and are
+The music, `runner_loop.wav`, is original to this project: it was generated with
+Claude at the project author's direction, contains no third-party samples, and is
 dedicated to the public domain under
 [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/) — to the extent any
-copyright exists in them, it is waived.
+copyright exists in it, it is waived.
+
+Every other sound is a recording its author dedicated to the public domain under
+CC0 1.0 on [Freesound](https://freesound.org) or [BigSoundBank](https://bigsoundbank.com),
+credited above. Each was cut from its source, faded, mixed down (to mono for all
+but the crashes and the bump), peak-normalised and converted to 16-bit 44.1 kHz WAV
+for the game; the loops (traffic, engine) had their ends crossfaded into their
+starts.
 
 ---
 
