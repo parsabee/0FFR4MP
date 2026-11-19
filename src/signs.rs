@@ -105,8 +105,13 @@ const RING: Cell = Cell {
 };
 /// The arrows follow the disc and ring, in [`Arrow::ALL`] order.
 const FIRST_ARROW: usize = 2;
+/// The multiplication sign follows the arrows.
+const TIMES: usize = FIRST_ARROW + Arrow::ALL.len();
 /// Number of cells in the field atlas.
-const FIELD_CELLS: usize = FIRST_ARROW + Arrow::ALL.len();
+const FIELD_CELLS: usize = TIMES + 1;
+
+/// How thick a multiplication sign's bars are, as a share of their length.
+const TIMES_BAR: f32 = 0.26;
 
 /// Cells of the glow atlas: the halo, then the glow of the up-right arrow (the
 /// only arrow on a sign that glows; the key caps' arrows are not reflective).
@@ -175,6 +180,32 @@ pub(crate) fn arrow_points(arrow: Arrow) -> [[f32; 2]; 7] {
     points
 }
 
+/// The outline of a multiplication sign, centred on the origin with its larger
+/// side 1 long: two bars [`TIMES_BAR`] thick crossed at 45°, a plus sign turned.
+pub(crate) fn times_points() -> [[f32; 2]; 12] {
+    let (w, l) = (TIMES_BAR * 0.5, 0.5);
+    let plus = [
+        [-w, -l],
+        [w, -l],
+        [w, -w],
+        [l, -w],
+        [l, w],
+        [w, w],
+        [w, l],
+        [-w, l],
+        [-w, w],
+        [-l, w],
+        [-l, -w],
+        [-w, -w],
+    ];
+    // Turned 45°, the bars' ends reach out to `(l + w) / √2` from the middle.
+    let reach = (l + w) * std::f32::consts::FRAC_1_SQRT_2;
+    plus.map(|[x, y]| {
+        let turned = [(x - y), (x + y)].map(|v| v * std::f32::consts::FRAC_1_SQRT_2);
+        turned.map(|v| v / (2.0 * reach))
+    })
+}
+
 /// Signed distance from `p` to the closed polygon `points`: positive inside,
 /// negative outside, in the polygon's own units.
 pub(crate) fn polygon_distance(p: [f32; 2], points: &[[f32; 2]]) -> f32 {
@@ -221,10 +252,12 @@ fn each_texel(cells: usize, mut visit: impl FnMut(usize, usize, [f32; 2])) {
     }
 }
 
-/// The field atlas's RGBA pixels and size: one row of cells (disc, ring, then
-/// each arrow), signed distance in every channel, opaque.
+/// The field atlas's RGBA pixels and size: one row of cells (disc, ring, each
+/// arrow, then the multiplication sign), signed distance in every channel,
+/// opaque.
 pub(crate) fn field_pixels() -> (u32, u32, Vec<u8>) {
     let arrows = Arrow::ALL.map(arrow_points);
+    let times = times_points();
     let mut rgba = vec![0u8; FIELD_CELLS * CELL * CELL * 4];
     each_texel(FIELD_CELLS, |at, cell, p| {
         let from_centre = (p[0] * p[0] + p[1] * p[1]).sqrt();
@@ -234,6 +267,7 @@ pub(crate) fn field_pixels() -> (u32, u32, Vec<u8>) {
                 let mid = DISC_RADIUS - RING_STROKE * 0.5;
                 RING_STROKE * 0.5 - (from_centre - mid).abs()
             }
+            TIMES => polygon_distance([p[0] / ARROW_INK, p[1] / ARROW_INK], &times) * ARROW_INK,
             c => {
                 let arrow = &arrows[c - FIRST_ARROW];
                 polygon_distance([p[0] / ARROW_INK, p[1] / ARROW_INK], arrow) * ARROW_INK
@@ -407,6 +441,18 @@ impl SignKit {
         emit_cell(fill, FIELD_CELLS, arrow.cell(), centre, size, color, emit);
     }
 
+    /// A multiplication sign `size` across, centred on `centre`.
+    pub(crate) fn times(
+        &self,
+        centre: [f32; 2],
+        size: f32,
+        color: [f32; 4],
+        emit: &mut impl FnMut(OverlayQuad),
+    ) {
+        let fill = OverlayFill::Sdf(self.field);
+        emit_cell(fill, FIELD_CELLS, TIMES, centre, size, color, emit);
+    }
+
     /// The glow around the exit arrow drawn by [`arrow`](Self::arrow) with the
     /// same `centre` and `size`. `color`'s alpha is the glow's strength.
     pub(crate) fn arrow_glow(
@@ -561,6 +607,31 @@ mod tests {
         // stroke goes: half its width, 0.5 + 8 / 32 encoded.
         let in_stroke = mid - (DISC_RADIUS - RING_STROKE * 0.5) as usize;
         assert!(field_at(RING.index, in_stroke, mid) > 180);
+    }
+
+    #[test]
+    fn the_multiplication_sign_is_centred_fills_its_box_and_is_an_x() {
+        let points = times_points();
+        let (mut lo, mut hi) = ([f32::MAX; 2], [f32::MIN; 2]);
+        for p in &points {
+            for axis in 0..2 {
+                lo[axis] = lo[axis].min(p[axis]);
+                hi[axis] = hi[axis].max(p[axis]);
+            }
+        }
+        assert!((hi[0] - lo[0] - 1.0).abs() < 1e-5 && (hi[1] - lo[1] - 1.0).abs() < 1e-5);
+        assert!((lo[0] + hi[0]).abs() < 1e-5 && (lo[1] + hi[1]).abs() < 1e-5);
+        // Inked at its middle and out along its diagonals, clear between them.
+        assert!(polygon_distance([0.0, 0.0], &points) > 0.0, "the crossing");
+        assert!(polygon_distance([0.35, 0.35], &points) > 0.0, "a bar");
+        assert!(
+            polygon_distance([0.0, 0.4], &points) < 0.0,
+            "between the bars"
+        );
+        assert!(
+            polygon_distance([0.4, 0.0], &points) < 0.0,
+            "between the bars"
+        );
     }
 
     #[test]

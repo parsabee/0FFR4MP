@@ -24,7 +24,8 @@
 //! despawns. Traffic streams in ahead in deterministic (seeded) lanes and drives
 //! on at speeds of its own, slower than the player, changing lanes as it goes;
 //! driving into it ends the run, or early on, for a glancing hit, only slows it.
-//! Score climbs with distance travelled.
+//! The score counts the run's speed, double while Up is held, and threading
+//! between two obstacles side by side pays a near-miss bonus.
 //!
 //! The day moves as you drive: six times of day (dawn, morning, noon, afternoon,
 //! dusk, night), a minute of each and then a blend into the next, from the

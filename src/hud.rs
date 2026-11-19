@@ -20,7 +20,11 @@
 //!   "← → STEER  ↑ ACCELERATE" hint.
 //! - **Playing**: the score on a small green plate in the top-left corner, like a
 //!   mile marker. It is at least five digits wide, and the digits are tabular,
-//!   so it holds still as the score counts up.
+//!   so it holds still as the score counts up. Beside it while the score counts
+//!   double, a white regulatory sign reading "×2" (its "×" drawn by the sign
+//!   kit, the font being ASCII). Over the car, each near-miss bonus on a white
+//!   informational sign with rounded corners, "+100" in black, rising and fading
+//!   out.
 //! - **GameOver**: a yellow GAME OVER warning plaque over a green board listing
 //!   the run's score and the session's best, one to a row like the destinations
 //!   on a guide sign. When the run beat an earlier best, a yellow NEW BEST strip
@@ -72,6 +76,7 @@
 use std::fmt::Write as _;
 
 use stickshift_core::Renderer;
+use stickshift_math::glam::{Mat4, Vec3};
 use stickshift_render_api::{
     ColorSpace, FontAtlas, Glyph, OverlayFill, OverlayQuad, TextureData, TextureHandle,
 };
@@ -79,7 +84,9 @@ use stickshift_render_api::{
 use crate::config::{
     HUD_BADGE_ARROW_PT, HUD_BADGE_FRAME, HUD_BADGE_GAP, HUD_BADGE_PAD, HUD_BADGE_PT,
     HUD_BLACK_COLOR, HUD_BOARD_FRAME, HUD_BOARD_LABEL_PT, HUD_BOARD_PAD, HUD_BOARD_ROW_GAP,
-    HUD_BOARD_VALUE_PT, HUD_BOARD_WIDTH, HUD_DIM_COLOR, HUD_GLOW_MAX, HUD_GLOW_RGB, HUD_GREEN,
+    HUD_BOARD_VALUE_PT, HUD_BOARD_WIDTH, HUD_BONUS_ABOVE, HUD_BONUS_FADE, HUD_BONUS_FRAME,
+    HUD_BONUS_PAD, HUD_BONUS_PT, HUD_BONUS_RISE, HUD_BONUS_SECONDS, HUD_DIM_COLOR,
+    HUD_DOUBLE_ASPECT, HUD_DOUBLE_FRAME, HUD_DOUBLE_GAP, HUD_GLOW_MAX, HUD_GLOW_RGB, HUD_GREEN,
     HUD_HINT_ARROW_PT, HUD_HINT_BOTTOM, HUD_HINT_COLOR, HUD_HINT_GAP, HUD_HINT_GROUP_GAP,
     HUD_HINT_KEY, HUD_HINT_PT, HUD_INK, HUD_KEY_PAD, HUD_KEY_RADIUS, HUD_MARGIN, HUD_PLAQUE_FRAME,
     HUD_PLAQUE_PAD, HUD_PLAQUE_PT, HUD_PROMPT_GAP, HUD_PROMPT_PT, HUD_REPLAY_GAP, HUD_SCORE_FRAME,
@@ -88,7 +95,7 @@ use crate::config::{
     HUD_TRACK_LABEL, HUD_TRACK_PROMPT, HUD_TRACK_ROW, HUD_TRACK_STRIP, HUD_TRACK_WORDMARK,
     HUD_WHITE, HUD_WORDMARK, HUD_YELLOW,
 };
-use crate::game::{CarRunner, GameState};
+use crate::game::{Bonus, CarRunner, GameState};
 use crate::signs::{inset, Arrow, SignKit};
 
 /// A tiny fixed-capacity string, so the HUD can format numbers each frame without
@@ -510,7 +517,13 @@ impl HudAssets {
     }
 
     /// The live score on its plate in the top-left of the safe area.
-    fn score_plate(&self, score: u64, screen: &Screen, emit: &mut impl FnMut(OverlayQuad)) {
+    fn score_plate(
+        &self,
+        score: u64,
+        doubled: bool,
+        screen: &Screen,
+        emit: &mut impl FnMut(OverlayQuad),
+    ) {
         let frame = HUD_SCORE_FRAME.scaled(screen.ui);
         let label = Style::new(screen.pt(HUD_SCORE_LABEL_PT), HUD_WHITE)
             .tracked(HUD_TRACK_LABEL)
@@ -542,6 +555,84 @@ impl HudAssets {
             digits.as_str(),
             [x, label_baseline + gap + value_cap],
             value,
+            emit,
+        );
+        if doubled {
+            self.double_sign(plate, screen, emit);
+        }
+    }
+
+    /// The "×2" sign beside the score `plate` while the score counts double: a
+    /// white regulatory sign as tall as the plate, a black border and a black
+    /// "×2" the size of the score's digits.
+    fn double_sign(&self, plate: [f32; 4], screen: &Screen, emit: &mut impl FnMut(OverlayQuad)) {
+        let frame = HUD_DOUBLE_FRAME.scaled(screen.ui);
+        let height = plate[3];
+        let rect = [
+            plate[0] + plate[2] + screen.pt(HUD_DOUBLE_GAP),
+            plate[1],
+            height * HUD_DOUBLE_ASPECT,
+            height,
+        ];
+        self.signs
+            .plate(rect, frame, HUD_WHITE, HUD_INK, screen.glow, emit);
+        let digit = Style::new(screen.pt(HUD_SCORE_PT), HUD_INK);
+        let cap = self.cap_px(digit.px);
+        let times = cap * 0.72;
+        let between = cap * 0.1;
+        let total = times + between + self.width("2", digit);
+        let left = rect[0] + (rect[2] - total) * 0.5;
+        let middle = rect[1] + rect[3] * 0.5;
+        self.signs
+            .times([left + times * 0.5, middle], times, HUD_INK, emit);
+        self.text(
+            "2",
+            [left + times + between, middle + cap * 0.5],
+            digit,
+            emit,
+        );
+    }
+
+    /// A near-miss bonus's sign: a white informational sign with rounded
+    /// corners reading "+points" in black, centred over `anchor` and risen
+    /// `rise` pixels from it, drawn at `alpha`.
+    fn bonus_sign(
+        &self,
+        points: u32,
+        anchor: [f32; 2],
+        rise: f32,
+        alpha: f32,
+        screen: &Screen,
+        emit: &mut impl FnMut(OverlayQuad),
+    ) {
+        let fade = |mut color: [f32; 4]| {
+            color[3] *= alpha;
+            color
+        };
+        let mut legend = StackStr::<24>::new();
+        let _ = write!(legend, "+{points}");
+        let frame = HUD_BONUS_FRAME.scaled(screen.ui);
+        let style = Style::new(screen.pt(HUD_BONUS_PT), fade(HUD_INK));
+        let [pad_x, pad_y] = HUD_BONUS_PAD.map(|p| screen.pt(p));
+        let edge = frame.edge();
+        let cap = self.cap_px(style.px);
+        let width = self.width(legend.as_str(), style) + 2.0 * (pad_x + edge);
+        let height = cap + 2.0 * (pad_y + edge);
+        let rect = [
+            anchor[0] - width * 0.5,
+            anchor[1] - rise - height,
+            width,
+            height,
+        ];
+        let mut glow = screen.glow;
+        glow[3] *= alpha;
+        self.signs
+            .plate(rect, frame, fade(HUD_WHITE), fade(HUD_INK), glow, emit);
+        let baseline = rect[1] + edge + pad_y + cap;
+        self.text(
+            legend.as_str(),
+            [rect[0] + edge + pad_x, baseline],
+            style,
             emit,
         );
     }
@@ -626,6 +717,16 @@ impl HudAssets {
     }
 }
 
+/// How far a near-miss `bonus`'s sign has risen, in points, and how opaque it
+/// is: rising steadily over [`HUD_BONUS_SECONDS`] by [`HUD_BONUS_RISE`],
+/// easing out, and fading over the last [`HUD_BONUS_FADE`] of it.
+fn bonus_motion(bonus: &Bonus) -> (f32, f32) {
+    let t = (bonus.age / HUD_BONUS_SECONDS).clamp(0.0, 1.0);
+    let rise = HUD_BONUS_RISE * (1.0 - (1.0 - t) * (1.0 - t));
+    let alpha = ((1.0 - t) / HUD_BONUS_FADE).min(1.0);
+    (rise, alpha)
+}
+
 impl CarRunner {
     /// Draw this frame's HUD through the engine's overlay seam.
     ///
@@ -634,9 +735,11 @@ impl CarRunner {
     /// prompts on [`GameState::Ready`], the score plate while
     /// [`GameState::Playing`] and while the crash plays out
     /// ([`GameState::Crashing`]), and the game-over plaque, board and replay prompt
-    /// on [`GameState::GameOver`]. Called from the render pass with the frame
-    /// already open.
-    pub(crate) fn draw_hud(&self, renderer: &mut dyn Renderer) {
+    /// on [`GameState::GameOver`]. While driving, the "×2" sign beside the score
+    /// while it counts double, and each near-miss bonus's sign rising over the
+    /// car, placed through the frame's `view_projection`. Called from the
+    /// render pass with the frame already open.
+    pub(crate) fn draw_hud(&self, renderer: &mut dyn Renderer, view_projection: Mat4) {
         let Some(hud) = self.hud.as_ref() else {
             return;
         };
@@ -680,7 +783,28 @@ impl CarRunner {
         match self.state {
             GameState::Ready => hud.title(&screen, &mut emit),
             GameState::Playing | GameState::Crashing => {
-                hud.score_plate(self.score(), &screen, &mut emit)
+                hud.score_plate(self.score(), self.doubled, &screen, &mut emit);
+                // Over the car, where it is on the screen.
+                let over = self.player_position() + Vec3::Y * HUD_BONUS_ABOVE;
+                let clip = view_projection * over.extend(1.0);
+                if clip.w > 0.0 {
+                    let ndc = clip.truncate() / clip.w;
+                    let anchor = [
+                        (ndc.x + 1.0) * 0.5 * screen_w,
+                        (1.0 - ndc.y) * 0.5 * screen_h,
+                    ];
+                    for bonus in &self.bonuses {
+                        let (rise, alpha) = bonus_motion(bonus);
+                        hud.bonus_sign(
+                            bonus.points,
+                            anchor,
+                            screen.pt(rise),
+                            alpha,
+                            &screen,
+                            &mut emit,
+                        );
+                    }
+                }
             }
             GameState::GameOver => hud.game_over(
                 self.score(),
@@ -1350,5 +1474,124 @@ mod tests {
             "the board grows to hold the strip",
         );
         assert_centred(&strip, surface, "GameOver with a new best");
+    }
+
+    /// Drive on until the opening fade has gone, then one more frame.
+    fn past_the_fade(game: &mut CarRunner, h: &mut Headless) -> Vec<OverlayQuad> {
+        while game.fade_alpha() > 0.0 {
+            hud_frame(game, h);
+        }
+        hud_frame(game, h)
+    }
+
+    /// The frame's sign shapes in ink (any alpha): the "×2" and bonus signs'
+    /// borders and the "×".
+    fn ink_quads<'q>(game: &CarRunner, quads: &'q [OverlayQuad]) -> Vec<&'q OverlayQuad> {
+        let field = OverlayFill::Sdf(hud_of(game).signs.field);
+        quads
+            .iter()
+            .filter(|q| q.fill == field && q.color[..3] == HUD_INK[..3])
+            .collect()
+    }
+
+    #[test]
+    fn holding_up_stands_a_white_x2_sign_beside_the_score() {
+        let (mut game, mut h) = started();
+        let plain = past_the_fade(&mut game, &mut h);
+        assert!(ink_quads(&game, &plain).is_empty(), "no ×2 sign without Up");
+
+        h.input_mut().press_key(Key::Up);
+        let quads = hud_frame(&mut game, &mut h);
+        let digits = game.score().to_string();
+        assert_eq!(
+            text_quads(&game, &quads).len(),
+            glyphs_in(&game, &["SCORE", &digits, "2"]),
+            "the score plate, and the sign's 2"
+        );
+        let green = bounds(sign_quads(&game, &quads, HUD_GREEN));
+        let ink = bounds(ink_quads(&game, &quads));
+        assert!(ink[0] > green[2], "beside the score plate, to its right");
+        // Its white plate, outer edge to outer edge against the green one's.
+        let white = bounds(
+            sign_quads(&game, &quads, HUD_WHITE)
+                .into_iter()
+                .filter(|q| q.rect[0] > green[2]),
+        );
+        // The quads reach past a plate by an amount that grows with its corner
+        // radius, and the two radii differ: compare middles, and heights loosely.
+        let middle = |b: [f32; 4]| (b[1] + b[3]) * 0.5;
+        assert!(
+            (middle(white) - middle(green)).abs() < 0.5
+                && ((white[3] - white[1]) - (green[3] - green[1])).abs() < 5.0,
+            "a white sign as tall as the plate: {white:?} against {green:?}"
+        );
+        assert!(
+            white[0] < ink[0] && ink[2] < white[2],
+            "with a black border inside it"
+        );
+        h.input_mut().release_key(Key::Up);
+        let after = hud_frame(&mut game, &mut h);
+        assert!(
+            ink_quads(&game, &after).is_empty(),
+            "gone once Up is let go"
+        );
+    }
+
+    #[test]
+    fn a_near_miss_bonus_rises_over_the_car_and_fades() {
+        let (mut game, mut h) = started();
+        past_the_fade(&mut game, &mut h);
+        game.bonuses.push(Bonus {
+            points: 140,
+            age: 0.0,
+        });
+        let over_the_car = |game: &CarRunner, h: &Headless| {
+            let (w, hgt) = h.renderer().surface_size();
+            let clip = h.camera().view_projection_matrix()
+                * (game.player_position() + Vec3::Y * HUD_BONUS_ABOVE).extend(1.0);
+            let ndc = clip.truncate() / clip.w;
+            [
+                (ndc.x + 1.0) * 0.5 * w as f32,
+                (1.0 - ndc.y) * 0.5 * hgt as f32,
+            ]
+        };
+        let first = hud_frame(&mut game, &mut h);
+        let digits = game.score().to_string();
+        assert_eq!(
+            text_quads(&game, &first).len(),
+            glyphs_in(&game, &["SCORE", &digits, "+140"]),
+            "the score, and the bonus's +140"
+        );
+        let anchor = over_the_car(&game, &h);
+        let sign = bounds(ink_quads(&game, &first));
+        assert!(
+            ((sign[0] + sign[2]) * 0.5 - anchor[0]).abs() < 2.0,
+            "centred over the car"
+        );
+        assert!(sign[3] <= anchor[1] + 1.0, "above it");
+
+        // Most of the way through its time it has risen and is fading.
+        for _ in 0..(0.8 * HUD_BONUS_SECONDS * 60.0) as usize {
+            hud_frame(&mut game, &mut h);
+        }
+        let later = hud_frame(&mut game, &mut h);
+        let risen = bounds(ink_quads(&game, &later));
+        let anchor = over_the_car(&game, &h);
+        assert!(
+            anchor[1] - risen[3] > anchor[1] - sign[3] + 20.0,
+            "risen from the car"
+        );
+        assert!(
+            ink_quads(&game, &later).iter().all(|q| q.color[3] < 1.0),
+            "and fading"
+        );
+
+        // Past its time, it is gone.
+        for _ in 0..30 {
+            hud_frame(&mut game, &mut h);
+        }
+        assert!(game.bonuses.is_empty());
+        let gone = hud_frame(&mut game, &mut h);
+        assert!(ink_quads(&game, &gone).is_empty());
     }
 }

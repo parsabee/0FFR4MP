@@ -45,6 +45,19 @@ pub(crate) const BOOST_MAX: f32 = 2.0;
 pub(crate) const BOOST_UP_SECONDS: f32 = 1.0;
 /// ...and coming back to the run's speed over this many once let go.
 pub(crate) const BOOST_DOWN_SECONDS: f32 = 0.5;
+
+/// The score counts this many times as fast while Up is held (the HUD's "×2"
+/// sign). Otherwise it counts the run's speed in points a second: as fast as
+/// the run has sped up, whether or not the car is accelerating.
+pub(crate) const SCORE_BOOST: f32 = 2.0;
+/// Points for threading between two obstacles side by side (two cars, or a
+/// car and a guardrail) at the run's starting speed ([`SPEED`]); scaled up as
+/// the run speeds up, and by [`SCORE_BOOST`] while Up is held.
+pub(crate) const NEAR_MISS_POINTS: f32 = 100.0;
+/// How close both sides must be, in world units, for a pass to count as
+/// threading between them: the gap between the car's body and each
+/// obstacle's.
+pub(crate) const NEAR_MISS_GAP: f32 = 0.5;
 /// How far the car's nose lifts while it accelerates, in degrees: the body
 /// squatting back on its rear wheels for as long as the speed builds. Once at
 /// full speed it settles level.
@@ -675,6 +688,39 @@ pub(crate) const HUD_SCORE_GAP: f32 = 7.0;
 /// width as the score counts up (the digits are tabular) until a run passes
 /// 99,999.
 pub(crate) const HUD_SCORE_MIN_DIGITS: &str = "00000";
+
+/// The "×2" sign beside the score plate while the score counts double: a
+/// white regulatory sign, like a speed limit.
+pub(crate) const HUD_DOUBLE_FRAME: SignFrame = SignFrame {
+    radius: 6.0,
+    inset: 3.0,
+    stroke: 2.5,
+};
+/// Its width as a share of its height: it stands taller than it is wide, as
+/// regulatory signs do. Its height is the score plate's.
+pub(crate) const HUD_DOUBLE_ASPECT: f32 = 0.8;
+/// The gap between the score plate and the "×2" sign, in points.
+pub(crate) const HUD_DOUBLE_GAP: f32 = 8.0;
+
+/// The "+100" sign over the car after a near miss: a white informational sign
+/// with well-rounded corners.
+pub(crate) const HUD_BONUS_FRAME: SignFrame = SignFrame {
+    radius: 10.0,
+    inset: 3.0,
+    stroke: 2.0,
+};
+/// Em size of its legend.
+pub(crate) const HUD_BONUS_PT: f32 = 22.0;
+/// Space inside its border, around the legend: `[across, down]`.
+pub(crate) const HUD_BONUS_PAD: [f32; 2] = [10.0, 7.0];
+/// How long it is up, in seconds, rising all the while...
+pub(crate) const HUD_BONUS_SECONDS: f32 = 1.1;
+/// ...by this many points...
+pub(crate) const HUD_BONUS_RISE: f32 = 60.0;
+/// ...and fading out over this last share of it.
+pub(crate) const HUD_BONUS_FADE: f32 = 0.4;
+/// How far above the car's base it starts, in world units: over its roof.
+pub(crate) const HUD_BONUS_ABOVE: f32 = 1.6;
 
 /// The title badge: the logo, a guide sign reading OFF-RAMP with an exit arrow.
 pub(crate) const HUD_BADGE_FRAME: SignFrame = SignFrame {

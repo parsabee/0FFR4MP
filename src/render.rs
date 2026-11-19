@@ -141,6 +141,8 @@ impl CarRunner {
         let textured_pipeline = self.textured_pipeline.expect("textured pipeline in init");
         let pipeline = self.pipeline.expect("pipeline created in init");
         let asphalt = self.asphalt.expect("asphalt texture created in init");
+        // The HUD places the near-miss bonuses over the car through the camera.
+        let view_projection = ctx.camera().view_projection_matrix();
         let renderer = ctx.renderer();
 
         // The sun is sticky, and whatever is in effect at the frame's first draw
@@ -200,7 +202,7 @@ impl CarRunner {
         // 4. The HUD. Recorded last, but the engine flushes the overlay
         //    in its own orthographic pass at `submit`, after every 3D draw — so it
         //    composites on top of the scene regardless of record order.
-        self.draw_hud(renderer);
+        self.draw_hud(renderer, view_projection);
 
         renderer.submit();
     }
