@@ -40,7 +40,7 @@
 
 use stickshift_ecs::hecs::World;
 use stickshift_ecs::TransformComponent;
-use stickshift_math::glam::Vec3;
+use stickshift_math::glam::{Quat, Vec3};
 use stickshift_render_api::Light;
 
 use crate::assets::pick_model;
@@ -101,15 +101,15 @@ impl CarRunner {
         }
 
         // 3. The traffic, nearest first: one beam per car, from between its two
-        //    lamps, fading in far ahead with every other light. Traffic drives
-        //    straight down its lane, so a beam lights the road ahead of its car.
-        let mut traffic: Vec<(Vec3, usize)> = world
+        //    lamps, turned with the car, fading in far ahead with every other
+        //    light.
+        let mut traffic: Vec<(Vec3, Quat, usize)> = world
             .query::<(&TransformComponent, &Obstacle, &TrafficVariant)>()
             .iter()
-            .map(|(_, (t, _, variant))| (t.transform.position, variant.0))
+            .map(|(_, (t, _, variant))| (t.transform.position, t.transform.rotation, variant.0))
             .collect();
         traffic.sort_by(|a, b| a.0.distance(player).total_cmp(&b.0.distance(player)));
-        for (at, variant) in traffic {
+        for (at, turn, variant) in traffic {
             let Some(model) = pick_model(&self.traffic_cars, variant) else {
                 continue;
             };
@@ -117,11 +117,12 @@ impl CarRunner {
                 continue;
             }
             let centre = model.headlamps.iter().sum::<Vec3>() / model.headlamps.len() as f32;
-            let fade = far_fade(player, at + centre, TRAFFIC_BEAM_RANGE);
+            let from = at + turn * centre;
+            let fade = far_fade(player, from, TRAFFIC_BEAM_RANGE);
             if fade > 0.0 {
                 lights.push(beam(
-                    at + centre,
-                    FORWARD,
+                    from,
+                    turn * FORWARD,
                     TRAFFIC_BEAM_INTENSITY * night * fade,
                     TRAFFIC_BEAM_RANGE,
                     (TRAFFIC_BEAM_INNER_DEG, TRAFFIC_BEAM_OUTER_DEG),

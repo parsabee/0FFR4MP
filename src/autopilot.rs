@@ -34,6 +34,7 @@ use crate::assets::pick_model;
 use crate::components::{Obstacle, TrafficVariant};
 use crate::config::{GRIP, LANES, STEER_RAMP_SECONDS, WHEELBASE};
 use crate::game::CarRunner;
+use crate::traffic::{lane_speed, Driver};
 use crate::vehicle::CarState;
 
 /// How far ahead each plan is checked against the traffic, in seconds.
@@ -63,11 +64,14 @@ pub(crate) struct Autopilot {
     lane: usize,
 }
 
-/// A traffic car as the planner sees it: where it is across the road, how far
-/// ahead of the player, and the half extents of its body.
+/// A traffic car as the planner sees it: where it is across the road and
+/// where it is heading across it, how far ahead of the player it is, its speed
+/// and the half extents of its body.
 struct Traffic {
     x: f32,
+    lane_x: f32,
     ahead: f32,
+    speed: f32,
     half: Vec2,
 }
 
@@ -89,13 +93,15 @@ impl Autopilot {
     pub(crate) fn steer(&mut self, game: &CarRunner, world: &World) -> f32 {
         let player = game.player_position();
         let traffic: Vec<Traffic> = world
-            .query::<(&TransformComponent, &Obstacle, &TrafficVariant)>()
+            .query::<(&TransformComponent, &Obstacle, &TrafficVariant, &Driver)>()
             .iter()
-            .filter_map(|(_, (t, _, variant))| {
+            .filter_map(|(_, (t, _, variant, driver))| {
                 let model = pick_model(&game.traffic_cars, variant.0)?;
                 Some(Traffic {
                     x: t.transform.position.x,
+                    lane_x: CarRunner::lane_x(driver.lane),
                     ahead: player.z - t.transform.position.z,
+                    speed: driver.speed,
                     half: model.footprint,
                 })
             })
@@ -151,9 +157,13 @@ impl Autopilot {
             let sin = (sideways / speed).clamp(-1.0, 1.0);
             let reach = body.x * (1.0 - sin * sin).sqrt() + body.y * sin.abs();
             let t = (step + 1) as f32 * PLAN_STEP;
+            // Traffic drives on at its speed, and drifts toward its lane.
             let hit = traffic.iter().any(|car| {
-                (car.ahead - speed * t).abs() < body.y + car.half.y + ROOM.y
-                    && (car.x - x).abs() < reach + car.half.x + ROOM.x
+                let ahead = car.ahead - (speed - car.speed) * t;
+                let drift = lane_speed(car.speed) * t;
+                let car_x = car.x + (car.lane_x - car.x).clamp(-drift, drift);
+                ahead.abs() < body.y + car.half.y + ROOM.y
+                    && (car_x - x).abs() < reach + car.half.x + ROOM.x
             });
             if hit {
                 return step;

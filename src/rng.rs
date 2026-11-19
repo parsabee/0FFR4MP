@@ -26,7 +26,7 @@ use crate::config::{BUILDING_WEIGHTS, DARK_WINDOWS_PERCENT, WINDOW_LIGHT_RANGE};
 /// A tiny deterministic PRNG (SplitMix64) so obstacle placement is reproducible
 /// from a seed — no wall-clock time is ever read, which the smoke path and the
 /// game-logic tests rely on.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Rng {
     /// The generator's running state; advanced by [`next_u64`](Self::next_u64).
     state: u64,
@@ -50,6 +50,11 @@ impl Rng {
     /// A value in `0..n` (`n > 0`).
     pub(crate) fn next_below(&mut self, n: u32) -> u32 {
         (self.next_u64() % u64::from(n)) as u32
+    }
+
+    /// A value in `0.0..1.0`, from the top 24 bits of the next value.
+    pub(crate) fn next_unit(&mut self) -> f32 {
+        (self.next_u64() >> 40) as f32 / (1u64 << 24) as f32
     }
 }
 

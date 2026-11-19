@@ -18,9 +18,14 @@ use stickshift_assets::AssetCache;
 use stickshift_core::Renderer;
 use stickshift_math::glam::{Mat4, Quat, Vec2, Vec3};
 use stickshift_math::Transform;
-use stickshift_render_api::{ColorSpace, MeshHandle, TextureData, TextureHandle, VertexLayout};
+use stickshift_render_api::{
+    ColorSpace, MeshData, MeshHandle, TextureData, TextureHandle, VertexLayout,
+};
 
-use crate::config::{BUILDING_FOOTPRINT, CAR_BOTTOM, CAR_LEN, CAR_YAW, GLOW_MATERIALS};
+use crate::config::{
+    BUILDING_FOOTPRINT, CAR_BOTTOM, CAR_LEN, CAR_YAW, CORNER_LAMP_SHARE, GLOW_MATERIALS,
+};
+use crate::vehicle::Side;
 
 /// What a model part glows as after dark, picked from the name of its material
 /// ([`GLOW_MATERIALS`]).
@@ -63,6 +68,9 @@ pub(crate) struct ModelPart {
     pub(crate) texture: Option<TextureHandle>,
     /// What the part glows as after dark.
     pub(crate) glow: Glow,
+    /// For a lamp at one of the car's corners, which side it is on: the lamps
+    /// a blinker on that side flashes. `None` for every other part.
+    pub(crate) corner: Option<Side>,
 }
 
 /// An imported model, fitted and uploaded: its parts, and where its headlamps
@@ -100,7 +108,9 @@ impl Model {
 /// `fit × node.world` (kept whole, so a sheared glTF hierarchy stays exact) and
 /// the render pass only composes it with the entity's placement. Each part's
 /// material name decides its [`Glow`], and the headlamp parts' geometry places
-/// the model's [`headlamps`](Model::headlamps).
+/// the model's [`headlamps`](Model::headlamps). A lamp at the car's front or
+/// rear is split into one part per corner ([`ModelPart::corner`]), so a blinker
+/// can flash one side's corners.
 pub(crate) fn load_model(
     cache: &mut AssetCache,
     renderer: &mut dyn Renderer,
@@ -114,63 +124,132 @@ pub(crate) fn load_model(
     let fit = fit(&asset.scene);
     let mut headlamp_points = Vec::new();
     let mut footprint = Vec2::ZERO;
+    let mut parts = Vec::new();
 
-    let parts = asset
-        .scene
-        .mesh_nodes()
-        .map(|(_, node)| {
-            let mesh_idx = node
-                .mesh
-                .expect("mesh_nodes yields only mesh-bearing nodes");
-            let mesh = &asset.scene.meshes[mesh_idx];
-            let local = fit.to_matrix() * node.world;
-            for p in &mesh.positions {
-                let p = local.transform_point3(Vec3::from_array(*p));
-                footprint = footprint.max(Vec2::new(p.x.abs(), p.z.abs()));
-            }
-            let mut glow = Glow::of_material(mesh.material_name.as_deref());
-            if glow == Glow::Headlamp {
-                // A fitted car faces `-Z`, so its headlamps are its lamps at negative
-                // `z`. Some models share the headlamp material with lamps at the rear
-                // (the sports car's reverse lights): the front ones still place the
-                // headlight beams, but the part is left unlit, because the chase
-                // camera sits behind every car and its rear lamps would read as white
-                // tail lights.
-                let points: Vec<Vec3> = mesh
-                    .positions
-                    .iter()
-                    .map(|p| local.transform_point3(Vec3::from_array(*p)))
-                    .collect();
-                headlamp_points.extend(points.iter().filter(|p| p.z < 0.0));
-                if points.iter().any(|p| p.z > 0.0) {
-                    glow = Glow::None;
-                }
-            }
-            // Upload this mesh's base-color image, if it has one, so the textured
-            // pipeline can sample it. A mesh with no texture stays `None` and is
-            // drawn on the untextured pipeline.
-            let texture = mesh.base_color.as_ref().map(|tex| {
-                renderer.create_texture(&TextureData {
-                    width: tex.width,
-                    height: tex.height,
-                    rgba8: &tex.rgba8,
-                    color_space: ColorSpace::Srgb,
-                })
-            });
-            ModelPart {
+    for (_, node) in asset.scene.mesh_nodes() {
+        let mesh_idx = node
+            .mesh
+            .expect("mesh_nodes yields only mesh-bearing nodes");
+        let mesh = &asset.scene.meshes[mesh_idx];
+        let local = fit.to_matrix() * node.world;
+        let points: Vec<Vec3> = mesh
+            .positions
+            .iter()
+            .map(|p| local.transform_point3(Vec3::from_array(*p)))
+            .collect();
+        for p in &points {
+            footprint = footprint.max(Vec2::new(p.x.abs(), p.z.abs()));
+        }
+        let glow = Glow::of_material(mesh.material_name.as_deref());
+        if glow == Glow::Headlamp {
+            // A fitted car faces `-Z`, so its headlamps are its lamps at negative
+            // `z`: they place the headlight beams.
+            headlamp_points.extend(points.iter().filter(|p| p.z < 0.0));
+        }
+        // Upload this mesh's base-color image, if it has one, so the textured
+        // pipeline can sample it. A mesh with no texture stays `None` and is
+        // drawn on the untextured pipeline.
+        let texture = mesh.base_color.as_ref().map(|tex| {
+            renderer.create_texture(&TextureData {
+                width: tex.width,
+                height: tex.height,
+                rgba8: &tex.rgba8,
+                color_space: ColorSpace::Srgb,
+            })
+        });
+
+        let pieces = if matches!(glow, Glow::Headlamp | Glow::TailLight) {
+            lamp_pieces(&mesh.indices, &points)
+        } else {
+            vec![LampPiece::whole(&points)]
+        };
+        for piece in pieces {
+            let mesh_handle = match &piece.indices {
+                None => asset.mesh_handles[mesh_idx],
+                Some(indices) => renderer.create_mesh(&MeshData {
+                    vertices: &mesh.vertices,
+                    indices,
+                    layout: mesh.layout.clone(),
+                }),
+            };
+            // Some models share the headlamp material with lamps at the rear (the
+            // sports car's reverse lights). Those stay unlit: the chase camera sits
+            // behind every car, and white rear lamps would read as tail lights.
+            let glow = if glow == Glow::Headlamp && piece.rear {
+                Glow::None
+            } else {
+                glow
+            };
+            parts.push(ModelPart {
                 local,
-                mesh: asset.mesh_handles[mesh_idx],
+                mesh: mesh_handle,
                 texture,
                 glow,
-            }
-        })
-        .collect();
+                corner: piece.corner,
+            });
+        }
+    }
 
     Model {
         parts,
         headlamps: lamp_centres(&headlamp_points),
         footprint,
     }
+}
+
+/// A piece of a lamp mesh: the triangles of one corner of the car, or of
+/// neither.
+struct LampPiece {
+    /// The corner it is at, if any.
+    corner: Option<Side>,
+    /// Its triangles' indices, or `None` for the whole mesh.
+    indices: Option<Vec<u32>>,
+    /// Whether any of it is at the back half of the car.
+    rear: bool,
+}
+
+impl LampPiece {
+    /// The whole mesh, with its fitted vertex `points`, as one piece.
+    fn whole(points: &[Vec3]) -> Self {
+        Self {
+            corner: None,
+            indices: None,
+            rear: points.iter().any(|p| p.z > 0.0),
+        }
+    }
+}
+
+/// Split a lamp mesh (its triangle `indices`, its fitted vertex `points`) into
+/// its left corner, its right corner, and whatever is in between (a police
+/// car's roof bar), by where each triangle's middle is. A triangle is at a
+/// corner when it is at least [`CORNER_LAMP_SHARE`] of the car's half length
+/// from its middle. A mesh that is all one piece stays whole.
+fn lamp_pieces(indices: &[u32], points: &[Vec3]) -> Vec<LampPiece> {
+    let corner_z = CORNER_LAMP_SHARE * CAR_LEN / 2.0;
+    let mut sorted: [Vec<u32>; 3] = Default::default();
+    for triangle in indices.chunks_exact(3) {
+        let middle = triangle.iter().map(|&i| points[i as usize]).sum::<Vec3>() / 3.0;
+        let bin = match (middle.z.abs() >= corner_z, middle.x < 0.0) {
+            (true, true) => 0,
+            (true, false) => 1,
+            (false, _) => 2,
+        };
+        sorted[bin].extend_from_slice(triangle);
+    }
+    if sorted[2].len() == indices.len() {
+        return vec![LampPiece::whole(points)];
+    }
+    let corners = [Some(Side::Left), Some(Side::Right), None];
+    sorted
+        .into_iter()
+        .zip(corners)
+        .filter(|(indices, _)| !indices.is_empty())
+        .map(|(indices, corner)| LampPiece {
+            corner,
+            rear: indices.iter().any(|&i| points[i as usize].z > 0.0),
+            indices: Some(indices),
+        })
+        .collect()
 }
 
 /// The centres of a pair of lamps, left then right: the middle of the bounding
