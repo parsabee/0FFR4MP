@@ -75,11 +75,15 @@ The car drives forward by itself, speeding up as the run goes on, and the arrow 
 point. Let go and it lines up with the road on its own, wherever it is on it: on a
 straight it straightens up, and in a curve it follows the curve round. The
 faster you go, the less the wheels can turn, so a lane change takes about the same half
-second at any speed. Hold `Up` to **accelerate**: the car speeds up to twice the run's
-speed over a second held and stays there, and eases back over half a second once you let
-go. As the power comes on the car squats back on its rear wheels, its nose kicking up and
-settling level once it is up to speed; ease off and the nose dips. Going faster scores faster, but it makes every hit harder (below), the traffic does
-not speed up with you, and a bump knocks the accelerating out. Hit another car or a guardrail hard enough and the run ends in a
+second at any speed. Steer hard, holding a key at full lock for a moment or flicking from
+one lock to the other, and the rear tyres lay dark marks on the road that fade over a few
+seconds; a quick lane change leaves none. Hold `Up` to **accelerate**: the car speeds up
+to twice the run's speed over a second held and stays there, and eases back over half a
+second once you let go. As the power comes on the car squats back on its rear wheels, its
+nose kicking up and settling level once it is up to speed, and the rear tyres puff smoke
+that thins as the speed builds; ease off and the nose dips. Going faster scores faster,
+but it makes every hit harder (below), the traffic does not speed up with you, and a bump
+knocks the accelerating out. Hit another car or a guardrail hard enough and the run ends in a
 crash; anything softer is a bump, and the run goes on (below). `Space` does nothing
 mid-run: it starts the run, skips the rest of a crash, and replays.
 
