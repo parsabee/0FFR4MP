@@ -98,9 +98,16 @@ stuck behind a slower one moves over to pass it when the next lane has a safe ga
 now and then a car changes lanes for no reason at all. Three drivers in four put their
 blinker on a second before they move; the rest just go.
 
-Traffic never drives into you. A car won't move into a lane you're coming up on, and
-it goes back if you close in while it's moving over. If you touch a car, it's because
-you drove into it.
+Drivers don't all keep to the middle of their lane. Each keeps a place of its own across
+it, anywhere from hugging one edge to hugging the other, and keeps it in every lane it
+moves to; in the outer lanes that runs right out to the yellow edge line, but never
+over it. So there's nowhere across the road, against a rail or astride a lane line,
+that traffic never drives through.
+
+Traffic never drives into you. A car won't move into a lane you're coming up on, or
+across you when you're driving beside it in its own lane, and it goes back if you close
+in while it's moving over. Cars in one lane follow each other rather than squeeze past
+side by side. If you touch a car, it's because you drove into it.
 
 The HUD is freeway signage, in Overpass (the open-source descendant of the US
 freeway-sign lettering). The title screen is the logo, a green guide sign reading

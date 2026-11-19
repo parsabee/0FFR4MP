@@ -424,6 +424,7 @@ impl CarRunner {
             half: self.player_car.footprint,
             heading: self.car.heading,
             speed: self.current_speed(),
+            lanes: [None, None],
         }
     }
 
@@ -454,6 +455,7 @@ impl CarRunner {
                         half,
                         heading: driver.car.heading,
                         speed: driver.speed,
+                        lanes: driver.lanes(),
                     },
                     curvature: road.curvature(driver.s) as f32,
                 })
@@ -595,7 +597,8 @@ impl CarRunner {
 
     /// Fill one lot of road: its deck and guardrails (with the meshes built
     /// for it), and, on the obstacle cadence, a traffic car in a
-    /// deterministically-chosen lane, plus its roadside scenery: buildings and,
+    /// deterministically-chosen lane (`halves` is each traffic model's half
+    /// width, for its driver's place in the lane), plus its roadside scenery: buildings and,
     /// on their own cadence, streetlights. Everything is placed through the
     /// road at the lot's middle, `lot · interval` along it. Returns the deck's
     /// entity, whose despawn frees the lot's meshes.
@@ -607,6 +610,7 @@ impl CarRunner {
     fn spawn_lot(
         lot: i64,
         road: &Road,
+        halves: &[f32],
         meshes: &LotMeshes,
         rng: &mut Rng,
         interval: f32,
@@ -645,18 +649,20 @@ impl CarRunner {
         // than taking half a minute to fill up.
         if lot != 0 && lot.rem_euclid(config::OBSTACLE_EVERY) == 0 {
             let lane = rng.next_below(config::LANES as u32) as usize;
-            let offset = Self::lane_x(lane);
+            // Pick a traffic car variant for this obstacle deterministically
+            // from its lot — independent of the lane PRNG, so the obstacle
+            // world (and the smoke run) is unchanged by adding variety. Its
+            // driver comes from the lot too, and spawns at its own place in
+            // the lane.
+            let variant = variant_for_slot(lot, config::TRAFFIC_CAR_ASSETS.len());
+            let half_width = halves.get(variant).copied().unwrap_or(0.0);
+            let driver = Driver::for_lot(lot, s, lane, half_width, player_speed);
+            let offset = driver.car.offset;
             let room = cx.world.query::<&Driver>().iter().all(|(_, other)| {
                 (other.car.offset - offset).abs() > config::LANE_WIDTH * 0.75
                     || (other.s - s).abs() > f64::from(config::TRAFFIC_SPAWN_GAP)
             });
             if room && (priming || traffic::spawns_at(lot)) {
-                // Pick a traffic car variant for this obstacle deterministically
-                // from its lot — independent of the lane PRNG, so the obstacle
-                // world (and the smoke run) is unchanged by adding variety. Its
-                // driver comes from the lot too.
-                let variant = variant_for_slot(lot, config::TRAFFIC_CAR_ASSETS.len());
-                let driver = Driver::for_lot(lot, s, lane, player_speed);
                 let at = road.world(pose.beside(f64::from(offset)), config::PLAYER_Y);
 
                 // A physics body + box collider. The scene removes it with the
@@ -823,6 +829,8 @@ impl CarRunner {
         let focus = self.player_position();
         let interval = ctx.scene().config().spawn_interval;
         let speed = self.current_speed();
+        // Each traffic model's half width, for where its drivers keep in a lane.
+        let halves: Vec<f32> = self.traffic_cars.iter().map(|m| m.footprint.x).collect();
         let (road, rng, prepared, live, next_lot) = (
             &self.road,
             &mut self.rng,
@@ -836,8 +844,9 @@ impl CarRunner {
                     break;
                 };
                 debug_assert_eq!(meshes.lot, *next_lot, "lot meshes are built in order");
-                let deck =
-                    Self::spawn_lot(*next_lot, road, &meshes, rng, interval, speed, priming, cx);
+                let deck = Self::spawn_lot(
+                    *next_lot, road, &halves, &meshes, rng, interval, speed, priming, cx,
+                );
                 live.push_back(LotMeshes {
                     entity: Some(deck),
                     ..meshes
@@ -1905,27 +1914,34 @@ mod tests {
     }
 
     /// Every traffic car: its entity, where it stands, its model and its driver.
+    /// How far the road's frame, which the game's crash test works in, can
+    /// put a car's corner from where the world has it, bending through a curve
+    /// (see [`Footprint`]): what the world-space checks below allow for.
+    const FRAME_SLACK: f32 = 0.02;
+
     /// A car's footprint in the world, from its transform: centred where it
-    /// stands, turned with its rotation. Independent of the game's own crash
-    /// test, which works in the road's frame; a hair larger, for the road's
-    /// frame bending with a curve (see [`Footprint`]).
-    fn world_footprint(t: &Transform, half: Vec2) -> Footprint {
+    /// stands, turned with its rotation, grown by `margin` all round.
+    /// Independent of the game's own crash test, which works in the road's
+    /// frame.
+    fn world_footprint(t: &Transform, half: Vec2, margin: f32) -> Footprint {
         let ahead = t.rotation * Vec3::NEG_Z;
         Footprint {
             centre: Vec2::new(t.position.x, t.position.z),
-            half: half + Vec2::splat(0.02),
+            half: half + Vec2::splat(margin),
             heading: ahead.x.atan2(-ahead.z),
         }
     }
 
-    /// Every traffic car's footprint in the world ([`world_footprint`]).
-    fn traffic_footprints(game: &CarRunner, h: &Headless) -> Vec<Footprint> {
+    /// Every traffic car's footprint in the world ([`world_footprint`]), grown
+    /// by `margin`: [`FRAME_SLACK`] to ask whether a car could be touching,
+    /// minus it to ask whether one surely is.
+    fn traffic_footprints(game: &CarRunner, h: &Headless, margin: f32) -> Vec<Footprint> {
         h.world()
             .query::<(&TransformComponent, &TrafficVariant)>()
             .iter()
             .filter_map(|(_, (t, variant))| {
                 let half = pick_model(&game.traffic_cars, variant.0)?.footprint;
-                Some(world_footprint(&t.transform, half))
+                Some(world_footprint(&t.transform, half, margin))
             })
             .collect()
     }
@@ -1939,9 +1955,7 @@ mod tests {
             .expect("the player has a transform")
             .transform;
         // Exactly the car's size here: the margin goes on the traffic's side.
-        let mut footprint = world_footprint(&t, game.player_car.footprint);
-        footprint.half = game.player_car.footprint;
-        footprint
+        world_footprint(&t, game.player_car.footprint, 0.0)
     }
 
     /// Whether the player's car is against a guardrail: its body as far
@@ -2001,7 +2015,7 @@ mod tests {
         // player, and none ever touches another.
         let (mut crashes, mut was) = (0, GameState::Playing);
         drive_with(20_000, |game, h| {
-            let footprints = traffic_footprints(game, h);
+            let footprints = traffic_footprints(game, h, -FRAME_SLACK);
             if game.state == GameState::Playing {
                 let player = player_footprint_in_world(game, h);
                 assert!(
@@ -2491,7 +2505,7 @@ mod tests {
             if playing && game.state == GameState::GameOver {
                 crashes += 1;
                 let player = player_footprint_in_world(&game, &h);
-                let touching = traffic_footprints(&game, &h)
+                let touching = traffic_footprints(&game, &h, FRAME_SLACK)
                     .iter()
                     .any(|car| car.overlaps(&player));
                 assert!(
@@ -3170,10 +3184,46 @@ mod tests {
         assert!(game.car.offset > 0.0, "the right-hand one");
         let player = player_footprint_in_world(&game, &h);
         assert!(
-            !traffic_footprints(&game, &h)
+            !traffic_footprints(&game, &h, -FRAME_SLACK)
                 .iter()
                 .any(|car| car.overlaps(&player)),
             "no traffic car touched"
+        );
+    }
+
+    #[test]
+    fn no_place_across_the_road_is_out_of_traffics_way() {
+        // Traffic keeps to places of its own across its lanes, out to the
+        // guardrails, so nowhere across the road (hugging a rail, or straddling a
+        // lane line) can the player sit and never meet a car. Over a long drive,
+        // every place the player's car could hold, from against the left rail to
+        // against the right, is driven through by some traffic car's body.
+        let player_half = {
+            let (game, _) = started();
+            game.player_car.footprint.x
+        };
+        let rail = config::GUARDRAIL_X - config::GUARDRAIL_POST_HALF - player_half;
+        let places: Vec<f32> = (0..=100)
+            .map(|i| -rail + 2.0 * rail * i as f32 / 100.0)
+            .collect();
+        let mut met = vec![false; places.len()];
+        drive_with(6000, |game, h| {
+            for (_, (driver, variant)) in h.world().query::<(&Driver, &TrafficVariant)>().iter() {
+                let half = game.traffic_cars[variant.0].footprint.x;
+                for (x, met) in places.iter().zip(met.iter_mut()) {
+                    *met |= (driver.car.offset - x).abs() < half + player_half;
+                }
+            }
+        });
+        let missed: Vec<String> = places
+            .iter()
+            .zip(&met)
+            .filter(|(_, met)| !**met)
+            .map(|(x, _)| format!("{x:.2}"))
+            .collect();
+        assert!(
+            missed.is_empty(),
+            "no traffic car ever drove through the player at {missed:?} (rails at ±{rail:.2})"
         );
     }
 }

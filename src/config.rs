@@ -211,6 +211,11 @@ pub(crate) const TRAFFIC_SHARE_MIN: f32 = 0.4;
 /// The fastest a traffic car cruises, as a share of the player's current speed.
 /// Below `1`, so the player always gains on traffic.
 pub(crate) const TRAFFIC_SHARE_MAX: f32 = 0.8;
+/// How near a traffic car's body comes to a lane line, keeping to its place in
+/// the lane ([`crate::traffic::lane_line`]). With [`crate::traffic`]'s side room
+/// it keeps two cars hugging the same line from either side out of each
+/// other's way.
+pub(crate) const TRAFFIC_LINE_ROOM: f32 = 0.15;
 /// The chance that a traffic lot (every [`OBSTACLE_EVERY`]th) spawns a car.
 /// Traffic that drives stays in view far longer than traffic that stands
 /// still, so fewer cars spawn, to keep about as many on screen as before.
