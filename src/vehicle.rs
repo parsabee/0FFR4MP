@@ -47,7 +47,8 @@
 //! The guardrails stop the car. When its body would reach past a rail's inner
 //! face, the car is held at the rail, and if it is turned into the rail it
 //! swings along it over [`SCRAPE_ALIGN_SECONDS`]. [`Step::scraping`] reports
-//! the contact. For the player that ends the run (the game's rule); traffic
+//! the contact. For the player that is a hit, which bumps the car off the rail
+//! or, at speed, ends the run (the game's rule, [`crate::crash`]); traffic
 //! never steers into a rail, so the hold is only ever a backstop for it.
 
 #[cfg(test)]
@@ -185,7 +186,7 @@ impl CarState {
 
 /// How far a car body of `half` (half width, half length) turned to `heading`
 /// reaches across the road from its centre.
-fn reach(half: Vec2, heading: f32) -> f32 {
+pub(crate) fn reach(half: Vec2, heading: f32) -> f32 {
     half.x * heading.cos() + half.y * heading.sin().abs()
 }
 

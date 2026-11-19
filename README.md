@@ -73,20 +73,31 @@ The car drives forward by itself, speeding up as the run goes on, and the arrow 
 point. Let go and it lines up with the road on its own, wherever it is on it: on a
 straight it straightens up, and in a curve it follows the curve round. The
 faster you go, the less the wheels can turn, so a lane change takes about the same half
-second at any speed. Touching a guardrail ends the run, and so does touching another
-car. `Space` does nothing mid-run: it starts the run, skips the rest of a crash, and
-replays.
+second at any speed. Hit another car or a guardrail hard enough and the run ends in a
+crash; anything softer is a bump, and the run goes on (below). `Space` does nothing
+mid-run: it starts the run, skips the rest of a crash, and replays.
 
 ### Crashes
 
-A run ends in a crash that plays out. The cars in it carry on as they were moving and
-meet as solid bodies with mass: a car you hit square on gets shoved ahead, one you clip
-off its centre spins away (and so do you), and the faster you were closing, the harder
-it goes. They slide and skid to a stop on their tyres, bounce off the guardrails, and
-any car the wreck runs into joins it; the rest of the traffic brakes for it. The camera
-stops following at the impact, drifting to a halt while it watches. A beat after
-everything has come to rest (three seconds at most) the GAME OVER screen comes up;
-`Space` skips straight to it.
+How hard a hit is depends on how fast you are going and what you hit. Driving square
+into the back of a car counts your whole speed, so it ends the run from the very start.
+A glancing hit on a car (side to side, or a clipped corner) counts for less, and a
+guardrail for less still. So early on, when the run is slow, a glancing hit or a scrape
+along a rail is only a bump: the cars knock apart, each turned away from the other, and
+the run loses a little of its speed (never dropping below where it started). As the
+run speeds up the same hits become crashes: glancing hits on cars from about 20 seconds
+in, the guardrails from about 47, and from then on every hit.
+
+A crash plays out. The cars in it carry on as they were moving and meet as solid
+bodies with mass: a car you hit square on gets shoved ahead, one you clip off its
+centre spins away (and so do you). And the faster you were going, the harder it goes:
+past the bare minimum for a crash, the impact throws the cars apart faster than they
+met and up off the road, flipping a car hit in the back end over end and rolling one
+hit in the side. They come down, bounce, and slide and skid to a stop on their wheels,
+sides or roofs; they bounce off the guardrails, and any car the wreck runs into joins
+it; the rest of the traffic brakes for it. The camera stops following at the impact,
+drifting to a halt while it watches. A beat after everything has come to rest (four
+seconds at most) the GAME OVER screen comes up; `Space` skips straight to it.
 
 ### Curves
 
@@ -171,7 +182,7 @@ One line per module in [`src/`](src), and what it owns:
 | [`traffic.rs`](src/traffic.rs) | Traffic that drives: each car's own cruising speed (a share of the player's), following the car ahead (the intelligent driver model), lane changes to pass and on a whim into safe gaps only, blinkers for three drivers in four, brake lights, and the rule that traffic never moves into the player. |
 | [`vehicle.rs`](src/vehicle.rs) | The car in motion: a kinematic bicycle model in the road's frame, with the road's curvature turning it under the car (wheels that turn at a limited rate, grip that narrows full lock at speed, an assist that straightens the car on a straight), the guardrails, and the car footprints the crash test compares. |
 | [`autopilot.rs`](src/autopilot.rs) | Built only for the tests and the demo recorder: a driver that plans a lane clear of the traffic ahead and steers there by holding the arrow keys, through the game's own input. |
-| [`crash.rs`](src/crash.rs) | Crashes: the cars in a crash as boxes with mass, spin and tyres in the road's plane, impacts that keep momentum (and spin a car hit off its centre), the guardrails as walls along the curve, played out on the fixed timestep. |
+| [`crash.rs`](src/crash.rs) | Crashes: how hard a hit is (the speed, weighted by what was hit and how squarely), and the cars in a crash as boxes with mass, spin, height and tilt: impacts that keep momentum (and spin a car hit off its centre), a punch that grows with the hit and throws the cars up and over, landing and lying flat, the guardrails as walls along the curve, played out on the fixed timestep. |
 | [`game.rs`](src/game.rs) | `CarRunner`, the `stickshift_core::Game` implementation: steering input, the state machine, the difficulty ramp, scoring, the day clock and the curves' ramp, streaming the road in lots along it (including where traffic spawns, and building and freeing each lot's meshes), the rebase bookkeeping, collision with traffic and the guardrails, the traffic step, the chase camera, and the two sound triggers (music on the start transition, impact on the end of a run). |
 | [`lighting.rs`](src/lighting.rs) | The night lights a frame adds: the player's headlight beams, the streetlights and every traffic car's beam, in priority order, fading in far ahead and inside the renderer's light budget. |
 | [`render.rs`](src/render.rs) | The render pass: pushes the time of day's sun and sky and adds the night lights, gathers this frame's transforms from the ECS world, and records the draws grouped by pipeline and texture, with glowing parts emissive after dark. Allocates no GPU resources. |

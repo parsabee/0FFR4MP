@@ -285,6 +285,16 @@ impl Driver {
         self.braking = BRAKE_LIGHT_HOLD;
     }
 
+    /// Keep it in its lane for the next `seconds`: no lane change under way,
+    /// none signalled, and no whim for one until then. For the tests that
+    /// need a car to stay put.
+    #[cfg(test)]
+    pub(crate) fn keep_lane(&mut self, seconds: f32) {
+        self.from = self.lane;
+        self.pending = None;
+        self.whim = self.whim.max(seconds);
+    }
+
     /// Whether it is moving over into its lane.
     pub(crate) fn moving(&self) -> bool {
         (self.line(self.lane) - self.car.offset).abs() > SETTLED

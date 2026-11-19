@@ -23,7 +23,8 @@
 //! car as the focus, so the world scrolls endlessly and content behind the player
 //! despawns. Traffic streams in ahead in deterministic (seeded) lanes and drives
 //! on at speeds of its own, slower than the player, changing lanes as it goes;
-//! driving into it ends the run. Score climbs with distance travelled.
+//! driving into it ends the run, or early on, for a glancing hit, only slows it.
+//! Score climbs with distance travelled.
 //!
 //! The day moves as you drive: six times of day (dawn, morning, noon, afternoon,
 //! dusk, night), a minute of each and then a blend into the next, from the
@@ -65,7 +66,8 @@
 //!   its first ten minutes of driving.
 //! - [`game`] — [`game::CarRunner`], the [`stickshift_core::Game`] implementation:
 //!   steering input, scoring, streaming, collision.
-//! - [`crash`] — crashes: the cars in one as boxes with mass, spin and tyres,
+//! - [`crash`] — crashes: how hard a hit is, and the cars in a crash as boxes
+//!   with mass, spin, tyres and tilt, thrown about harder the harder the hit,
 //!   played out until they come to rest.
 //! - [`traffic`] — traffic that drives: each car's speed, following, lane
 //!   changes, blinkers and brake lights, and the rule that it never moves into

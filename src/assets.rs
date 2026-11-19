@@ -89,6 +89,10 @@ pub(crate) struct Model {
     /// road fills. A fitted car is centred on its origin, so for a car this
     /// is its body's half extents.
     pub(crate) footprint: Vec2,
+    /// Half the model's height from its underside, which a fitted car rests
+    /// at [`CAR_BOTTOM`]: half its body's height, which tips about its middle
+    /// in a crash ([`crate::crash`]).
+    pub(crate) half_height: f32,
 }
 
 #[cfg(test)]
@@ -124,6 +128,7 @@ pub(crate) fn load_model(
     let fit = fit(&asset.scene);
     let mut headlamp_points = Vec::new();
     let mut footprint = Vec2::ZERO;
+    let mut top = CAR_BOTTOM;
     let mut parts = Vec::new();
 
     for (_, node) in asset.scene.mesh_nodes() {
@@ -139,6 +144,7 @@ pub(crate) fn load_model(
             .collect();
         for p in &points {
             footprint = footprint.max(Vec2::new(p.x.abs(), p.z.abs()));
+            top = top.max(p.y);
         }
         let glow = Glow::of_material(mesh.material_name.as_deref());
         if glow == Glow::Headlamp {
@@ -194,6 +200,7 @@ pub(crate) fn load_model(
         parts,
         headlamps: lamp_centres(&headlamp_points),
         footprint,
+        half_height: (top - CAR_BOTTOM) / 2.0,
     }
 }
 

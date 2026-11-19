@@ -60,11 +60,61 @@ pub(crate) const SEED: u64 = 0xC0FF_EE00_1234_5678;
 // Crashes (see `crash.rs`)
 // ---------------------------------------------------------------------------
 
+/// How hard a hit has to be to end the run: its magnitude
+/// ([`crate::crash::magnitude`]), the run's speed weighted by what was hit and
+/// how squarely. Below it the cars bump and the run goes on; at or above it,
+/// the crash. A car hit square nose to tail counts the whole speed, so that
+/// ends the run from the start (speed [`SPEED`]).
+pub(crate) const CRASH_MAGNITUDE: f32 = 12.0;
+/// The share of the speed a glancing hit on a car counts: side to side, or a
+/// corner's worth of bumper. It ends the run from a speed of 20, about 19
+/// seconds into a run. Hits between glancing and square count between.
+pub(crate) const CRASH_GLANCE_SHARE: f32 = 0.6;
+/// The share of the speed touching a guardrail counts. It ends the run from a
+/// speed of about 34, some 47 seconds into a run; from then on every hit does.
+pub(crate) const CRASH_RAIL_SHARE: f32 = 0.35;
+/// A hit that does not end the run turns each car away from the other by up
+/// to this much, in degrees (all of it side to side, none of it nose to
+/// tail), and one off a guardrail turns the car off the rail at least half
+/// as far.
+pub(crate) const CRASH_BUMP_TURN_DEG: f32 = 10.0;
+/// ...and costs the run this many seconds of its speed-up
+/// ([`SPEED_RAMP_SECONDS`]): about 7% of its speed.
+pub(crate) const CRASH_BUMP_SLOWDOWN: f32 = 4.0;
+/// A bump costs speed again only this many seconds after the last one that
+/// did, so a car grinding along a rail or another car pays twice a second, not
+/// every step it touches.
+pub(crate) const CRASH_BUMP_COOLDOWN: f32 = 0.5;
+/// The impact sound's volume for a bump: 9 dB under a crash's
+/// ([`IMPACT_VOLUME`]).
+pub(crate) const CRASH_BUMP_VOLUME: Volume = Volume(-12.0);
+/// How much harder a crash is the harder it hits: every unit of magnitude over
+/// [`CRASH_MAGNITUDE`] adds this much shove, in world units per second, to the
+/// first impact, on top of the physics of it. So at speed the cars are thrown
+/// apart faster than they met.
+pub(crate) const CRASH_PUNCH: f32 = 0.25;
+/// ...and this much lift, in world units per second, at the point of impact:
+/// the hit throws the cars up, and lifting them off centre tips them over.
+pub(crate) const CRASH_LIFT: f32 = 0.25;
+/// The fastest a wrecked car tumbles end over end or rolls, in radians per
+/// second.
+pub(crate) const CRASH_TUMBLE_MAX: f32 = 7.0;
+/// Gravity on a wrecked car in the air, in world units per second²: more than
+/// the real thing, so a car thrown up comes down while the crash is still on.
+pub(crate) const CRASH_GRAVITY: f32 = 15.0;
+/// How much of a wrecked car's speed into the road bounces back as it lands.
+pub(crate) const CRASH_GROUND_BOUNCE: f32 = 0.3;
+/// How fast the road stops a car tumbling or rolling on it, in radians per
+/// second².
+pub(crate) const CRASH_TUMBLE_DECEL: f32 = 10.0;
+/// How quickly a car that has stopped tumbling falls flat onto whichever of
+/// its wheels, sides or roof it is nearest: its time constant, in seconds.
+pub(crate) const CRASH_SETTLE_SECONDS: f32 = 0.15;
 /// The longest a crash plays out before the game-over screen, in seconds. It
 /// comes up sooner, [`CRASH_HOLD_SECONDS`] after every car in the wreck has come
 /// to rest. A wreck at top speed rolls to a stop in about this long
 /// ([`CRASH_ROLL_DECEL`]).
-pub(crate) const CRASH_SECONDS: f32 = 3.0;
+pub(crate) const CRASH_SECONDS: f32 = 4.0;
 /// How long the wreck stands once every car in it has come to rest before the
 /// game-over screen comes up (within [`CRASH_SECONDS`]): a beat to see how it
 /// ended.
