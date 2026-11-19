@@ -1,13 +1,24 @@
 // Copyright (c) 2026 NoSlopWorks. All rights reserved.
 
-//! **Crashes**: what happens when a run ends against a car or a guardrail.
+//! **Crashes**: what happens when the player's car hits a car or a guardrail.
 //!
 //! The cars drive on the game's own model ([`crate::vehicle`]), which moves a
 //! car where its wheels point and knows nothing of mass. A crash hands the cars
-//! involved over to a small rigid-body simulation in the road's plane, the
-//! [`Wreck`]: each car becomes a box with mass, a moment of inertia, a velocity
-//! and a spin, carrying on from exactly how it was moving. The wreck plays out
-//! for a few seconds before the game-over screen.
+//! involved over to a small rigid-body simulation, the [`Wreck`]: each car
+//! becomes a box with mass, a velocity, a spin, a height and a tilt, carrying
+//! on from exactly how it was moving. The wreck plays out for a few seconds
+//! before the game-over screen.
+//!
+//! # How hard a hit is
+//!
+//! Not every hit is a crash. A hit's [`magnitude`] is the run's speed, counted
+//! in full for a car hit square nose to tail, in part for one hit glancingly
+//! (side to side, or with a corner's worth of bumper:
+//! [`CRASH_GLANCE_SHARE`]), and in smaller part for a guardrail
+//! ([`CRASH_RAIL_SHARE`]). A hit at [`CRASH_MAGNITUDE`](crate::config::CRASH_MAGNITUDE) or over is a crash;
+//! under it the cars bump apart and the run goes on (the game's to do). So at
+//! the slow start of a run only a square hit crashes, and as the run speeds up
+//! glancing hits, then the guardrails, crash too.
 //!
 //! # Impacts
 //!
@@ -21,13 +32,33 @@
 //! the same way, against a wall that does not move, with
 //! [`CRASH_RAIL_RESTITUTION`].
 //!
+//! The harder the crash, the harder its first impact: a crash's *punch* is how
+//! far its magnitude went over [`CRASH_MAGNITUDE`](crate::config::CRASH_MAGNITUDE), and the first impact adds
+//! [`CRASH_PUNCH`] of shove and [`CRASH_LIFT`] of lift for each unit of it, at
+//! the point of impact. So a crash at speed throws the cars apart faster than
+//! they met and up off the road, and lifting a car anywhere but under its
+//! centre tips it: a car hit in the back goes end over end, one hit in the side
+//! rolls.
+//!
+//! # In the air
+//!
+//! A car thrown up falls under [`CRASH_GRAVITY`], tumbling as it was thrown,
+//! and bounces off the road with [`CRASH_GROUND_BOUNCE`] when it lands. Its
+//! lowest corner stands on the road, so a car rolling over its edge rises and
+//! falls as a box does. On the road its tumbling dies away
+//! ([`CRASH_TUMBLE_DECEL`]), and once it is slow it falls flat onto whichever
+//! of its wheels, sides or roof it is nearest. Cars in the air pass over cars
+//! they are clear above.
+//!
 //! # Tyres
 //!
-//! A car's tyres let it roll along its length far more easily than slide
-//! across it: it slows at [`CRASH_ROLL_DECEL`] along its length (the driver on
-//! the brakes) and at [`CRASH_SLIDE_DECEL`] across it, and its spin dies away at
-//! [`CRASH_SPIN_DECEL`]. So a car knocked sideways skids to a stop, and a car
-//! spun round slides on the way it now points.
+//! On its wheels, a car's tyres let it roll along its length far more easily
+//! than slide across it: it slows at [`CRASH_ROLL_DECEL`] along its length (the
+//! driver on the brakes) and at [`CRASH_SLIDE_DECEL`] across it, and its spin
+//! dies away at [`CRASH_SPIN_DECEL`]. So a car knocked sideways skids to a stop,
+//! and a car spun round slides on the way it now points. On its side or its
+//! roof it scrapes to a stop at [`CRASH_SLIDE_DECEL`] every way. In the air
+//! nothing slows it.
 //!
 //! # Stepping
 //!
@@ -37,11 +68,13 @@
 //! timestep, so the same crash plays out the same way every time.
 
 use stickshift_ecs::hecs::Entity;
-use stickshift_math::glam::{DVec2, Vec2};
+use stickshift_math::glam::{DQuat, DVec2, DVec3, Quat, Vec2, Vec3};
 
 use crate::config::{
-    CRASH_CONTACT_FRICTION, CRASH_RAIL_RESTITUTION, CRASH_RESTITUTION, CRASH_ROLL_DECEL,
-    CRASH_SLIDE_DECEL, CRASH_SPIN_DECEL, CRASH_SUBSTEPS, GUARDRAIL_POST_HALF, GUARDRAIL_X,
+    CAR_BOTTOM, CRASH_CONTACT_FRICTION, CRASH_GLANCE_SHARE, CRASH_GRAVITY, CRASH_GROUND_BOUNCE,
+    CRASH_LIFT, CRASH_PUNCH, CRASH_RAIL_RESTITUTION, CRASH_RAIL_SHARE, CRASH_RESTITUTION,
+    CRASH_ROLL_DECEL, CRASH_SETTLE_SECONDS, CRASH_SLIDE_DECEL, CRASH_SPIN_DECEL, CRASH_SUBSTEPS,
+    CRASH_TUMBLE_DECEL, CRASH_TUMBLE_MAX, GUARDRAIL_POST_HALF, GUARDRAIL_X, PLAYER_Y,
 };
 use crate::road::Road;
 
@@ -55,6 +88,20 @@ const PASSES: usize = 4;
 const SLOP: f64 = 0.005;
 /// Below this speed and this spin a car has come to rest.
 const AT_REST: (f64, f64) = (0.3, 0.2);
+/// A car whose lowest point is within this of the road is on it.
+const ON_ROAD: f64 = 0.02;
+/// A car landing faster than this bounces; slower, it stays down.
+const LANDING: f64 = 0.5;
+/// Of a car's tumbling, the share left after it lands.
+const LANDING_KEEPS: f64 = 0.6;
+/// A car on the road tumbling slower than this, in radians a second, falls
+/// flat.
+const TOPPLE: f64 = 1.5;
+/// A car this close to lying flat, in radians, is flat.
+const FLAT: f64 = 0.02;
+/// A car whose up points at least this far up (the cosine of its tilt) is on
+/// its wheels.
+const UPRIGHT: f64 = 0.8;
 
 /// Which car a wrecked body is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -65,7 +112,66 @@ pub(crate) enum Who {
     Traffic(Entity),
 }
 
-/// One car in a wreck: a box in the road's plane ([`crate::road`]).
+/// What the player's car hit.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum Struck {
+    /// A traffic car, hit as squarely as `square` ([`Touch::square`]).
+    Car {
+        /// How square the hit was, `0` (glancing) to `1` (nose to tail).
+        square: f32,
+    },
+    /// A guardrail.
+    Rail,
+}
+
+/// How hard a hit on `struck` is at the run's `speed`: the speed, counted in
+/// full for a square hit on a car, as [`CRASH_GLANCE_SHARE`] of it for a
+/// glancing one (and between for between), and as [`CRASH_RAIL_SHARE`] of it
+/// for a guardrail. At [`crate::config::CRASH_MAGNITUDE`] or over, the hit is a
+/// crash.
+pub(crate) fn magnitude(speed: f32, struck: Struck) -> f32 {
+    match struck {
+        Struck::Car { square } => {
+            let square = square.clamp(0.0, 1.0);
+            speed * (CRASH_GLANCE_SHARE + (1.0 - CRASH_GLANCE_SHARE) * square)
+        }
+        Struck::Rail => speed * CRASH_RAIL_SHARE,
+    }
+}
+
+/// How the player's car touches a traffic car: how squarely, which way, and
+/// how far into it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Touch {
+    /// How square the hit is: `1` for nose to tail with their bodies
+    /// overlapping all the way across, less for less of them overlapping (a
+    /// corner's worth of bumper), and `0` side to side. That is, how much the
+    /// contact's direction lies along the player's car, times how much of the
+    /// narrower body overlaps across it.
+    pub(crate) square: f32,
+    /// The way from the player's car into the other, in the road's plane.
+    pub(crate) normal: DVec2,
+    /// How far they overlap that way.
+    pub(crate) depth: f64,
+}
+
+/// How `a` touches `b`, if it does ([`Touch`]).
+pub(crate) fn touch(a: &Wrecked, b: &Wrecked) -> Option<Touch> {
+    let c = contact(a, b)?;
+    let along = c.normal.dot(a.forward()).abs();
+    let across = DVec2::new(c.normal.y, -c.normal.x);
+    let apart = (b.at - a.at).dot(across).abs();
+    let (ra, rb) = (a.radius(across), b.radius(across));
+    let overlap = (ra + rb - apart).max(0.0) / (2.0 * ra.min(rb)).max(1e-9);
+    Some(Touch {
+        square: (along * overlap.min(1.0)) as f32,
+        normal: c.normal,
+        depth: c.depth,
+    })
+}
+
+/// One car in a wreck: a box on the road, in the road's plane
+/// ([`crate::road`]) and above it.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct Wrecked {
     /// Which car it is.
@@ -80,9 +186,22 @@ pub(crate) struct Wrecked {
     pub(crate) spin: f64,
     /// Half its width and half its length.
     pub(crate) half: Vec2,
+    /// Half its height.
+    pub(crate) half_height: f32,
     /// How far along the road it is, kept up to date as it moves, to find the
     /// guardrails beside it.
     pub(crate) s: f64,
+    /// How far its centre is above where it is on its wheels.
+    pub(crate) height: f64,
+    /// How fast it is rising: negative falling.
+    pub(crate) rise: f64,
+    /// How it is tipped over: a rotation in its own frame (`X` to its right,
+    /// `Y` up, `Z` to its back), turned to its heading after. None on its
+    /// wheels.
+    pub(crate) tilt: DQuat,
+    /// How fast it tips, in radians a second: end over end (`x`, its nose
+    /// coming up) and rolling (`y`, its right side coming up).
+    pub(crate) tumble: DVec2,
 }
 
 /// A vector turned a quarter turn the way a positive spin turns: what a point
@@ -103,7 +222,8 @@ fn toward_zero(x: f64, by: f64) -> f64 {
 impl Wrecked {
     /// A car `offset` across the road `s` along it, turned `heading` against
     /// the road there, driving at `speed` along its heading and turning at
-    /// `spin`, with body `half`: how it was moving as it crashed.
+    /// `spin`, with body `half` and `half_height`, on its wheels: how it was
+    /// moving as it crashed.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn driving(
         who: Who,
@@ -114,6 +234,7 @@ impl Wrecked {
         speed: f32,
         spin: f32,
         half: Vec2,
+        half_height: f32,
     ) -> Self {
         let pose = road.pose(s);
         let heading = pose.theta + f64::from(heading);
@@ -124,7 +245,12 @@ impl Wrecked {
             velocity: DVec2::new(heading.sin(), heading.cos()) * f64::from(speed),
             spin: f64::from(spin),
             half,
+            half_height,
             s,
+            height: 0.0,
+            rise: 0.0,
+            tilt: DQuat::IDENTITY,
+            tumble: DVec2::ZERO,
         }
     }
 
@@ -158,10 +284,17 @@ impl Wrecked {
             + f64::from(self.half.y) * axis.dot(self.forward()).abs()
     }
 
-    /// Its moment of inertia: a uniform box's.
+    /// Its moment of inertia about its height: a uniform box's.
     fn inertia(&self) -> f64 {
         let (w, l) = (2.0 * f64::from(self.half.x), 2.0 * f64::from(self.half.y));
         MASS * (w * w + l * l) / 12.0
+    }
+
+    /// Its moments of inertia end over end and rolling: a uniform box's.
+    fn tumble_inertia(&self) -> DVec2 {
+        let (w, l) = (2.0 * f64::from(self.half.x), 2.0 * f64::from(self.half.y));
+        let h = 2.0 * f64::from(self.half_height);
+        DVec2::new(l * l + h * h, w * w + h * h) * (MASS / 12.0)
     }
 
     /// How fast the point `r` from its centre is moving.
@@ -175,6 +308,16 @@ impl Wrecked {
         self.spin += turned(r).dot(impulse) / self.inertia();
     }
 
+    /// Throw it up with impulse `j` at the point `r` from its centre in the
+    /// plane: up, and tipped about its centre by as much as `r` is off it.
+    fn lift(&mut self, j: f64, r: DVec2) {
+        self.rise += j / MASS;
+        let lever = DVec2::new(r.dot(self.forward()), r.dot(self.right()));
+        let most = f64::from(CRASH_TUMBLE_MAX);
+        self.tumble = (self.tumble + lever * j / self.tumble_inertia())
+            .clamp(-DVec2::splat(most), DVec2::splat(most));
+    }
+
     /// How hard it is to change the speed of the point `r` from its centre
     /// along `n`: one over the mass that point seems to have.
     fn give(&self, r: DVec2, n: DVec2) -> f64 {
@@ -182,18 +325,91 @@ impl Wrecked {
         1.0 / MASS + lever * lever / self.inertia()
     }
 
-    /// Whether it is still moving.
-    pub(crate) fn moving(&self) -> bool {
-        self.velocity.length() > AT_REST.0 || self.spin.abs() > AT_REST.1
+    /// The directions of its own axes in its heading's frame: to its right, up,
+    /// and to its back, tipped by its tilt.
+    fn axes(&self) -> [DVec3; 3] {
+        [DVec3::X, DVec3::Y, DVec3::Z].map(|axis| self.tilt * axis)
     }
 
-    /// Its tyres' drag over `h` seconds (see the module docs).
+    /// How far below its centre its lowest point is.
+    fn depth(&self) -> f64 {
+        let [x, y, z] = self.axes();
+        f64::from(self.half.x) * x.y.abs()
+            + f64::from(self.half_height) * y.y.abs()
+            + f64::from(self.half.y) * z.y.abs()
+    }
+
+    /// Its centre's height above the road.
+    fn centre(&self) -> f64 {
+        f64::from(self.half_height) + self.height
+    }
+
+    /// The height of its lowest point above the road.
+    pub(crate) fn low(&self) -> f64 {
+        self.centre() - self.depth()
+    }
+
+    /// The height of its highest point above the road.
+    fn top(&self) -> f64 {
+        self.centre() + self.depth()
+    }
+
+    /// Whether it is on the road.
+    fn grounded(&self) -> bool {
+        self.low() < ON_ROAD
+    }
+
+    /// Whether it is on its wheels.
+    pub(crate) fn upright(&self) -> bool {
+        (self.tilt * DVec3::Y).y >= UPRIGHT
+    }
+
+    /// The way the face it is nearest lying on points, in its own frame: its
+    /// underside, its roof or one of its sides. Never its nose or its tail: a
+    /// car does not stand on end.
+    fn resting_face(&self) -> DVec3 {
+        [DVec3::NEG_Y, DVec3::Y, DVec3::X, DVec3::NEG_X]
+            .into_iter()
+            .min_by(|a, b| (self.tilt * *a).y.total_cmp(&(self.tilt * *b).y))
+            .unwrap_or(DVec3::NEG_Y)
+    }
+
+    /// How far it is from lying flat on that face, in radians.
+    fn unsettled(&self) -> f64 {
+        (self.tilt * self.resting_face()).angle_between(DVec3::NEG_Y)
+    }
+
+    /// Whether it is still moving.
+    pub(crate) fn moving(&self) -> bool {
+        self.velocity.length() > AT_REST.0
+            || self.spin.abs() > AT_REST.1
+            || !self.grounded()
+            || self.rise.abs() > AT_REST.0
+            || self.tumble.length() > AT_REST.1
+            || self.unsettled() > FLAT
+    }
+
+    /// Its drag on the road over `h` seconds (see the module docs): its
+    /// tyres' on its wheels, its body's on its side or roof. None in the air.
     fn rub(&mut self, h: f64) {
+        if !self.grounded() {
+            return;
+        }
         let (forward, right) = (self.forward(), self.right());
-        let along = toward_zero(self.velocity.dot(forward), f64::from(CRASH_ROLL_DECEL) * h);
+        let roll = if self.upright() {
+            CRASH_ROLL_DECEL
+        } else {
+            CRASH_SLIDE_DECEL
+        };
+        let along = toward_zero(self.velocity.dot(forward), f64::from(roll) * h);
         let across = toward_zero(self.velocity.dot(right), f64::from(CRASH_SLIDE_DECEL) * h);
         self.velocity = forward * along + right * across;
         self.spin = toward_zero(self.spin, f64::from(CRASH_SPIN_DECEL) * h);
+        let tumbling = self.tumble.length();
+        if tumbling > 0.0 {
+            let slower = toward_zero(tumbling, f64::from(CRASH_TUMBLE_DECEL) * h);
+            self.tumble *= slower / tumbling;
+        }
     }
 
     /// Move it on `h` seconds, keeping its place along the road.
@@ -201,11 +417,54 @@ impl Wrecked {
         self.at += self.velocity * h;
         self.heading += self.spin * h;
         self.s = road.locate(self.at, self.s).0;
+        self.fall(h);
+    }
+
+    /// Its rise and fall over `h` seconds: thrown up, falling under
+    /// [`CRASH_GRAVITY`], tumbling as it goes, standing on its lowest point on
+    /// the road and bouncing as it lands, and once slow on the road, falling
+    /// flat.
+    fn fall(&mut self, h: f64) {
+        if !self.grounded() || self.rise > 0.0 {
+            self.rise -= f64::from(CRASH_GRAVITY) * h;
+        }
+        self.height += self.rise * h;
+        let turn = DVec3::new(self.tumble.x, 0.0, self.tumble.y) * h;
+        self.tilt = (DQuat::from_scaled_axis(turn) * self.tilt).normalize();
+
+        // The road holds up its lowest point.
+        let under = -self.low();
+        if under > 0.0 {
+            self.height += under;
+            if self.rise < -LANDING {
+                self.rise *= -f64::from(CRASH_GROUND_BOUNCE);
+                self.tumble *= LANDING_KEEPS;
+            } else if self.rise < 0.0 {
+                self.rise = 0.0;
+            }
+        }
+
+        // Slow on the road, it falls flat.
+        if self.grounded() && self.tumble.length() < TOPPLE {
+            let face = self.tilt * self.resting_face();
+            let flat = DQuat::from_rotation_arc(face, DVec3::NEG_Y) * self.tilt;
+            let ease = 1.0 - (-h / f64::from(CRASH_SETTLE_SECONDS)).exp();
+            self.tilt = self.tilt.slerp(flat, ease).normalize();
+            self.tumble *= 1.0 - ease;
+            if self.unsettled() <= FLAT {
+                self.tilt = flat;
+            }
+            let under = -self.low();
+            if under > 0.0 {
+                self.height += under;
+            }
+        }
     }
 
     /// Bounce it off a guardrail any of its corners has reached, and put it
-    /// back on the road's side of it.
-    fn rails(&mut self, road: &Road) {
+    /// back on the road's side of it. The player's car's first impact takes
+    /// the crash's `punch` too.
+    fn rails(&mut self, road: &Road, punch: &mut f64) {
         let face = f64::from(GUARDRAIL_X - GUARDRAIL_POST_HALF);
         // No corner reaches further from the centre than the half diagonal:
         // a car that far clear of both rails touches neither.
@@ -227,6 +486,11 @@ impl Wrecked {
                 let j = -(1.0 + f64::from(CRASH_RAIL_RESTITUTION)) * closing / self.give(r, n);
                 self.push(n * j, r);
                 self.scrape(r, n, j);
+                if self.who == Who::Player && *punch > 0.0 {
+                    self.push(n * f64::from(CRASH_PUNCH) * *punch, r);
+                    self.lift(f64::from(CRASH_LIFT) * *punch, r);
+                    *punch = 0.0;
+                }
             }
             self.at += n * over;
         }
@@ -245,6 +509,22 @@ impl Wrecked {
         let most = f64::from(CRASH_CONTACT_FRICTION) * j;
         let jt = (-v.dot(t) / self.give(r, t)).clamp(-most, most);
         self.push(t * jt, r);
+    }
+
+    /// Where to draw it, on `road`: the position and rotation of its model's
+    /// transform. The model's origin is under its centre, at the road's
+    /// [`PLAYER_Y`] on its wheels, and its body's centre [`CAR_BOTTOM`] and
+    /// half its height above that; it tips about its body's centre.
+    pub(crate) fn transform(&self, road: &Road) -> (Vec3, Quat) {
+        let rotation = Road::rotation(self.heading) * self.tilt.as_quat();
+        let centre = Vec3::Y * (CAR_BOTTOM + self.half_height);
+        let base = road.world(self.at, PLAYER_Y + self.height as f32);
+        (base + centre - rotation * centre, rotation)
+    }
+
+    /// How high its body's centre is above where it is on its wheels.
+    pub(crate) fn lifted(&self) -> f32 {
+        self.height as f32
     }
 }
 
@@ -270,9 +550,10 @@ fn deepest(corners: [DVec2; 4], toward: DVec2) -> DVec2 {
     sum / n
 }
 
-/// Whether `a` and `b` overlap, and if so where (the separating axis theorem:
-/// the boxes are apart exactly when one of their four axes separates them;
-/// overlapping, the axis they overlap least on is the way to push them apart).
+/// Whether `a` and `b` overlap in the road's plane, and if so where (the
+/// separating axis theorem: the boxes are apart exactly when one of their four
+/// axes separates them; overlapping, the axis they overlap least on is the way
+/// to push them apart).
 fn contact(a: &Wrecked, b: &Wrecked) -> Option<Contact> {
     let between = b.at - a.at;
     let mut best: Option<(f64, DVec2, bool)> = None;
@@ -306,8 +587,13 @@ fn contact(a: &Wrecked, b: &Wrecked) -> Option<Contact> {
     })
 }
 
-/// Push `a` and `b` apart if they touch (see the module docs).
-fn collide(a: &mut Wrecked, b: &mut Wrecked) {
+/// Push `a` and `b` apart if they touch (see the module docs). An impact
+/// involving the player's car takes the crash's `punch`, the first time.
+fn collide(a: &mut Wrecked, b: &mut Wrecked, punch: &mut f64) {
+    // One clear above the other passes over it.
+    if a.low() > b.top() || b.low() > a.top() {
+        return;
+    }
     let Some(c) = contact(a, b) else {
         return;
     };
@@ -329,6 +615,17 @@ fn collide(a: &mut Wrecked, b: &mut Wrecked) {
             a.push(-t * jt, ra);
             b.push(t * jt, rb);
         }
+
+        // The crash's punch, on its first impact.
+        if *punch > 0.0 && (a.who == Who::Player || b.who == Who::Player) {
+            let shove = f64::from(CRASH_PUNCH) * *punch;
+            a.push(-n * shove, ra);
+            b.push(n * shove, rb);
+            let lift = f64::from(CRASH_LIFT) * *punch;
+            a.lift(lift, ra);
+            b.lift(lift, rb);
+            *punch = 0.0;
+        }
     }
     // Out of each other, half each.
     let fix = n * ((c.depth - SLOP).max(0.0) * 0.5);
@@ -345,21 +642,31 @@ pub(crate) struct Wreck {
     pub(crate) time: f32,
     /// Seconds every car in it has been at rest.
     pub(crate) still: f32,
+    /// The punch its first impact has still to take (see the module docs).
+    punch: f64,
 }
 
 impl Wreck {
-    /// A crash between `cars`, as they were moving when it happened.
-    pub(crate) fn new(cars: Vec<Wrecked>) -> Self {
+    /// A crash between `cars`, as they were moving when it happened, `punch`
+    /// harder than a crash only just hard enough to be one: how far its
+    /// [`magnitude`] went over [`crate::config::CRASH_MAGNITUDE`].
+    pub(crate) fn new(cars: Vec<Wrecked>, punch: f32) -> Self {
         Self {
             cars,
             time: 0.0,
             still: 0.0,
+            punch: f64::from(punch.max(0.0)),
         }
     }
 
     /// Bring another car into the crash: one the wreck has reached.
     pub(crate) fn join(&mut self, car: Wrecked) {
         self.cars.push(car);
+    }
+
+    /// The player's car in it.
+    pub(crate) fn player(&self) -> Option<&Wrecked> {
+        self.cars.iter().find(|car| car.who == Who::Player)
     }
 
     /// Whether every car in it has come to rest.
@@ -381,19 +688,20 @@ impl Wreck {
                 for i in 0..self.cars.len() {
                     for j in i + 1..self.cars.len() {
                         let (head, tail) = self.cars.split_at_mut(j);
-                        collide(&mut head[i], &mut tail[0]);
+                        collide(&mut head[i], &mut tail[0], &mut self.punch);
                     }
                 }
                 for car in &mut self.cars {
-                    car.rails(road);
+                    car.rails(road, &mut self.punch);
                 }
             }
         }
     }
 
-    /// Whether a car of body `half` at `at` (in the road's plane), turned to
-    /// `heading` there, touches any car in the wreck.
-    pub(crate) fn reaches(&self, at: DVec2, heading: f64, half: Vec2) -> bool {
+    /// Whether a car of body `half` and `half_height` at `at` (in the road's
+    /// plane), on its wheels and turned to `heading` there, touches any car in
+    /// the wreck: one in the air clear above it does not.
+    pub(crate) fn reaches(&self, at: DVec2, heading: f64, half: Vec2, half_height: f32) -> bool {
         let probe = Wrecked {
             who: Who::Player,
             at,
@@ -401,9 +709,16 @@ impl Wreck {
             velocity: DVec2::ZERO,
             spin: 0.0,
             half,
+            half_height,
             s: 0.0,
+            height: 0.0,
+            rise: 0.0,
+            tilt: DQuat::IDENTITY,
+            tumble: DVec2::ZERO,
         };
-        self.cars.iter().any(|car| contact(car, &probe).is_some())
+        self.cars
+            .iter()
+            .any(|car| car.low() < probe.top() && contact(car, &probe).is_some())
     }
 }
 
@@ -411,11 +726,12 @@ impl Wreck {
 mod tests {
     use super::*;
 
-    use crate::config::{CRASH_SECONDS, SEED, SPEED_MAX};
+    use crate::config::{CRASH_MAGNITUDE, CRASH_SECONDS, SEED, SPEED, SPEED_MAX};
     use stickshift_core::FIXED_DT;
 
     /// A car body about the size of the game's.
     const HALF: Vec2 = Vec2::new(0.65, 1.425);
+    const HALF_HEIGHT: f32 = 0.55;
 
     /// The road's opening straight: room to crash on, well before its first
     /// curve.
@@ -426,7 +742,17 @@ mod tests {
     /// A car `offset` across the road `s` along it, pointing down the road,
     /// driving at `speed`.
     fn car(road: &Road, s: f64, offset: f32, speed: f32) -> Wrecked {
-        Wrecked::driving(Who::Player, road, s, offset, 0.0, speed, 0.0, HALF)
+        Wrecked::driving(
+            Who::Player,
+            road,
+            s,
+            offset,
+            0.0,
+            speed,
+            0.0,
+            HALF,
+            HALF_HEIGHT,
+        )
     }
 
     fn momentum(cars: &[&Wrecked]) -> DVec2 {
@@ -447,7 +773,7 @@ mod tests {
             let mut a = car(&road, 100.0, 0.0, 40.0);
             let mut b = car(&road, 102.8, across, 15.0);
             let (p, e) = (momentum(&[&a, &b]), energy(&[&a, &b]));
-            collide(&mut a, &mut b);
+            collide(&mut a, &mut b, &mut 0.0);
             assert!(
                 (momentum(&[&a, &b]) - p).length() < 1e-9,
                 "momentum kept at {across}"
@@ -465,7 +791,7 @@ mod tests {
         let road = road();
         let mut a = car(&road, 100.0, 0.0, 40.0);
         let mut b = car(&road, 102.8, 0.0, 15.0);
-        collide(&mut a, &mut b);
+        collide(&mut a, &mut b, &mut 0.0);
         assert!(
             a.spin.abs() < 1e-9 && b.spin.abs() < 1e-9,
             "square on: no spin"
@@ -473,7 +799,7 @@ mod tests {
 
         let mut a = car(&road, 100.0, 0.0, 40.0);
         let mut b = car(&road, 102.8, 0.9, 15.0);
-        collide(&mut a, &mut b);
+        collide(&mut a, &mut b, &mut 0.0);
         assert!(
             a.spin.abs() > 0.1 && b.spin.abs() > 0.1,
             "off centre: both spin"
@@ -484,10 +810,10 @@ mod tests {
     #[test]
     fn two_cars_in_a_wreck_never_stay_inside_each_other() {
         let road = road();
-        let mut wreck = Wreck::new(vec![
-            car(&road, 100.0, 0.0, 40.0),
-            car(&road, 103.5, 0.6, 12.0),
-        ]);
+        let mut wreck = Wreck::new(
+            vec![car(&road, 100.0, 0.0, 40.0), car(&road, 103.5, 0.6, 12.0)],
+            0.0,
+        );
         for _ in 0..(2.0 / FIXED_DT) as usize {
             wreck.step(&road, FIXED_DT);
             let depth = contact(&wreck.cars[0], &wreck.cars[1]).map_or(0.0, |c| c.depth);
@@ -501,7 +827,7 @@ mod tests {
         let road = road();
         let mut sliding = car(&road, 100.0, 3.5, 20.0);
         sliding.velocity += DVec2::new(12.0, 0.0);
-        let mut wreck = Wreck::new(vec![sliding]);
+        let mut wreck = Wreck::new(vec![sliding], 0.0);
         let face = f64::from(GUARDRAIL_X - GUARDRAIL_POST_HALF);
         let mut bounced = false;
         for _ in 0..(2.0 / FIXED_DT) as usize {
@@ -522,10 +848,10 @@ mod tests {
     #[test]
     fn a_wreck_at_top_speed_comes_to_rest_in_time_and_a_skid_stops_sooner() {
         let road = road();
-        let mut rolling = Wreck::new(vec![car(&road, 100.0, 0.0, SPEED_MAX)]);
+        let mut rolling = Wreck::new(vec![car(&road, 100.0, 0.0, SPEED_MAX)], 0.0);
         let mut skidding = car(&road, 100.0, 0.0, 0.0);
         skidding.velocity = DVec2::new(SPEED_MAX as f64 * 0.3, 0.0);
-        let mut skidding = Wreck::new(vec![skidding]);
+        let mut skidding = Wreck::new(vec![skidding], 0.0);
         let (mut rolled, mut skid) = (None, None);
         for frame in 0..(2.0 * CRASH_SECONDS / FIXED_DT) as usize {
             rolling.step(&road, FIXED_DT);
@@ -552,12 +878,182 @@ mod tests {
     #[test]
     fn reaches_finds_a_car_the_wreck_has_come_up_against() {
         let road = road();
-        let wreck = Wreck::new(vec![car(&road, 100.0, 0.0, 10.0)]);
+        let wreck = Wreck::new(vec![car(&road, 100.0, 0.0, 10.0)], 0.0);
         let ahead = road.pose(102.5).at;
-        assert!(wreck.reaches(ahead, 0.0, HALF), "nose to tail");
+        assert!(wreck.reaches(ahead, 0.0, HALF, HALF_HEIGHT), "nose to tail");
         let clear = road.pose(104.0).at;
-        assert!(!wreck.reaches(clear, 0.0, HALF), "a car length clear");
+        assert!(
+            !wreck.reaches(clear, 0.0, HALF, HALF_HEIGHT),
+            "a car length clear"
+        );
         let beside = road.pose(100.0).beside(3.0);
-        assert!(!wreck.reaches(beside, 0.0, HALF), "a lane over");
+        assert!(
+            !wreck.reaches(beside, 0.0, HALF, HALF_HEIGHT),
+            "a lane over"
+        );
+    }
+
+    #[test]
+    fn a_square_hit_counts_the_whole_speed_and_a_glancing_one_less() {
+        let road = road();
+        let player = car(&road, 100.0, 0.0, 20.0);
+        let square = |ahead: &Wrecked| touch(&player, ahead).expect("touching").square;
+        let nose_to_tail = car(&road, 102.8, 0.0, 10.0);
+        assert!(
+            (square(&nose_to_tail) - 1.0).abs() < 1e-4,
+            "nose to tail: 1"
+        );
+        // Half the bumper across: half as square.
+        let half_on = car(&road, 102.8, HALF.x, 10.0);
+        assert!(
+            (square(&half_on) - 0.5).abs() < 1e-3,
+            "half on: {}",
+            square(&half_on)
+        );
+        // Side by side, a hair inside each other: glancing.
+        let beside = car(&road, 100.5, 2.0 * HALF.x - 0.05, 10.0);
+        assert!(square(&beside) < 1e-4, "side to side: 0");
+        assert_eq!(
+            touch(&player, &car(&road, 104.0, 0.0, 10.0)),
+            None,
+            "clear of each other"
+        );
+    }
+
+    #[test]
+    fn at_the_start_only_a_square_hit_crashes_and_at_top_speed_everything_does() {
+        let crashes = |speed: f32, struck: Struck| magnitude(speed, struck) >= CRASH_MAGNITUDE;
+        let (square, glancing) = (Struck::Car { square: 1.0 }, Struck::Car { square: 0.0 });
+        assert!(crashes(SPEED, square), "nose to tail, from the start");
+        assert!(
+            !crashes(SPEED, glancing),
+            "a glancing hit is forgiven at the start"
+        );
+        assert!(
+            !crashes(SPEED, Struck::Car { square: 0.5 }),
+            "and half a bumper"
+        );
+        assert!(!crashes(SPEED, Struck::Rail), "and the rails");
+        assert!(crashes(20.0, glancing), "a glancing hit crashes from 20");
+        assert!(!crashes(30.0, Struck::Rail), "the rails forgive longer");
+        for struck in [square, glancing, Struck::Rail] {
+            assert!(
+                crashes(SPEED_MAX, struck),
+                "at top speed, everything: {struck:?}"
+            );
+        }
+        // Harder the squarer, and the faster.
+        assert!(magnitude(25.0, square) > magnitude(25.0, Struck::Car { square: 0.5 }));
+        assert!(magnitude(25.0, Struck::Car { square: 0.5 }) > magnitude(25.0, glancing));
+        assert!(magnitude(25.0, glancing) > magnitude(25.0, Struck::Rail));
+        assert!(magnitude(40.0, glancing) > magnitude(25.0, glancing));
+    }
+
+    /// Play `wreck` on for `seconds`, calling `each` after every step.
+    fn play(wreck: &mut Wreck, road: &Road, seconds: f32, mut each: impl FnMut(&Wreck)) {
+        for _ in 0..(seconds / FIXED_DT) as usize {
+            wreck.step(road, FIXED_DT);
+            each(wreck);
+        }
+    }
+
+    /// A crash into the back of a slower car `across` off centre at
+    /// `speed`, with the punch a hit that square at that speed would have.
+    fn rear_end(road: &Road, speed: f32, across: f32) -> Wreck {
+        let a = car(road, 100.0, 0.0, speed);
+        let b = car(road, 103.0, across, speed * 0.4);
+        let square = touch(&a, &car(road, 102.8, across, 0.0))
+            .expect("lined up")
+            .square;
+        let punch = magnitude(speed, Struck::Car { square }) - CRASH_MAGNITUDE;
+        Wreck::new(vec![a, b], punch)
+    }
+
+    #[test]
+    fn a_crash_at_speed_throws_the_cars_up_and_they_land_and_lie_flat() {
+        let road = road();
+        let mut wreck = rear_end(&road, SPEED_MAX, 0.3);
+        let (mut highest, mut tipped) = (0.0f64, 0.0f64);
+        play(&mut wreck, &road, 2.0 * CRASH_SECONDS, |wreck| {
+            for car in &wreck.cars {
+                highest = highest.max(car.height);
+                tipped = tipped.max((car.tilt * DVec3::Y).angle_between(DVec3::Y));
+                assert!(car.low() > -1e-6, "a car {:.3} into the road", car.low());
+            }
+        });
+        assert!(highest > 1.0, "thrown up: {highest:.2} at the highest");
+        assert!(tipped > 1.0, "and tipped over: {tipped:.2} rad");
+        assert!(wreck.settled(), "and every car came to rest");
+        for car in &wreck.cars {
+            assert!(car.low().abs() < ON_ROAD, "on the road: {:.3}", car.low());
+            assert!(car.unsettled() <= FLAT, "lying flat");
+        }
+    }
+
+    #[test]
+    fn a_harder_crash_throws_the_cars_further_and_higher() {
+        let road = road();
+        let throw = |speed: f32| {
+            let mut wreck = rear_end(&road, speed, 0.0);
+            let mut highest = 0.0f64;
+            play(&mut wreck, &road, CRASH_SECONDS, |wreck| {
+                highest = wreck.cars.iter().map(|c| c.height).fold(highest, f64::max);
+            });
+            (wreck.cars[1].at.y - wreck.cars[0].at.y, highest)
+        };
+        let (gentle, hard) = (throw(SPEED), throw(SPEED_MAX));
+        assert!(
+            hard.0 > gentle.0 * 2.0,
+            "further apart: {:.1} against {:.1}",
+            hard.0,
+            gentle.0
+        );
+        assert!(
+            hard.1 > gentle.1 + 0.5,
+            "higher: {:.2} against {:.2}",
+            hard.1,
+            gentle.1
+        );
+        assert!(
+            gentle.1 < 0.1,
+            "a crash only just one stays on the road: {:.2}",
+            gentle.1
+        );
+    }
+
+    #[test]
+    fn hit_in_the_back_a_car_goes_end_over_end_and_hit_in_the_side_it_rolls() {
+        let road = road();
+        let mut back = Wreck::new(
+            vec![car(&road, 100.0, 0.0, 40.0), car(&road, 102.9, 0.0, 10.0)],
+            20.0,
+        );
+        back.step(&road, FIXED_DT);
+        let hit = back.cars[1];
+        assert!(hit.tumble.x < -1.0, "its tail up: {:?}", hit.tumble);
+        assert!(hit.tumble.y.abs() < 1e-6, "no roll");
+        assert!(back.cars[0].tumble.x > 1.0, "the player's nose up");
+
+        let mut player = car(&road, 100.0, 0.0, 20.0);
+        player.velocity.x = 8.0;
+        let mut side = Wreck::new(
+            vec![player, car(&road, 100.0, 2.0 * HALF.x + 0.05, 20.0)],
+            20.0,
+        );
+        side.step(&road, FIXED_DT);
+        let hit = side.cars[1];
+        assert!(hit.tumble.y < -1.0, "its left side up: {:?}", hit.tumble);
+    }
+
+    #[test]
+    fn a_car_in_the_air_passes_over_a_car_on_the_road() {
+        let road = road();
+        let mut flying = car(&road, 100.0, 0.0, 10.0);
+        flying.height = 2.5;
+        let mut below = car(&road, 100.5, 0.0, 0.0);
+        let before = below.velocity;
+        collide(&mut flying, &mut below, &mut 0.0);
+        assert_eq!(below.velocity, before, "untouched");
+        assert!(!Wreck::new(vec![flying], 0.0).reaches(below.at, 0.0, HALF, HALF_HEIGHT));
     }
 }

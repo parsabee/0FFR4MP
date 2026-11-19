@@ -38,7 +38,7 @@ use crate::components::{
     TrafficVariant, WindowLight,
 };
 use crate::config;
-use crate::crash::{Who, Wreck, Wrecked};
+use crate::crash::{magnitude, touch, Struck, Touch, Who, Wreck, Wrecked};
 use crate::daytime::{DayClock, Look, TimeOfDay};
 use crate::rng::{variant_for_slot, Rng};
 use crate::road::{ramp_progress, Road};
@@ -46,7 +46,7 @@ use crate::scenery::{
     deck_geometry, rail_geometry, streetlight_geometry, terrain_geometry, Geometry, Lot,
 };
 use crate::traffic::{self, Car, Driver};
-use crate::vehicle::{CarState, Footprint};
+use crate::vehicle::{reach, CarState, Footprint, Side};
 
 /// The offramp game state.
 ///
@@ -167,6 +167,12 @@ pub(crate) struct CarRunner {
     /// timestep. Drives the difficulty ramp ([`Self::current_speed`]) and resets
     /// to zero on replay, so every run starts at the base speed.
     run_time: f32,
+    /// Seconds of the speed-up ([`Self::current_speed`]) the run has lost to
+    /// bumps: hits that did not end it ([`Self::bump`]).
+    ramp_lost: f32,
+    /// Seconds before a bump costs speed again
+    /// ([`config::CRASH_BUMP_COOLDOWN`]).
+    bump_cooldown: f32,
     /// Whether the floating-origin rebase shifted the world on the most recent
     /// step. Lets tests assert behaviour on the exact frames the world moved
     /// under the camera and the collision test.
@@ -215,6 +221,16 @@ pub(crate) struct TerrainChunk {
 /// that still asks where the road was there (a traffic car not yet despawned,
 /// the terrain behind the camera).
 const ROAD_KEPT_BEHIND: f64 = 240.0;
+
+/// The room a bump leaves between the cars, in world units: more than traffic
+/// keeps clear of the player ([`crate::traffic`]), so the car it bumped drives
+/// on rather than stopping dead beside it.
+const BUMP_ROOM: f32 = 0.1;
+
+/// The least share of [`config::CRASH_BUMP_TURN_DEG`] a bump turns the cars
+/// away from each other, however near nose to tail it was: enough to steer
+/// them off a corner they clipped.
+const BUMP_LEAST_TURN: f32 = 0.5;
 
 /// The engine's streaming slot that lot `lot` streams with: the one its
 /// middle's distance along the world's forward axis falls in, lots and slots
@@ -330,6 +346,8 @@ impl CarRunner {
             impact: None,
             fade_remaining: 0.0,
             run_time: 0.0,
+            ramp_lost: 0.0,
+            bump_cooldown: 0.0,
             rebased_last_step: false,
             wreck: None,
             camera_drift: Vec3::ZERO,
@@ -367,9 +385,12 @@ impl CarRunner {
     /// smoothly instead of lurching every five seconds, while still hitting exactly
     /// `×1.1` at each interval boundary. Clamped to [`config::SPEED_MAX`] — see
     /// that constant for why the ceiling is a correctness requirement, not just
-    /// a difficulty choice.
+    /// a difficulty choice. Bumps set it back: every one costs the run
+    /// [`config::CRASH_BUMP_SLOWDOWN`] seconds of the speed-up, though never
+    /// below the speed it started at.
     pub(crate) fn current_speed(&self) -> f32 {
-        let factor = config::SPEED_RAMP.powf(self.run_time / config::SPEED_RAMP_SECONDS);
+        let ramped = self.run_time - self.ramp_lost;
+        let factor = config::SPEED_RAMP.powf(ramped / config::SPEED_RAMP_SECONDS);
         (config::SPEED * factor).min(config::SPEED_MAX)
     }
 
@@ -582,10 +603,11 @@ impl CarRunner {
         );
     }
 
-    /// The run has ended against the traffic cars `hit` (none for a guardrail):
-    /// hand the player's car and theirs over to a crash ([`crate::crash`]) as
-    /// they were moving at the start of this step, `before` the player's car
-    /// moved into them, play the impact, and enter `Crashing`.
+    /// The run has ended against the traffic cars `hit` (none for a guardrail),
+    /// `punch` harder than a hit only just hard enough to end it: hand the
+    /// player's car and theirs over to a crash ([`crate::crash`]) as they were
+    /// moving at the start of this step, `before` the player's car moved into
+    /// them, play the impact, and enter `Crashing`.
     ///
     /// This is the run's single **edge** from live to ended, which is what makes
     /// it the right place for a one-shot: the very next `update` plays the crash
@@ -593,7 +615,14 @@ impl CarRunner {
     /// once per crash, not every frame of it — a test pins that, because
     /// "trigger a sound from a state instead of from the transition into it" is
     /// the classic way to get a machine-gun sound effect.
-    fn crash(&mut self, ctx: &mut EngineCtx, before: (f64, CarState), speed: f32, hit: &[Entity]) {
+    fn crash(
+        &mut self,
+        ctx: &mut EngineCtx,
+        before: (f64, CarState),
+        speed: f32,
+        hit: &[Entity],
+        punch: f32,
+    ) {
         if let Some(impact) = self.impact {
             ctx.audio().play_once(impact, config::IMPACT_VOLUME);
         }
@@ -607,8 +636,9 @@ impl CarRunner {
             speed,
             self.car.turning(speed),
             self.player_car.footprint,
+            self.player_car.half_height,
         );
-        let mut wreck = Wreck::new(vec![player]);
+        let mut wreck = Wreck::new(vec![player], punch);
         for &entity in hit {
             self.wreck_car(ctx, &mut wreck, entity);
         }
@@ -642,6 +672,7 @@ impl CarRunner {
             driver.speed,
             driver.car.turning(driver.speed),
             model.footprint,
+            model.half_height,
         ));
     }
 
@@ -672,7 +703,7 @@ impl CarRunner {
                     self.car.wheel = 0.0;
                 }
                 Who::Traffic(entity) => {
-                    let position = self.road.world(car.at, config::PLAYER_Y);
+                    let (position, rotation) = car.transform(&self.road);
                     let Ok((t, driver, body)) = ctx.world_mut().query_one_mut::<(
                         &mut TransformComponent,
                         &mut Driver,
@@ -681,7 +712,7 @@ impl CarRunner {
                         continue;
                     };
                     t.transform.position = position;
-                    t.transform.rotation = Road::rotation(car.heading);
+                    t.transform.rotation = rotation;
                     driver.s = s;
                     driver.car.offset = offset as f32;
                     driver.car.heading = heading;
@@ -713,7 +744,7 @@ impl CarRunner {
                 let pose = self.road.pose(driver.s);
                 let at = pose.beside(f64::from(driver.car.offset));
                 let heading = pose.theta + f64::from(driver.car.heading);
-                wreck.reaches(at, heading, model.footprint)
+                wreck.reaches(at, heading, model.footprint, model.half_height)
             })
             .map(|(entity, _)| entity)
             .collect();
@@ -739,7 +770,12 @@ impl CarRunner {
     fn drift_camera(&mut self, ctx: &mut EngineCtx, dt: f32) {
         let fade = (-dt * std::f32::consts::LN_2 / config::CRASH_CAMERA_HALF_LIFE).exp();
         self.camera_drift *= fade;
-        let look = self.player_position() + Vec3::Y * config::CHASE_LOOK_AT_HEIGHT;
+        let lifted = self
+            .wreck
+            .as_ref()
+            .and_then(Wreck::player)
+            .map_or(0.0, Wrecked::lifted);
+        let look = self.player_position() + Vec3::Y * (config::CHASE_LOOK_AT_HEIGHT + lifted);
         let ease = self.chase.follow_fraction(dt);
         let camera = ctx.camera_mut();
         let position = camera.position() + self.camera_drift * dt;
@@ -820,6 +856,8 @@ impl CarRunner {
         // A fresh run starts at the base speed again, and no traffic car is ever
         // faster than the player.
         self.run_time = 0.0;
+        self.ramp_lost = 0.0;
+        self.bump_cooldown = 0.0;
         let speed = self.current_speed();
         for (_e, driver) in ctx.world_mut().query_mut::<&mut Driver>() {
             driver.speed = driver.speed.min(speed);
@@ -1106,9 +1144,13 @@ impl CarRunner {
     }
 
     /// Put the player's transform where the car is on the road, turned with
-    /// the road and the car's heading against it.
+    /// the road and the car's heading against it, and in a crash, thrown up
+    /// and tipped over as the wreck has it.
     fn place_player(&self, ctx: &mut EngineCtx) {
-        let (position, rotation) = (self.player_position(), self.player_rotation());
+        let (position, rotation) = match self.wreck.as_ref().and_then(Wreck::player) {
+            Some(car) => car.transform(&self.road),
+            None => (self.player_position(), self.player_rotation()),
+        };
         if let Some(p) = self.player {
             if let Ok(mut t) = ctx.world_mut().get::<&mut TransformComponent>(p) {
                 t.transform.position = position;
@@ -1127,20 +1169,173 @@ impl CarRunner {
         self.chase.follow(ctx.camera_mut(), at, forward, dt);
     }
 
-    /// The streamed obstacles the player touches.
+    /// The streamed obstacles the player touches at `speed`, and how
+    /// ([`Touch`]).
     ///
     /// An obstacle is any entity with the [`Obstacle`] marker (the road and
     /// buildings have none), so this reads where each stands on the road and
-    /// its model, and runs the game-side footprint test ([`Self::hits`]).
-    fn obstacles_hit(&self, ctx: &EngineCtx) -> Vec<Entity> {
+    /// its model, and runs the game-side footprint test ([`Self::hits`]). How
+    /// the cars touch is read from the same two boxes in the road's plane; in
+    /// a curve the two can differ by a hair at the very edge of a touch, which
+    /// counts as glancing.
+    fn touches(&self, ctx: &EngineCtx, speed: f32) -> Vec<(Entity, Touch)> {
+        let player = Wrecked::driving(
+            Who::Player,
+            &self.road,
+            self.s,
+            self.car.offset,
+            self.car.heading,
+            speed,
+            0.0,
+            self.player_car.footprint,
+            self.player_car.half_height,
+        );
         ctx.world()
             .query::<(&Obstacle, &TrafficVariant, &Driver)>()
             .iter()
             .filter(|(_e, (_, variant, driver))| {
                 self.hits(driver.s, driver.car.offset, variant.0, driver.car.heading)
             })
-            .map(|(e, _)| e)
+            .map(|(e, (_, variant, driver))| {
+                let model = pick_model(&self.traffic_cars, variant.0);
+                let (half, half_height) =
+                    model.map_or((Vec2::ZERO, 0.0), |m| (m.footprint, m.half_height));
+                let other = Wrecked::driving(
+                    Who::Traffic(e),
+                    &self.road,
+                    driver.s,
+                    driver.car.offset,
+                    driver.car.heading,
+                    driver.speed,
+                    0.0,
+                    half,
+                    half_height,
+                );
+                let glancing = Touch {
+                    square: 0.0,
+                    normal: (other.at - player.at).normalize_or_zero(),
+                    depth: 0.0,
+                };
+                (e, touch(&player, &other).unwrap_or(glancing))
+            })
             .collect()
+    }
+
+    /// A hit that did not end the run: the player's car bumped the traffic
+    /// cars `touches` at `speed`, or the guardrail on side `rail`.
+    ///
+    /// The cars come apart and turn away from each other: each turned by up to
+    /// [`config::CRASH_BUMP_TURN_DEG`] (all of it side to side), the traffic
+    /// car shoved on by its share of the closing speed (all of it nose to
+    /// tail). Off a guardrail the car turns back off it, at least half as far.
+    /// The bump costs the run [`config::CRASH_BUMP_SLOWDOWN`] seconds of its
+    /// speed-up and plays the impact quietly, once in any
+    /// [`config::CRASH_BUMP_COOLDOWN`].
+    fn bump(
+        &mut self,
+        ctx: &mut EngineCtx,
+        speed: f32,
+        rail: Option<Side>,
+        touches: &[(Entity, Touch)],
+    ) {
+        let turn = config::CRASH_BUMP_TURN_DEG.to_radians();
+        // Turn `heading` away from `side`: no longer toward it at all, and
+        // `by` away.
+        let away = |heading: f32, side: f32, by: f32| (heading * side).min(0.0) * side - side * by;
+        let pose = self.road.pose(self.s);
+        let forward = DVec2::new(pose.theta.sin(), pose.theta.cos());
+        for (entity, touch) in touches {
+            let across = touch.normal.dot(pose.right()) as f32;
+            let along = touch.normal.dot(forward) as f32;
+            let Some((driver, half)) = ctx
+                .world()
+                .query_one::<(&Driver, &TrafficVariant)>(*entity)
+                .ok()
+                .and_then(|mut q| {
+                    let (driver, variant) = q.get()?;
+                    let half = pick_model(&self.traffic_cars, variant.0)?.footprint;
+                    Some((driver.clone(), half))
+                })
+            else {
+                continue;
+            };
+            // Each turned away from the other, and apart across the road half
+            // each, and the car ahead on along it: with room between them to
+            // drive on, and for the corners each turn swings out.
+            let side = (driver.car.offset - self.car.offset).signum();
+            let by = turn * across.abs().max(BUMP_LEAST_TURN);
+            let (mine, theirs) = (
+                away(self.car.heading, side, by),
+                away(driver.car.heading, -side, by),
+            );
+            let swing =
+                |half: Vec2, from: f32, to: f32| (reach(half, to) - reach(half, from)).max(0.0);
+            let apart = touch.depth as f32
+                + BUMP_ROOM
+                + swing(self.player_car.footprint, self.car.heading, mine)
+                + swing(half, driver.car.heading, theirs);
+            let mut moved = driver;
+            moved.car.offset += across * apart / 2.0;
+            moved.s += f64::from(along.max(0.0) * apart);
+            moved.car.heading = theirs;
+            let closing = (speed - moved.speed).max(0.0);
+            moved.speed += along.max(0.0) * closing * (1.0 + config::CRASH_RESTITUTION) / 2.0;
+            self.car.heading = mine;
+            // Only into room it has: a car the bump would push into another
+            // stays where it is, and the player's car takes the whole push.
+            if self.clear_of_traffic(ctx, *entity, &moved, half) {
+                self.car.offset -= across * apart / 2.0;
+                if let Ok(driver) = ctx.world_mut().query_one_mut::<&mut Driver>(*entity) {
+                    *driver = moved;
+                }
+            } else {
+                self.car.offset -= across * apart;
+                self.s -= f64::from(along.max(0.0) * apart);
+            }
+        }
+        if let Some(side) = rail {
+            let side = if side == Side::Right { 1.0 } else { -1.0 };
+            let off = (self.car.heading * side).max(0.0) * config::CRASH_RAIL_RESTITUTION;
+            self.car.heading = -side * off.max(turn / 2.0);
+        }
+        self.car.wheel = 0.0;
+        if self.bump_cooldown <= 0.0 {
+            // Never below the run's starting speed.
+            self.ramp_lost = (self.ramp_lost + config::CRASH_BUMP_SLOWDOWN).min(self.run_time);
+            self.bump_cooldown = config::CRASH_BUMP_COOLDOWN;
+            if let Some(impact) = self.impact {
+                ctx.audio().play_once(impact, config::CRASH_BUMP_VOLUME);
+            }
+        }
+        self.place_player(ctx);
+    }
+
+    /// Whether the traffic car `entity`, driven by `driver` with body `half`,
+    /// would stand clear of every other traffic car, with
+    /// [`BUMP_ROOM`] to spare.
+    fn clear_of_traffic(
+        &self,
+        ctx: &EngineCtx,
+        entity: Entity,
+        driver: &Driver,
+        half: Vec2,
+    ) -> bool {
+        let at = |driver: &Driver, half: Vec2| {
+            let ahead = (driver.s - self.s) as f32;
+            Footprint::at(driver.car.offset, ahead, half, driver.car.heading)
+        };
+        let me = at(driver, half + Vec2::splat(BUMP_ROOM / 2.0));
+        ctx.world()
+            .query::<(&Driver, &TrafficVariant)>()
+            .iter()
+            .filter(|(other, _)| *other != entity)
+            .filter_map(|(_, (other, variant))| {
+                Some(at(
+                    other,
+                    pick_model(&self.traffic_cars, variant.0)?.footprint,
+                ))
+            })
+            .all(|other| !other.overlaps(&me))
     }
 }
 
@@ -1351,18 +1546,37 @@ impl Game for CarRunner {
         // Then stream ahead / despawn behind, with the player as the focus.
         self.stream_road(ctx, false);
 
-        // Collision → crash: touching a guardrail or a traffic car ends the run,
-        // and the crash plays out before the game-over screen. The test runs
-        // after the player moves and before traffic does, so a crash is always
-        // the player driving into traffic: traffic never moves into the player
-        // ([`crate::traffic`]).
+        // Collision → crash or bump: a hit on a guardrail or a traffic car as
+        // hard as `CRASH_MAGNITUDE` ends the run, and the crash plays out before
+        // the game-over screen; a softer one bumps the cars apart and the run
+        // goes on, slower. The test runs after the player moves and before
+        // traffic does, so a hit is always the player driving into traffic:
+        // traffic never moves into the player ([`crate::traffic`]).
         //
         // Nothing follows: the score needs no stdout milestone, because
         // the HUD draws it live on screen every frame.
-        let hit = self.obstacles_hit(ctx);
-        if step.scraping.is_some() || !hit.is_empty() {
-            self.crash(ctx, before, speed, &hit);
+        self.bump_cooldown = (self.bump_cooldown - dt).max(0.0);
+        let touches = self.touches(ctx, speed);
+        let rail = step.scraping;
+        let hardest = touches
+            .iter()
+            .map(|(_, touch)| {
+                magnitude(
+                    speed,
+                    Struck::Car {
+                        square: touch.square,
+                    },
+                )
+            })
+            .chain(rail.map(|_| magnitude(speed, Struck::Rail)))
+            .fold(0.0, f32::max);
+        if hardest >= config::CRASH_MAGNITUDE {
+            let hit: Vec<Entity> = touches.iter().map(|(entity, _)| *entity).collect();
+            self.crash(ctx, before, speed, &hit, hardest - config::CRASH_MAGNITUDE);
             return;
+        }
+        if rail.is_some() || !touches.is_empty() {
+            self.bump(ctx, speed, rail, &touches);
         }
 
         // Then the traffic drives.
@@ -2175,6 +2389,19 @@ mod tests {
             .collect()
     }
 
+    /// [`traffic_footprints`] of the traffic cars still driving: not in a
+    /// crash.
+    fn driving_footprints(game: &CarRunner, h: &Headless, margin: f32) -> Vec<Footprint> {
+        h.world()
+            .query::<(&TransformComponent, &TrafficVariant, &Driver)>()
+            .iter()
+            .filter(|(_, (_, _, driver))| !driver.wrecked)
+            .map(|(_, (t, variant, _))| {
+                world_footprint(&t.transform, game.traffic_cars[variant.0].footprint, margin)
+            })
+            .collect()
+    }
+
     /// The player's footprint in the world, from its transform.
     fn player_footprint_in_world(game: &CarRunner, h: &Headless) -> Footprint {
         let player = game.player.expect("the player spawned in init");
@@ -2187,13 +2414,14 @@ mod tests {
         world_footprint(&t, game.player_car.footprint, 0.0)
     }
 
-    /// Whether the player's car is against a guardrail: its body as far
-    /// across the road as the rail lets it reach.
-    fn at_a_rail(game: &CarRunner) -> bool {
+    /// Whether the player's car is within `by` of a guardrail: its body that
+    /// near as far across the road as the rail lets it reach.
+    fn near_a_rail(game: &CarRunner, by: f32) -> bool {
         let half = game.player_car.footprint;
         let (sin, cos) = game.car.heading.sin_cos();
         let reach = half.x * cos + half.y * sin.abs();
-        game.car.offset.abs() + reach >= config::GUARDRAIL_X - config::GUARDRAIL_POST_HALF - 1e-3
+        game.car.offset.abs() + reach
+            >= config::GUARDRAIL_X - config::GUARDRAIL_POST_HALF - by - 1e-3
     }
 
     fn traffic(h: &Headless) -> Vec<(Entity, Vec3, usize, Driver)> {
@@ -2255,8 +2483,12 @@ mod tests {
                 crashes += 1;
             }
             was = game.state;
-            for (i, a) in footprints.iter().enumerate() {
-                for b in &footprints[i + 1..] {
+            // The cars in a crash are the wreck's to keep apart: a tipped
+            // car's transform is not over its centre, and one in the air passes
+            // over the others.
+            let driving = driving_footprints(game, h, -FRAME_SLACK);
+            for (i, a) in driving.iter().enumerate() {
+                for b in &driving[i + 1..] {
                     assert!(!a.overlaps(b), "two traffic cars touched");
                 }
             }
@@ -2732,14 +2964,17 @@ mod tests {
             if game.rebased_last_step {
                 rebases += 1;
             }
-            if playing && game.state == GameState::GameOver {
+            if playing && game.state == GameState::Crashing {
+                // The crash starts from where the car was before the step that
+                // touched: within one step's travel of what it hit.
                 crashes += 1;
+                let travel = game.current_speed() * stickshift_core::FIXED_DT;
                 let player = player_footprint_in_world(&game, &h);
-                let touching = traffic_footprints(&game, &h, FRAME_SLACK)
+                let touching = traffic_footprints(&game, &h, FRAME_SLACK + travel)
                     .iter()
                     .any(|car| car.overlaps(&player));
                 assert!(
-                    touching || at_a_rail(&game),
+                    touching || near_a_rail(&game, travel),
                     "the run ended at step {step} (at {:.1}, speed {:.1}, {rebases} rebases \
                      so far) with no car touching the player and the car off the rails",
                     game.s,
@@ -3397,13 +3632,183 @@ mod tests {
         );
     }
 
-    #[test]
-    fn touching_a_guardrail_crashes_off_it_and_ends_the_run() {
-        // Steer hard right from the start: the car runs into the right-hand rail,
-        // and the crash begins there with no traffic involved. The rail stops the
-        // car and it bounces back off, and once it has come to rest the run is
-        // over.
+    /// Move every traffic car far down the road, out of the way.
+    fn clear_traffic(game: &CarRunner, h: &Headless) {
+        for (i, (_, driver)) in h.world().query::<&mut Driver>().iter().enumerate() {
+            driver.s = game.s + 5_000.0 + 10.0 * i as f64;
+        }
+    }
+
+    /// Leave one traffic car, `ahead` of the player along the road in the
+    /// middle of its lane, cruising at `speed` (for the player's speed now)
+    /// and staying in its lane; the rest out of the way. Returns it and its body's half width and length.
+    fn one_car(game: &CarRunner, h: &Headless, ahead: f64, speed: f32) -> (Entity, Vec2) {
+        clear_traffic(game, h);
+        let mut query = h.world().query::<(&mut Driver, &TrafficVariant)>();
+        let (entity, (driver, variant)) = query.iter().next().expect("traffic streamed in");
+        driver.s = game.s + ahead;
+        driver.keep_lane(60.0);
+        driver.bias = 0.0;
+        driver.car = CarState {
+            offset: driver.line(driver.lane),
+            ..CarState::default()
+        };
+        driver.speed = speed;
+        driver.share = speed / game.current_speed();
+        (entity, game.traffic_cars[variant.0].footprint)
+    }
+
+    /// The traffic car `entity`'s driver.
+    fn driver_of(h: &Headless, entity: Entity) -> Driver {
+        (*h.world().get::<&Driver>(entity).expect("a traffic car")).clone()
+    }
+
+    /// At `run_time` seconds into a run, put one traffic car beside the
+    /// player's car, a hair apart, with the player's already turned into its
+    /// side and steering on into it, for up to a second: until the cars touch.
+    /// (Traffic stops dead rather than move into the player, so a slower
+    /// swerve would leave it behind.) Returns the game, the car, and the side
+    /// it is on (`1` to the right).
+    fn swipe(run_time: f32) -> (CarRunner, Headless, Entity, f32) {
         let (mut game, mut h) = started();
+        game.run_time = run_time;
+        let speed = game.current_speed();
+        let (car, half) = one_car(&game, &h, 0.0, speed);
+        let x = driver_of(&h, car).car.offset;
+        // Toward the middle of the road from it, so there is room.
+        let side = if x > 0.0 { 1.0 } else { -1.0 };
+        let apart = game.player_car.footprint.x + half.x + 0.02;
+        game.car = CarState {
+            offset: x - side * apart,
+            heading: side * 0.1,
+            wheel: side,
+        };
+        let key = if side > 0.0 { Key::Right } else { Key::Left };
+        h.input_mut().press_key(key);
+        for _ in 0..60 {
+            h.run(&mut game, 1);
+            if game.state != GameState::Playing || game.bump_cooldown > 0.0 {
+                break;
+            }
+        }
+        h.input_mut().release_key(key);
+        (game, h, car, side)
+    }
+
+    #[test]
+    fn early_on_a_glancing_hit_bumps_the_cars_apart_and_the_run_goes_on_slower() {
+        // Ten seconds in, a side swipe is under the crash's magnitude: the cars
+        // bump apart, each turned away from the other, and the run goes on at
+        // a lower speed.
+        let (mut game, mut h, car, side) = swipe(10.0);
+        assert_eq!(game.state, GameState::Playing, "the run goes on");
+        assert!(game.bump_cooldown > 0.0, "the cars touched");
+        assert!(
+            game.car.heading * side < 0.0,
+            "the player's car turned away: {:.3}",
+            game.car.heading
+        );
+        assert!(
+            driver_of(&h, car).car.heading * side > 0.0,
+            "and the car it hit, the other way"
+        );
+        let unbumped =
+            config::SPEED * config::SPEED_RAMP.powf(game.run_time / config::SPEED_RAMP_SECONDS);
+        assert!(
+            game.current_speed() < unbumped * 0.95,
+            "the run lost speed: {:.2} against {unbumped:.2}",
+            game.current_speed()
+        );
+        // And they come apart: the run carries on.
+        for _ in 0..60 {
+            h.run(&mut game, 1);
+            assert_eq!(game.state, GameState::Playing, "nothing left touching");
+        }
+    }
+
+    #[test]
+    fn once_the_run_has_picked_up_speed_a_glancing_hit_crashes() {
+        let (game, _h, _, _) = swipe(25.0);
+        assert_eq!(game.state, GameState::Crashing, "a side swipe at speed");
+        let wreck = game.wreck.as_ref().expect("a crash is playing out");
+        assert_eq!(wreck.cars.len(), 2, "the player's car and the car it hit");
+    }
+
+    #[test]
+    fn a_square_hit_ends_the_run_even_at_the_start() {
+        let (mut game, mut h) = started();
+        let speed = game.current_speed();
+        let (car, half) = one_car(&game, &h, 0.0, speed * 0.4);
+        // Just behind it, in its tracks.
+        let ahead = f64::from(game.player_car.footprint.y + half.y) + 0.3;
+        {
+            let mut driver = h.world().get::<&mut Driver>(car).expect("a traffic car");
+            driver.s = game.s + ahead;
+            game.car.offset = driver.car.offset;
+        }
+        for _ in 0..60 {
+            h.run(&mut game, 1);
+            if game.state != GameState::Playing {
+                break;
+            }
+        }
+        assert_eq!(game.state, GameState::Crashing, "nose to tail ends the run");
+        assert_eq!(game.wreck.as_ref().map(|w| w.cars.len()), Some(2));
+    }
+
+    /// How far across the road the player's car's body reaches: its centre,
+    /// plus its corner turned toward the rail.
+    fn reach(game: &CarRunner) -> f32 {
+        let half = game.player_car.footprint;
+        let (sin, cos) = game.car.heading.sin_cos();
+        game.car.offset.abs() + half.x * cos + half.y * sin.abs()
+    }
+
+    #[test]
+    fn early_on_a_guardrail_turns_the_car_back_and_the_run_goes_on_slower() {
+        // Steer hard right, ten seconds in, and hold it: the car runs into the
+        // right-hand rail, which turns it back off every time, and the run goes
+        // on, slower for it, though never slower than it started.
+        let (mut game, mut h) = started();
+        game.run_time = 10.0;
+        clear_traffic(&game, &h);
+        let face = config::GUARDRAIL_X - config::GUARDRAIL_POST_HALF;
+        let (mut deepest, mut bumps, mut was) = (0.0f32, 0, 0.0);
+        h.input_mut().press_key(Key::Right);
+        for _ in 0..300 {
+            h.run(&mut game, 1);
+            assert_eq!(game.state, GameState::Playing, "the run goes on");
+            deepest = deepest.max(reach(&game));
+            bumps += usize::from(game.bump_cooldown > was);
+            was = game.bump_cooldown;
+        }
+        h.input_mut().release_key(Key::Right);
+        assert!(deepest > face - 0.05, "reached the rail: {deepest}");
+        assert!(deepest < face + 0.01, "never through it: {deepest}");
+        assert!(bumps >= 2, "turned back off it, again and again: {bumps}");
+        let unbumped =
+            config::SPEED * config::SPEED_RAMP.powf(game.run_time / config::SPEED_RAMP_SECONDS);
+        assert!(
+            game.current_speed() < unbumped * 0.9,
+            "slower for it: {:.2} against {unbumped:.2}",
+            game.current_speed()
+        );
+        assert!(
+            game.current_speed() >= config::SPEED - 1e-3,
+            "but never slower than the start"
+        );
+        h.run(&mut game, 60);
+        assert!(reach(&game) < face - 0.1, "let go, it comes off the rail");
+    }
+
+    #[test]
+    fn at_speed_a_guardrail_crashes_the_car_off_it_and_ends_the_run() {
+        // A minute in, steer hard right: the car runs into the right-hand rail,
+        // and the crash begins there with no traffic involved. The rail stops
+        // the car, and once it has come to rest the run is over.
+        let (mut game, mut h) = started();
+        game.run_time = 60.0;
+        clear_traffic(&game, &h);
         h.input_mut().press_key(Key::Right);
         for _ in 0..600 {
             h.run(&mut game, 1);
@@ -3415,28 +3820,13 @@ mod tests {
         assert_eq!(game.state, GameState::Crashing, "the rail ended the run");
         let wreck = game.wreck.as_ref().expect("a crash is playing out");
         assert_eq!(wreck.cars.len(), 1, "the player's car alone");
-        let player = player_footprint_in_world(&game, &h);
-        assert!(
-            !traffic_footprints(&game, &h, -FRAME_SLACK)
-                .iter()
-                .any(|car| car.overlaps(&player)),
-            "no traffic car touched"
-        );
 
-        // How far across the road the car's body reaches: its centre, plus its
-        // corner turned toward the rail.
-        let half = game.player_car.footprint;
-        let reach = |car: &CarState| {
-            let (sin, cos) = car.heading.sin_cos();
-            car.offset + half.x * cos + half.y * sin.abs()
-        };
         let face = config::GUARDRAIL_X - config::GUARDRAIL_POST_HALF;
-        let (mut deepest, mut furthest, mut frames) = (0.0f32, 0.0f32, 0);
+        let (mut deepest, mut frames) = (0.0f32, 0);
         while game.state == GameState::Crashing {
             h.run(&mut game, 1);
             frames += 1;
-            deepest = deepest.max(reach(&game.car));
-            furthest = furthest.max(game.car.offset);
+            deepest = deepest.max(reach(&game));
         }
         assert_eq!(game.state, GameState::GameOver);
         let seconds = frames as f32 * stickshift_core::FIXED_DT;
@@ -3446,13 +3836,66 @@ mod tests {
         );
         assert!(deepest > face - 0.05, "reached the rail: {deepest}");
         assert!(deepest < face + 0.01, "never through it: {deepest}");
-        // Hit at an angle, the rail turns the car along it as it pushes it back:
-        // it comes to rest clear of the rail, not against it.
-        assert!(
-            reach(&game.car) < face - 0.1,
-            "came off the rail: reaches {} at rest (centre at most {furthest})",
-            reach(&game.car)
-        );
+    }
+
+    #[test]
+    fn a_crash_at_speed_throws_the_cars_up_and_tips_them_over() {
+        // A minute in, into the back of a slow car: both are thrown up off the
+        // road and tip over, drawn so, and the camera keeps watching the
+        // player's car in the air.
+        let (mut game, mut h) = started();
+        game.run_time = 60.0;
+        let speed = game.current_speed();
+        let (car, half) = one_car(&game, &h, 0.0, speed * 0.4);
+        let ahead = f64::from(game.player_car.footprint.y + half.y) + 0.5;
+        {
+            let mut driver = h.world().get::<&mut Driver>(car).expect("a traffic car");
+            driver.s = game.s + ahead;
+            game.car.offset = driver.car.offset + 0.3;
+        }
+        for _ in 0..60 {
+            h.run(&mut game, 1);
+            if game.state != GameState::Playing {
+                break;
+            }
+        }
+        assert_eq!(game.state, GameState::Crashing);
+        let player = game.player.expect("spawned");
+        let (mut highest, mut tipped) = ([0.0f32; 2], [0.0f32; 2]);
+        while game.state == GameState::Crashing {
+            h.run(&mut game, 1);
+            for (i, entity) in [player, car].into_iter().enumerate() {
+                let t = h
+                    .world()
+                    .get::<&TransformComponent>(entity)
+                    .expect("drawn")
+                    .transform;
+                highest[i] = highest[i].max(t.position.y - config::PLAYER_Y);
+                tipped[i] = tipped[i].max((t.rotation * Vec3::Y).angle_between(Vec3::Y));
+            }
+            let lifted = game
+                .wreck
+                .as_ref()
+                .and_then(Wreck::player)
+                .map_or(0.0, Wrecked::lifted);
+            let look = game.player_position() + Vec3::Y * (config::CHASE_LOOK_AT_HEIGHT + lifted);
+            assert!(h.camera().target().distance(look) < 3.0, "watching the car");
+        }
+        for (who, (high, tip)) in ["the player's car", "the car it hit"]
+            .iter()
+            .zip(highest.into_iter().zip(tipped))
+        {
+            assert!(high > 0.5, "{who} thrown up: {high:.2}");
+            assert!(tip > 0.5, "{who} tipped over: {tip:.2} rad");
+        }
+        let wreck = game.wreck.as_ref().expect("the wreck stands at game over");
+        for car in wreck.cars.iter().filter(|car| !car.moving()) {
+            assert!(
+                car.low().abs() < 0.05,
+                "at rest on the road: {:.3}",
+                car.low()
+            );
+        }
     }
 
     #[test]
@@ -3583,7 +4026,12 @@ mod tests {
             let now = h.camera().position();
             moves.push(now.distance(last));
             last = now;
-            let look = game.player_position() + Vec3::Y * config::CHASE_LOOK_AT_HEIGHT;
+            let lifted = game
+                .wreck
+                .as_ref()
+                .and_then(Wreck::player)
+                .map_or(0.0, Wrecked::lifted);
+            let look = game.player_position() + Vec3::Y * (config::CHASE_LOOK_AT_HEIGHT + lifted);
             assert!(
                 h.camera().target().distance(look) < 3.0,
                 "looking at the car ({:.2} off)",
