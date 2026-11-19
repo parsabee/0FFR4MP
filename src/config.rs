@@ -117,9 +117,13 @@ pub(crate) const CRASH_BUMP_SLOWDOWN: f32 = 4.0;
 /// did, so a car grinding along a rail or another car pays twice a second, not
 /// every step it touches.
 pub(crate) const CRASH_BUMP_COOLDOWN: f32 = 0.5;
-/// The impact sound's volume for a bump: 9 dB under a crash's
-/// ([`IMPACT_VOLUME`]).
-pub(crate) const CRASH_BUMP_VOLUME: Volume = Volume(-12.0);
+/// Crash magnitudes ([`crate::crash::magnitude`], from [`CRASH_MAGNITUDE`] up)
+/// at which a crash counts as **medium** and as **high**. A low crash leaves the
+/// car steaming, a medium one smoking black, a high one smoking and on fire; a
+/// low one sounds a crunch ([`CRASH_LOW_ASSET`]), the rest a smash. A square
+/// hit reaches them at speed 20 and 32: about 19 and 43 seconds into a run, or
+/// with the boost on, from the start and from about 7 seconds in.
+pub(crate) const CRASH_TIERS: [f32; 2] = [20.0, 32.0];
 /// How much harder a crash is the harder it hits: every unit of magnitude over
 /// [`CRASH_MAGNITUDE`] adds this much shove, in world units per second, to the
 /// first impact, on top of the physics of it. So at speed the cars are thrown
@@ -275,6 +279,48 @@ pub(crate) const SKID_COLOR: [[f32; 4]; 2] = [[0.02, 0.02, 0.02, 0.35], [0.02, 0
 pub(crate) const SKID_HEIGHT: f32 = 0.015;
 /// How far in from the car's sides its rear tyres are, in world units.
 pub(crate) const TYRE_INSET: f32 = 0.18;
+
+// ---------------------------------------------------------------------------
+// Wreck effects (the engine's GPU particles; see `game.rs`)
+// ---------------------------------------------------------------------------
+//
+// After a crash the player's car steams, smokes or burns, by how hard it was
+// ([`CRASH_TIERS`]), from under its bonnet, for as long as the wreck stands.
+
+/// Where the bonnet is, as shares of the car's half length (forward of its
+/// middle) and of its height (up from its underside).
+pub(crate) const WRECK_BONNET: [f32; 2] = [0.55, 0.75];
+/// Steam off a low crash: wisps of white, rising, drifting and thinning.
+pub(crate) const STEAM_RATE: f32 = 34.0;
+/// ...each lasting this long, in seconds...
+pub(crate) const STEAM_LIFETIME: [f32; 2] = [1.0, 2.0];
+/// ...this big across at its start and its end...
+pub(crate) const STEAM_SIZE: [f32; 2] = [0.4, 1.8];
+/// ...and this colour, linear RGBA, at its start and its end.
+pub(crate) const STEAM_COLOR: [[f32; 4]; 2] = [[0.9, 0.9, 0.93, 0.55], [0.95, 0.95, 1.0, 0.0]];
+/// Black smoke off a medium or high crash: thick, rising, billowing.
+pub(crate) const WRECK_SMOKE_RATE: f32 = 32.0;
+/// ...each puff lasting this long...
+pub(crate) const WRECK_SMOKE_LIFETIME: [f32; 2] = [2.0, 3.5];
+/// ...this big across...
+pub(crate) const WRECK_SMOKE_SIZE: [f32; 2] = [0.5, 3.2];
+/// ...and this colour. Very dark: the frame's tone curve lifts it, and much
+/// above this it reads grey on the asphalt.
+pub(crate) const WRECK_SMOKE_COLOR: [[f32; 4]; 2] =
+    [[0.012, 0.012, 0.012, 0.85], [0.035, 0.035, 0.035, 0.0]];
+/// How far above the flames a burning wreck's smoke starts. Smoke is drawn
+/// after flames (alpha particles after additive ones), so smoke started among
+/// them would hide them.
+pub(crate) const WRECK_SMOKE_OVER_FLAMES: f32 = 0.9;
+/// Flames off a high crash, under its smoke: quick tongues licking upward.
+pub(crate) const FLAME_RATE: f32 = 90.0;
+/// ...each lasting this long...
+pub(crate) const FLAME_LIFETIME: [f32; 2] = [0.3, 0.7];
+/// ...this big across...
+pub(crate) const FLAME_SIZE: [f32; 2] = [0.6, 0.15];
+/// ...and this colour: orange, cooling to red as it fades. Each is dim, since
+/// they add up where they overlap: much brighter and the fire burns white.
+pub(crate) const FLAME_COLOR: [[f32; 4]; 2] = [[1.3, 0.38, 0.05, 0.8], [0.8, 0.12, 0.01, 0.0]];
 
 // ---------------------------------------------------------------------------
 // The road's curves
@@ -552,9 +598,32 @@ pub(crate) const ROAD_ASSET: &str = "road.gltf";
 /// looped seamlessly for the whole session once a run starts.
 pub(crate) const MUSIC_ASSET: &str = "runner_loop.wav";
 
-/// The committed impact one-shot: a ~2.3 s 16-bit mono PCM WAV, played
-/// once at the moment a run ends.
-pub(crate) const IMPACT_ASSET: &str = "car_crash_impact_only.wav";
+/// The committed traffic ambience: a busy freeway heard from beside it, looped
+/// under the music for the whole session once a run starts.
+pub(crate) const TRAFFIC_ASSET: &str = "traffic_ambience.wav";
+/// The committed engine hum: a car engine at a steady cruise, looped under
+/// everything while the car drives.
+pub(crate) const ENGINE_HUM_ASSET: &str = "engine_hum.wav";
+/// The committed engine roar: the same engine revving hard, looped and faded in
+/// over the hum while Up is held.
+pub(crate) const ENGINE_ROAR_ASSET: &str = "engine_roar.wav";
+/// The committed tyre chirps: short squeals, one played (in turn) each time Up
+/// is pressed.
+pub(crate) const CHIRP_ASSETS: &[&str] =
+    &["tyre_chirp_1.wav", "tyre_chirp_2.wav", "tyre_chirp_3.wav"];
+/// The committed tyre skids: longer squeals, one played (in turn) as the tyres
+/// start laying marks.
+pub(crate) const SKID_ASSETS: &[&str] = &["tyre_skid_1.wav", "tyre_skid_2.wav", "tyre_skid_3.wav"];
+/// The committed horns: one honked (in turn) by a traffic car the player's
+/// passes within [`NEAR_MISS_GAP`].
+pub(crate) const HORN_ASSETS: &[&str] = &["horn_1.wav", "horn_2.wav", "horn_3.wav"];
+/// The committed bump: a dull knock, played as a hit bumps the cars apart
+/// without a crash.
+pub(crate) const BUMP_ASSET: &str = "bump.wav";
+/// The committed crash for a low crash ([`CRASH_TIERS`]): a crunch.
+pub(crate) const CRASH_LOW_ASSET: &str = "crash_low.wav";
+/// The committed crash for a medium or high one: a violent smash.
+pub(crate) const CRASH_HIGH_ASSET: &str = "crash_high.wav";
 
 // ---------------------------------------------------------------------------
 // Buildings
@@ -1099,31 +1168,57 @@ const _: () = assert!(NIGHT_LIGHT_FADE_END < SPAWN_AHEAD);
 // ---------------------------------------------------------------------------
 //
 // Levels are in **decibels relative to each file's own recorded level**
-// (`stickshift_core::Volume`), which is why they are all negative: both committed WAVs
-// are mastered close to full scale, and the mix is built by trimming down from
+// (`stickshift_core::Volume`), which is why none is above zero: every committed WAV
+// is mastered close to full scale, and the mix is built by trimming down from
 // there rather than by pushing anything up. The engine knows nothing about which
 // sound is which — it takes a handle and a level — so the whole mixing policy is
-// these three numbers.
+// these numbers. Every sound file is peak-normalised as it is committed, so a
+// level here is how far under full scale it plays.
 
 /// Master level everything is mixed through.
 ///
-/// A little headroom: the music bed and an impact land on top of each other at the
+/// A little headroom: the beds and a crash land on top of each other at the
 /// exact moment a run ends, and two near-full-scale sources summing is precisely
 /// when a mix clips. Trimming the master (rather than each source) keeps the
 /// relative balance below intact.
 pub(crate) const MASTER_VOLUME: Volume = Volume(-3.0);
 
-/// The looping music, well **under** the impact.
+/// The looping music, well **under** the crashes.
 ///
-/// ~11 dB below [`IMPACT_VOLUME`] — enough that the effect cuts through a busy
+/// ~11 dB below [`CRASH_LOW_VOLUME`] — enough that the effect cuts through a busy
 /// loop instead of fighting it, and that the music reads as a bed rather than the
 /// thing you are listening to. The raw file is mastered hot (it is a finished
 /// track, not a game asset), so this is a big trim by design.
 pub(crate) const MUSIC_VOLUME: Volume = Volume(-14.0);
 
-/// The impact one-shot — the loudest thing in the mix.
-///
-/// It is the only *audible* signal that a run just ended, so it must land clearly
-/// over the music. Still trimmed a touch from the recorded level so that it plus
-/// the bed stays inside the master's headroom.
-pub(crate) const IMPACT_VOLUME: Volume = Volume(-3.0);
+/// A low crash — with the high one, the loudest things in the mix. A crash is
+/// the only *audible* signal that a run just ended, so it lands clearly over
+/// the music; still trimmed a touch so that it plus the beds stay inside the
+/// master's headroom.
+pub(crate) const CRASH_LOW_VOLUME: Volume = Volume(-3.0);
+/// A medium or high crash: untrimmed. Its file spreads its energy over a longer
+/// pile-up than the low one's single crunch, so at full scale it still lands
+/// only a little louder.
+pub(crate) const CRASH_HIGH_VOLUME: Volume = Volume(0.0);
+/// A bump: clearly heard, well under a crash.
+pub(crate) const BUMP_VOLUME: Volume = Volume(-9.0);
+/// The traffic ambience: noticeable, but about 11 dB under the music (its file
+/// is a few dB quieter on average than the music's for the same peak).
+pub(crate) const TRAFFIC_VOLUME: Volume = Volume(-22.0);
+/// The engine hum: soft, but noticeable, about as far under the music as the
+/// traffic.
+pub(crate) const ENGINE_HUM_VOLUME: Volume = Volume(-24.0);
+/// The engine roar while Up is held: clearly over the hum, nearly as loud as
+/// the music.
+pub(crate) const ENGINE_ROAR_VOLUME: Volume = Volume(-16.0);
+/// Seconds the roar takes to come up when Up is pressed, and to die away when
+/// it is let go.
+pub(crate) const ENGINE_ROAR_FADE: (f32, f32) = (0.25, 0.6);
+/// Seconds the engine takes to die away in a crash.
+pub(crate) const ENGINE_STOP_FADE: f32 = 0.4;
+/// A tyre chirp as Up is pressed: a little over the music.
+pub(crate) const CHIRP_VOLUME: Volume = Volume(-14.0);
+/// A tyre skid as the marks begin: a little over the music.
+pub(crate) const SKID_VOLUME: Volume = Volume(-16.0);
+/// A traffic car's horn: about level with the music, under a crash.
+pub(crate) const HORN_VOLUME: Volume = Volume(-16.0);
