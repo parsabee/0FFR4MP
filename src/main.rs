@@ -34,7 +34,8 @@
 //!
 //! - **Left** — steer left, for as long as it is held.
 //! - **Right** — steer right, for as long as it is held.
-//! - **Space** — start the run from the title screen, and replay after a crash.
+//! - **Space** — start the run from the title screen, skip the rest of a crash,
+//!   and replay after one.
 //!   It is ignored mid-run, so a stray press cannot throw away a good score.
 //! - **Escape** — quit (handled by the engine's windowed entry).
 //! - **Graphics menu** (menu bar) — shadows, shadow distance, draw distance,
@@ -64,6 +65,8 @@
 //!   its first ten minutes of driving.
 //! - [`game`] — [`game::CarRunner`], the [`stickshift_core::Game`] implementation:
 //!   steering input, scoring, streaming, collision.
+//! - [`crash`] — crashes: the cars in one as boxes with mass, spin and tyres,
+//!   played out until they come to rest.
 //! - [`traffic`] — traffic that drives: each car's speed, following, lane
 //!   changes, blinkers and brake lights, and the rule that it never moves into
 //!   the player.
@@ -102,6 +105,7 @@ mod assets;
 mod city;
 mod components;
 mod config;
+mod crash;
 mod daytime;
 mod game;
 mod hud;

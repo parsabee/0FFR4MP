@@ -127,6 +127,9 @@ pub(crate) struct Driver {
     pub(crate) bias: f32,
     /// Half its car's width, which sets how near an edge its place can be.
     pub(crate) half_width: f32,
+    /// Whether its car is in a crash ([`crate::crash`]): the wreck moves it
+    /// then, not its driver.
+    pub(crate) wrecked: bool,
     /// Whether it signals before changing lanes (three drivers in four).
     pub(crate) signals: bool,
     /// A lane change it is signalling for: the lane, and the seconds until it
@@ -240,6 +243,7 @@ impl Driver {
             from: lane,
             bias,
             half_width,
+            wrecked: false,
             signals,
             pending: None,
             blinking: 0.0,
@@ -274,6 +278,11 @@ impl Driver {
         } else {
             Side::Left
         })
+    }
+
+    /// Light its brake lights: a driver in a crash stands on the brakes.
+    pub(crate) fn hold_brakes(&mut self) {
+        self.braking = BRAKE_LIGHT_HOLD;
     }
 
     /// Whether it is moving over into its lane.
@@ -457,10 +466,11 @@ fn beside(lane: usize) -> impl Iterator<Item = usize> {
 }
 
 /// Drive every one of `cars` one step of `dt` seconds, with the `player`
-/// (already moved this step) driving at its `speed`. The cars are driven
-/// front to back, each against where the others stand by then; a car whose
-/// step would touch the player or another car stays where it is.
-pub(crate) fn drive(cars: &mut [Car], player: &Body, dt: f32) {
+/// (already moved this step) driving at its `speed`, among `obstacles` (the
+/// cars in a crash, which traffic brakes for like any car stopped ahead). The
+/// cars are driven front to back, each against where the others stand by then;
+/// a car whose step would touch the player or another car stays where it is.
+pub(crate) fn drive(cars: &mut [Car], player: &Body, obstacles: &[Body], dt: f32) {
     cars.sort_by(|a, b| a.body.at.y.total_cmp(&b.body.at.y));
     for i in 0..cars.len() {
         let others: Vec<Body> = cars
@@ -468,6 +478,7 @@ pub(crate) fn drive(cars: &mut [Car], player: &Body, dt: f32) {
             .enumerate()
             .filter(|(j, _)| *j != i)
             .map(|(_, car)| car.body)
+            .chain(obstacles.iter().copied())
             .collect();
         let car = &mut cars[i];
         decide(&mut car.driver, &car.body, &others, player, dt);
@@ -684,7 +695,7 @@ mod tests {
         let mut cars = vec![car(1, -50.0, 0.6, true, 0.0)];
         let player = player_far_behind(20.0);
         for _ in 0..(20.0 / FIXED_DT) as usize {
-            drive(&mut cars, &player, FIXED_DT);
+            drive(&mut cars, &player, &[], FIXED_DT);
         }
         assert!(
             (cars[0].driver.speed - 12.0).abs() < 0.2,
@@ -710,7 +721,7 @@ mod tests {
         let mut least = f32::INFINITY;
         let mut braked = false;
         for _ in 0..(15.0 / FIXED_DT) as usize {
-            drive(&mut cars, &player, FIXED_DT);
+            drive(&mut cars, &player, &[], FIXED_DT);
             let lead = cars
                 .iter()
                 .find(|c| c.driver.share == 0.4 && c.driver.lane == 1)
@@ -735,7 +746,7 @@ mod tests {
         ];
         let mut passed = false;
         for _ in 0..(10.0 / FIXED_DT) as usize {
-            drive(&mut cars, &player, FIXED_DT);
+            drive(&mut cars, &player, &[], FIXED_DT);
             let fast = cars.iter().find(|c| c.driver.share == 0.8).unwrap();
             let slow = cars.iter().find(|c| c.driver.share == 0.4).unwrap();
             passed |= fast.body.at.y < slow.body.at.y - 5.0;
@@ -754,7 +765,7 @@ mod tests {
         // The player straddles the middle and right lanes' edge, coming up fast.
         let mut player = body(1.5, 20.0, 40.0);
         for _ in 0..(1.0 / FIXED_DT) as usize {
-            drive(&mut cars, &player, FIXED_DT);
+            drive(&mut cars, &player, &[], FIXED_DT);
             player.at.y -= player.speed * FIXED_DT;
             let fast = cars.iter().find(|c| c.driver.share == 0.8).unwrap();
             assert_ne!(fast.driver.lane, 2, "moved into the player's way");
@@ -770,7 +781,7 @@ mod tests {
             cars[0].driver.whim = 0.0;
             for _ in 0..240 {
                 let player = body(x, cars[0].body.at.y, 10.0);
-                drive(&mut cars, &player, FIXED_DT);
+                drive(&mut cars, &player, &[], FIXED_DT);
                 assert!(
                     !cars[0].body.footprint().overlaps(&player.footprint()),
                     "the car stepped into the player beside it at {x}"
@@ -787,7 +798,7 @@ mod tests {
         let mut side = None;
         let mut flashed_off = false;
         for _ in 0..(6.0 / FIXED_DT) as usize {
-            drive(&mut cars, &player, FIXED_DT);
+            drive(&mut cars, &player, &[], FIXED_DT);
             let fast = &cars.iter().find(|c| c.driver.share == 0.8).unwrap().driver;
             if fast.lane == 1 && !fast.moving() {
                 if let Some(s) = fast.signalling() {
@@ -823,7 +834,7 @@ mod tests {
             cars[0].driver.lane = 2;
             let (mut most, mut furthest, mut settled) = (0.0f32, 0.0f32, None);
             for frame in 0..(4.0 / FIXED_DT) as usize {
-                drive(&mut cars, &player, FIXED_DT);
+                drive(&mut cars, &player, &[], FIXED_DT);
                 let car = &cars[0].driver.car;
                 most = most.max(car.heading);
                 furthest = furthest.max(car.offset);
@@ -878,7 +889,7 @@ mod tests {
         let mut cars = vec![car(1, -50.0, 0.8, true, 40.0)];
         // The player slows (a fresh run starts at the base speed).
         let player = player_far_behind(14.0);
-        drive(&mut cars, &player, FIXED_DT);
+        drive(&mut cars, &player, &[], FIXED_DT);
         assert!(cars[0].driver.speed <= 14.0);
     }
 
@@ -894,7 +905,7 @@ mod tests {
             }];
             let player = player_far_behind(30.0);
             for _ in 0..(6.0 / FIXED_DT) as usize {
-                drive(&mut cars, &player, FIXED_DT);
+                drive(&mut cars, &player, &[], FIXED_DT);
             }
             let driver = &cars[0].driver;
             assert!(
@@ -962,7 +973,7 @@ mod tests {
         cars[0].driver.bias = 0.8;
         let player = player_far_behind(20.0);
         for _ in 0..(3.0 / FIXED_DT) as usize {
-            drive(&mut cars, &player, FIXED_DT);
+            drive(&mut cars, &player, &[], FIXED_DT);
         }
         let driver = &cars[0].driver;
         assert!(
@@ -976,7 +987,7 @@ mod tests {
 
         cars[0].driver.lane = 0;
         for _ in 0..(4.0 / FIXED_DT) as usize {
-            drive(&mut cars, &player, FIXED_DT);
+            drive(&mut cars, &player, &[], FIXED_DT);
         }
         let driver = &cars[0].driver;
         assert!(
@@ -1004,7 +1015,7 @@ mod tests {
         let mut cars = vec![slow, fast];
         let player = player_far_behind(30.0);
         for _ in 0..(10.0 / FIXED_DT) as usize {
-            drive(&mut cars, &player, FIXED_DT);
+            drive(&mut cars, &player, &[], FIXED_DT);
             let (a, b) = (
                 &cars.iter().find(|c| c.id == 0).unwrap(),
                 &cars.iter().find(|c| c.id == 1).unwrap(),
@@ -1031,7 +1042,7 @@ mod tests {
         for _ in 0..(3.0 / FIXED_DT) as usize {
             let beside = cars[0].driver.line(0) + 2.0 * HALF.x + SIDE_ROOM;
             let player = body(beside, cars[0].body.at.y, 20.0);
-            drive(&mut cars, &player, FIXED_DT);
+            drive(&mut cars, &player, &[], FIXED_DT);
             assert_eq!(cars[0].driver.lane, 0, "set off across the player");
             assert!(!cars[0].body.footprint().overlaps(&player.footprint()));
         }

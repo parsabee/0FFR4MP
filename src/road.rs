@@ -393,6 +393,25 @@ impl Road {
         }
     }
 
+    /// Where a plane point lies on the road: how far along it (`s`) and how far
+    /// across it from the centreline, for a point near the road close to
+    /// `near` along it. The point's foot on the centreline is found by stepping
+    /// along the road by the point's distance ahead of the current guess, which
+    /// closes in at once on a road this gently curved.
+    pub(crate) fn locate(&self, at: DVec2, near: f64) -> (f64, f64) {
+        let mut s = near;
+        for _ in 0..8 {
+            let pose = self.pose(s.clamp(self.start(), self.end()));
+            let ahead = (at - pose.at).dot(direction(pose.theta));
+            s += ahead;
+            if ahead.abs() < 1e-9 {
+                break;
+            }
+        }
+        let pose = self.pose(s.clamp(self.start(), self.end()));
+        (s, (at - pose.at).dot(pose.right()))
+    }
+
     /// The world position of a plane point at height `y`.
     pub(crate) fn world(&self, at: DVec2, y: f32) -> Vec3 {
         (DVec3::new(at.x, f64::from(y), -at.y) + self.shift).as_vec3()
@@ -573,6 +592,19 @@ mod tests {
             (road.plane(after) - pose.at).length() < 1e-3,
             "plane and world round-trip"
         );
+    }
+
+    #[test]
+    fn locate_finds_a_point_along_and_across_the_road() {
+        let road = road_to(8000.0, 1.0);
+        for s in [120.0, 1234.5, 4321.0, 7000.0] {
+            for across in [-5.5f64, -1.0, 0.0, 2.5, 5.5] {
+                let at = road.pose(s).beside(across);
+                let (found, offset) = road.locate(at, s + 7.0);
+                assert!((found - s).abs() < 1e-6, "along at {s}: {found}");
+                assert!((offset - across).abs() < 1e-6, "across at {s}: {offset}");
+            }
+        }
     }
 
     #[test]
