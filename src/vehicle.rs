@@ -99,6 +99,13 @@ impl CarState {
         grip.min(MAX_LOCK)
     }
 
+    /// How fast the car is turning in the world at `speed`, in radians a
+    /// second: positive turning right. Its wheels' turn alone, since the road
+    /// turning under it changes its heading against the road, not in the world.
+    pub(crate) fn turning(&self, speed: f32) -> f32 {
+        speed * (self.wheel * Self::lock(speed)).tan() / WHEELBASE
+    }
+
     /// The car's rotation against the road's direction, about `+Y`. The
     /// world rotation turns this by the road's own heading where the car is.
     #[cfg(test)]

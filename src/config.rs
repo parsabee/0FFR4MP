@@ -57,6 +57,43 @@ pub(crate) const CLEAR_AHEAD: f32 = 10.0;
 pub(crate) const SEED: u64 = 0xC0FF_EE00_1234_5678;
 
 // ---------------------------------------------------------------------------
+// Crashes (see `crash.rs`)
+// ---------------------------------------------------------------------------
+
+/// The longest a crash plays out before the game-over screen, in seconds. It
+/// comes up sooner, [`CRASH_HOLD_SECONDS`] after every car in the wreck has come
+/// to rest. A wreck at top speed rolls to a stop in about this long
+/// ([`CRASH_ROLL_DECEL`]).
+pub(crate) const CRASH_SECONDS: f32 = 3.0;
+/// How long the wreck stands once every car in it has come to rest before the
+/// game-over screen comes up (within [`CRASH_SECONDS`]): a beat to see how it
+/// ended.
+pub(crate) const CRASH_HOLD_SECONDS: f32 = 0.6;
+/// How much of two cars' closing speed bounces back when they meet: a firm,
+/// dead thump rather than a rebound.
+pub(crate) const CRASH_RESTITUTION: f32 = 0.3;
+/// How much of a car's speed into a guardrail bounces back off it.
+pub(crate) const CRASH_RAIL_RESTITUTION: f32 = 0.25;
+/// Friction where cars rub, against each other or a rail: up to this share of
+/// the push between them resists their sliding along each other.
+pub(crate) const CRASH_CONTACT_FRICTION: f32 = 0.4;
+/// How fast a wrecked car slows along its length, in world units per second²:
+/// the driver on the brakes. At top speed it stops in [`CRASH_SECONDS`].
+pub(crate) const CRASH_ROLL_DECEL: f32 = SPEED_MAX / CRASH_SECONDS;
+/// How fast a wrecked car slows sliding sideways, in world units per second²:
+/// tyres scrubbing across the road grip far harder than they roll.
+pub(crate) const CRASH_SLIDE_DECEL: f32 = 24.0;
+/// How fast a wrecked car's spin dies away, in radians per second².
+pub(crate) const CRASH_SPIN_DECEL: f32 = 6.0;
+/// Substeps per fixed step while a crash plays out, so at top speed a car moves
+/// under a fifth of a unit between contact tests.
+pub(crate) const CRASH_SUBSTEPS: u32 = 4;
+/// At the impact the chase camera stops following the car: it drifts on with
+/// the speed it had, slowing with this half-life in seconds, and keeps looking
+/// at the car as the wreck slides away from it.
+pub(crate) const CRASH_CAMERA_HALF_LIFE: f32 = 0.5;
+
+// ---------------------------------------------------------------------------
 // The road's curves
 // ---------------------------------------------------------------------------
 

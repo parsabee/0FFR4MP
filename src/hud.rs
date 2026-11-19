@@ -618,7 +618,8 @@ impl CarRunner {
     /// A full-screen wash first (black on the title, the retiring fade as a run
     /// starts, a dim on game over), then the state's signs: the title badge and
     /// prompts on [`GameState::Ready`], the score plate while
-    /// [`GameState::Playing`], and the game-over plaque, board and replay prompt
+    /// [`GameState::Playing`] and while the crash plays out
+    /// ([`GameState::Crashing`]), and the game-over plaque, board and replay prompt
     /// on [`GameState::GameOver`]. Called from the render pass with the frame
     /// already open.
     pub(crate) fn draw_hud(&self, renderer: &mut dyn Renderer) {
@@ -648,7 +649,7 @@ impl CarRunner {
         //   GameOver — a partial dim that keeps the crashed scene readable behind.
         let wash = match self.state {
             GameState::Ready => Some(HUD_BLACK_COLOR),
-            GameState::Playing => {
+            GameState::Playing | GameState::Crashing => {
                 let alpha = self.fade_alpha();
                 (alpha > 0.0).then(|| {
                     let mut c = HUD_BLACK_COLOR;
@@ -664,7 +665,9 @@ impl CarRunner {
 
         match self.state {
             GameState::Ready => hud.title(&screen, &mut emit),
-            GameState::Playing => hud.score_plate(self.score(), &screen, &mut emit),
+            GameState::Playing | GameState::Crashing => {
+                hud.score_plate(self.score(), &screen, &mut emit)
+            }
             GameState::GameOver => hud.game_over(
                 self.score(),
                 self.best_score(),
