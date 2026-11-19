@@ -18,23 +18,25 @@ path = "src/main.rs"
 # turn it on.
 precompiled-shaders = ["stickshift-render/precompiled-shaders"]
 
-# The engine, Stick Shift Engine, from its repository at one release tag. Every
-# engine crate names the same `tag`; move them together.
+# The engine, Stick Shift Engine, from its repository's `main` branch: the game
+# follows the engine as its changes merge. Cargo.lock pins the exact commit, so a
+# build only moves when `cargo update -p stickshift-core` moves every engine crate
+# together. Every engine crate names the same branch.
 [dependencies]
 clap = { version = "4.5", features = ["derive"] }
-stickshift-assets = { git = "https://github.com/parsabee/StickShiftEngine", tag = "v0.2.2" }
-stickshift-camera = { git = "https://github.com/parsabee/StickShiftEngine", tag = "v0.2.2" }
-stickshift-core = { git = "https://github.com/parsabee/StickShiftEngine", tag = "v0.2.2" }
-stickshift-ecs = { git = "https://github.com/parsabee/StickShiftEngine", tag = "v0.2.2" }
-stickshift-math = { git = "https://github.com/parsabee/StickShiftEngine", tag = "v0.2.2" }
-stickshift-render-api = { git = "https://github.com/parsabee/StickShiftEngine", tag = "v0.2.2" }
-stickshift-scene = { git = "https://github.com/parsabee/StickShiftEngine", tag = "v0.2.2" }
+stickshift-assets = { git = "https://github.com/parsabee/StickShiftEngine", branch = "main" }
+stickshift-camera = { git = "https://github.com/parsabee/StickShiftEngine", branch = "main" }
+stickshift-core = { git = "https://github.com/parsabee/StickShiftEngine", branch = "main" }
+stickshift-ecs = { git = "https://github.com/parsabee/StickShiftEngine", branch = "main" }
+stickshift-math = { git = "https://github.com/parsabee/StickShiftEngine", branch = "main" }
+stickshift-render-api = { git = "https://github.com/parsabee/StickShiftEngine", branch = "main" }
+stickshift-scene = { git = "https://github.com/parsabee/StickShiftEngine", branch = "main" }
 
 # The Metal backend lives below the engine's render seam. Only the game binary
 # depends on `stickshift-render` (and thus `metal`); it constructs the backend and
 # hands it to the engine through a factory.
 [target.'cfg(target_os = "macos")'.dependencies]
-stickshift-render = { git = "https://github.com/parsabee/StickShiftEngine", tag = "v0.2.2" }
+stickshift-render = { git = "https://github.com/parsabee/StickShiftEngine", branch = "main" }
 
 # `image` and `fontdue` are dev-dependencies only: the asset bakers and the GIF
 # recorder use them. The game decodes its embedded PNGs through stickshift-assets.
