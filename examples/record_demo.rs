@@ -7,8 +7,14 @@
 //! rendered image is read back and written out. No window or screen capture is
 //! involved, so it runs from a plain terminal. The tests' autopilot drives
 //! (`src/autopilot.rs`): it keeps to a lane clear of the cars ahead, and steers
-//! into another by holding Left or Right, as a player would.
+//! into another by holding Left or Right, as a player would, and steers
+//! itself round the road's curves.
 //! Traffic is seeded, so the same command records the same frames.
+//!
+//! The clip shows a curve. The session starts as far into the curves' ramp as
+//! they go (`config::CURVE_RAMP_SECONDS`), so the road curves sharply and soon,
+//! and recording starts once the car is about to turn into the first curve
+//! after the opening fade, replaying after any crash along the way.
 //!
 //! ```sh
 //! cargo run --release -p offramp --example record_demo -- <out-dir> [phase]
@@ -49,6 +55,8 @@ mod lighting;
 mod render;
 #[path = "../src/rng.rs"]
 mod rng;
+#[path = "../src/road.rs"]
+mod road;
 #[path = "../src/scenery.rs"]
 mod scenery;
 #[path = "../src/signs.rs"]
@@ -75,9 +83,14 @@ use game::CarRunner;
 /// Rendered frame size, in pixels (the GIF is scaled down from this).
 const WIDTH: u32 = 1280;
 const HEIGHT: u32 = 720;
-/// Simulated frames before recording starts: past the title screen's fade-in,
-/// once the speed has ramped up and traffic is busy.
+/// Simulated frames before recording may start: past the title screen's
+/// fade-in, once the speed has ramped up and traffic is busy.
 const WARM_UP_FRAMES: u32 = 150;
+/// Recording starts once the road this far ahead of the car curves: the car
+/// turns into the curve a second or two into the clip.
+const CURVE_LEAD: f64 = 40.0;
+/// Give up waiting for a curve after this many frames, and record anyway.
+const WARM_UP_LIMIT: u32 = 60 * 90;
 /// Simulated frames to record (at 60 per second): a 4-second loop.
 const RECORD_FRAMES: u32 = 60 * 4;
 /// Keep every `STRIDE`th frame: 60 / 3 = 20 frames per second in the GIF.
@@ -116,18 +129,32 @@ fn main() {
     renderer.resize_surface(WIDTH, HEIGHT, 1.0);
     let mut lp = Loop::new();
     lp.camera.set_aspect_ratio(WIDTH as f32 / HEIGHT as f32);
-    let mut game = CarRunner::new().with_time_of_day(time_of_day);
+    let mut game = CarRunner::new()
+        .with_time_of_day(time_of_day)
+        .with_session_seconds(config::CURVE_RAMP_SECONDS);
     lp.init_once(&mut game, &mut renderer);
 
     let mut pilot = Autopilot::new();
     let mut held: Option<Key> = None;
     let mut written = 0;
     let mut lane_changes = 0;
-    for frame in 0..WARM_UP_FRAMES + RECORD_FRAMES {
-        // Tap Space on the first frame to start the run; after that, hold the
-        // key the autopilot steers with, if any.
+    let mut start: Option<u32> = None;
+    for frame in 0.. {
+        // Start recording once the warm-up is over and a curve is coming up.
+        if start.is_none()
+            && frame >= WARM_UP_FRAMES
+            && game.state == game::GameState::Playing
+            && (game.road.curvature(game.s + CURVE_LEAD) != 0.0 || frame >= WARM_UP_LIMIT)
+        {
+            start = Some(frame);
+        }
+        if start.is_some_and(|start| frame >= start + RECORD_FRAMES) {
+            break;
+        }
+        // Tap Space on the first frame to start the run, and after a crash to
+        // replay; otherwise hold the key the autopilot steers with, if any.
         let lane = pilot.lane();
-        let key = if frame == 0 {
+        let key = if frame == 0 || game.state == game::GameState::GameOver {
             Some(Key::Space)
         } else {
             match pilot.steer(&game, lp.scene.world()) {
@@ -136,7 +163,7 @@ fn main() {
                 _ => None,
             }
         };
-        if frame >= WARM_UP_FRAMES && pilot.lane() != lane {
+        if start.is_some() && pilot.lane() != lane {
             lane_changes += 1;
         }
         if key != held {
@@ -151,8 +178,7 @@ fn main() {
 
         drive_frame(&mut lp, &mut game, &mut renderer, FIXED_DT_DURATION);
 
-        let recording = frame >= WARM_UP_FRAMES;
-        if recording && (frame - WARM_UP_FRAMES).is_multiple_of(STRIDE) {
+        if start.is_some_and(|start| (frame - start).is_multiple_of(STRIDE)) {
             let mut pixels = renderer.read_pixels().expect("an offscreen frame");
             for px in pixels.chunks_exact_mut(4) {
                 px.swap(0, 2); // BGRA -> RGBA

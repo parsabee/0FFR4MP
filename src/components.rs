@@ -13,6 +13,8 @@
 //! A traffic car also carries its [`Driver`](crate::traffic::Driver), which lives
 //! with the traffic code that drives it.
 
+use stickshift_render_api::MeshHandle;
+
 use crate::traffic::Lamps;
 
 /// A game-side ECS marker for an obstacle: a traffic car the player crashes into.
@@ -57,20 +59,37 @@ pub(crate) struct WindowLight(
     pub(crate) f32,
 );
 
-/// A game-side ECS component recording the streaming slot an entity was spawned
-/// for. The roadside buildings carry it, so the far city band knows which slot
-/// the streamed city has reached and starts at the next.
+/// A game-side ECS component recording the lot of road an entity was spawned
+/// for: the stretch of road every [`spawn_interval`] along it, which the game
+/// streams the road in (see `CarRunner::spawn_lot`). The roadside buildings
+/// carry it, so the tests can match each to the building the far city band drew
+/// for its lot before it streamed in.
+///
+/// [`spawn_interval`]: stickshift_scene::StreamingConfig::spawn_interval
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct StreamSlot(
-    /// The slot index (see `stickshift_scene::SpawnCtx::slot`).
+    /// The lot's index: lot `n` is centred `n · spawn_interval` along the road.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) i64,
 );
 
-/// A game-side ECS marker for a streamed guardrail segment, so the
-/// renderer draws it with the shared guardrail mesh and excludes it from the road
-/// pass. Non-colliding decoration.
+/// A game-side ECS marker for a lot's road deck, so the renderer draws it, with
+/// its own [`LotMesh`] and the asphalt texture.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct RoadTag;
+
+/// A game-side ECS marker for a lot's guardrails (both sides), so the renderer
+/// draws them with their own [`LotMesh`]. Non-colliding decoration.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct GuardrailTag;
+
+/// The mesh a lot's road deck or guardrails draw with: built for that lot,
+/// bent along the road's curve there, and freed once the lot falls behind.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct LotMesh(
+    /// The mesh's handle across the render seam.
+    pub(crate) MeshHandle,
+);
 
 /// A game-side ECS marker for a streamed streetlight, so the renderer draws it
 /// with the shared pole and lamp-head meshes and lights the road below its lamp

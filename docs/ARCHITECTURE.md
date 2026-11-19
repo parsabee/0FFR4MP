@@ -22,9 +22,9 @@ The engine owns the loop. A game is any type implementing
 
 | Hook | Called | The demo's implementation |
 |---|---|---|
-| `init(&mut EngineCtx)` | exactly once, before the first `update` | [game.rs:626](../src/game.rs#L643) |
-| `update(&mut EngineCtx, dt)` | 0..N times per frame, `dt` always `FIXED_DT` | [game.rs:775](../src/game.rs#L792) |
-| `render(&mut EngineCtx)` | exactly once per frame, after that frame's updates | [game.rs:906](../src/game.rs#L923) → [render.rs:52](../src/render.rs#L52) |
+| `init(&mut EngineCtx)` | exactly once, before the first `update` | [game.rs:900](../src/game.rs#L900) |
+| `update(&mut EngineCtx, dt)` | 0..N times per frame, `dt` always `FIXED_DT` | [game.rs:1012](../src/game.rs#L1012) |
+| `render(&mut EngineCtx)` | exactly once per frame, after that frame's updates | [game.rs:1134](../src/game.rs#L1134) → [render.rs:55](../src/render.rs#L55) |
 
 [`EngineCtx`](https://github.com/parsabee/StickShiftEngine/blob/v0.2.2/crates/stickshift-core/src/context.rs#L89) is the only channel into the engine. It
 is built fresh by the driver for each hook call and dropped immediately after, so a game cannot
@@ -38,7 +38,8 @@ is no accessor for a window, a platform handle, a Metal device, or game state �
 **What the engine owns.** The event loop and the clock; the `Scene` (ECS `World` + streaming
 bookkeeping); the `Camera`; input collection; the render backend; the frame cadence.
 The demo's own struct holds none of these — see the field list on
-[`CarRunner`](../src/game.rs#L60): it holds the car's state, travel, score, best, PRNG,
+[`CarRunner`](../src/game.rs#L74): it holds the car's state, how far along the road it is and
+the road itself, score, best, PRNG,
 game state, and the resource *handles* it created in `init`. That is all.
 
 **What the game owns.** Its rules and its vocabulary. Lanes, obstacles, score, the state machine,
@@ -50,7 +51,7 @@ the car's handling, the traffic's driving, the collision test, the difficulty ra
 renderer. The *game binary* does: `main.rs` calls
 [`run_with_backend`](https://github.com/parsabee/StickShiftEngine/blob/v0.2.2/crates/stickshift-core/src/app.rs#L158) with a factory closure that builds a
 `stickshift_render::MetalRenderer` and boxes it as `dyn Renderer`
-([main.rs:185](../src/main.rs#L185)). `metal` therefore reaches the process
+([main.rs:189](../src/main.rs#L189)). `metal` therefore reaches the process
 through `stickshift-render` and the game binary only, never through `stickshift-core` (ARCHITECTURE §2).
 The `stickshift-render` dependency is even `cfg`-gated to macOS in
 [Cargo.toml](../Cargo.toml#L36).
@@ -98,94 +99,154 @@ same frames, on any machine, with or without a GPU.
 ### Driving the car
 
 Each `Playing` step, `update` reads the steering keys **held**, not pressed
-([`steering`](../src/game.rs#L281): `Left` is `-1`, `Right` is `1`, both or neither `0`), and advances
-the car one fixed step through [`CarState::step`](../src/vehicle.rs#L106). That is a kinematic
+([`steering`](../src/game.rs#L386): `Left` is `-1`, `Right` is `1`, both or neither `0`), and advances
+the car one fixed step through [`CarState::step`](../src/vehicle.rs#L114). That is a kinematic
 bicycle model in game code ([vehicle.rs](../src/vehicle.rs)): the car goes where its front wheels
 point. Turned by `δ`, the wheels turn the car at `v · tan δ / L`, and its heading splits the speed
 into progress down the road and drift across it. Three limits make it handle like a car:
 
 - the wheels turn to full lock over `STEER_RAMP_SECONDS` (0.12 s), not at once;
-- grip caps the lock ([`lock`](../src/vehicle.rs#L91)), so the sideways acceleration never passes
+- grip caps the lock ([`lock`](../src/vehicle.rs#L96)), so the sideways acceleration never passes
   `GRIP`. Full lock narrows as the car speeds up, and crossing a lane takes about half a second at
   any speed;
 - with no key held, an assist steers the car back to pointing down the road over about
-  `STRAIGHTEN_SECONDS`, through the same wheels and limits, the way a driver counter-steers.
+  `STRAIGHTEN_SECONDS`, through the same wheels and limits, the way a driver counter-steers. In a
+  curve it also turns the car with the road as the road turns under it, so letting go lines the
+  car up with the curve and carries it round.
 
 The speed is still the run's ramp; the car only chooses its direction. Its state is relative to
-the road (offset across it, heading against it), so the same model will carry over to curved
-roads. The guardrails stop the car: its body is held at a rail's inner face, and a car turned into
-the rail swings along it. The run goes on, and the step reports the scrape for later (the speed it
-will cost, and sparks).
+the road (offset across it, heading against the road's direction where the car is), and the step
+takes the road's curvature `κ` there ([§3](#the-road)): driving `ds` along the road turns the road
+under the car by `κ ds`, and a car on the inside of a curve covers more road per unit it drives
+(`ds = v cos θ / (1 − κ · offset)`). On a straight both terms vanish and the step is the plain
+model. The player is placed and turned through the road every step; nothing in the engine's
+physics drives it. The guardrails hold the car's body at a rail's inner face, and for the player,
+touching one ends the run.
 
-A crash is when the car bodies touch: [`hits`](../src/game.rs#L302) builds each car's
-[`Footprint`](../src/vehicle.rs#L166), a box the size of its model turned with its heading, and
-[`overlaps`](../src/vehicle.rs#L203) tests the pair on their four axes (the separating axis
-theorem). The player is placed and turned from that state every step; nothing in the engine's
-physics drives it.
+A crash is when the car bodies touch: [`hits`](../src/game.rs#L410) builds each car's
+[`Footprint`](../src/vehicle.rs#L194), a box the size of its model turned with its heading, in the
+road's frame measured from the player, and [`overlaps`](../src/vehicle.rs#L232) tests the pair on
+their four axes (the separating axis theorem). The road's frame bends with a curve, which moves a
+car's corners by `κ ℓ² / 2` for a car of length `ℓ`: under a centimetre on the tightest curve.
 
 ### Traffic
 
 Traffic drives on the same car model as the player ([traffic.rs](../src/traffic.rs)). Each traffic
-car carries a [`Driver`](../src/traffic.rs#L85) component: its car's state, its speed, its cruising
+car carries a [`Driver`](../src/traffic.rs#L97) component: its car's state, its speed, its cruising
 speed as a share of the player's (40–80%, so it speeds up with the run but the player always gains
-on it), the lane it is in or moving to, whether it signals, and its own random sequence. Every
-driver comes from its streaming slot's hash, independent of the lane PRNG.
+on it), the lane it is in or moving to, whether it signals, its own random sequence, and how far
+along the road it is. Every driver comes from its lot's hash, independent of the lane PRNG.
+Traffic works in the road's frame, measured from the player, so lanes, gaps and footprints mean
+the same in a curve as on a straight; in a curve each car also turns its wheels by the angle that
+holds the curve (`tan δ = κ L`), on top of steering for its lane.
 
 Each `Playing` step, after the player has moved and the crash test has run,
-[`drive_traffic`](../src/game.rs#L323) hands every car to [`traffic::drive`](../src/traffic.rs#L353),
+[`drive_traffic`](../src/game.rs#L436) hands every car to [`traffic::drive`](../src/traffic.rs#L374),
 which drives them front to back, each against where the others stand by then:
 
-- **Speed** comes from the intelligent driver model ([`idm`](../src/traffic.rs#L257)): speed up toward
+- **Speed** comes from the intelligent driver model ([`idm`](../src/traffic.rs#L278)): speed up toward
   the cruising speed on an open road, brake as the gap to the car ahead shrinks below a safe time
   headway, the harder the faster it is closing. No car is ever faster than the player; a replay,
   which drops the player back to the base speed, slows traffic with it.
 - **Lane changes.** A car stuck behind a slower one moves over when a lane beside it would let it
   go faster, and now and then a car changes lanes on a whim. Either way it moves only into a safe
-  gap ([`safe`](../src/traffic.rs#L320)): it would not have to brake hard for the car ahead there,
+  gap ([`safe`](../src/traffic.rs#L341)): it would not have to brake hard for the car ahead there,
   and the car behind there would not have to brake hard for it. It steers there through the vehicle
   model, turned up to about 14° toward the new lane (further when slow), so it visibly steers over
   rather than sliding: about a second to a lane, a little longer when slow. Three drivers in four signal first: blinker on, and
   the move a second later if the gap is still there.
 - **Never into the player.** A car does not move into a lane the player is in or steering into
   while the player could come up on it during the move
-  ([`player_leaves`](../src/traffic.rs#L296)), and it goes back if the player closes in while it is
+  ([`player_leaves`](../src/traffic.rs#L317)), and it goes back if the player closes in while it is
   still on its own side of the line. Underneath that is a hard rule: a car whose
-  [`step`](../src/traffic.rs#L443) would touch the player or another car stays where it is. Because
+  [`step`](../src/traffic.rs#L464) would touch the player or another car stays where it is. Because
   the crash test runs before traffic moves, every crash is the player driving into traffic. Over a
   20 000-frame drive the hard rule never fires; the gap rules keep everyone clear.
 
 Driving traffic stays in view far longer than standing traffic did, so fewer cars spawn: a traffic
-slot draws its lane from the PRNG as before, then spawns a car only by chance
-(`TRAFFIC_SPAWN_CHANCE`) and only where its lane has room ([game.rs:507](../src/game.rs#L524)). That
-keeps about as many cars alive as before, around 17. The road primed in `init` gets a car at every
-traffic slot instead, about the density it settles to, so a session starts busy. Each car's
-transform, rotation and physics body follow it every step, and its crash footprint turns with it.
+lot draws its lane from the PRNG as before, then spawns a car only by chance
+(`TRAFFIC_SPAWN_CHANCE`) and only where its lane has room. That keeps about as many cars alive as
+before, around 17. The road primed in `init` gets a car at every traffic lot instead, about the
+density it settles to, so a session starts busy. Each car's transform is put back into the world
+through the road every step, turned with the road and its own heading against it, and its physics
+body follows. The cars carry no `DynamicTag`: with one, the engine's physics step would copy each
+body's pose back over the transform, and a body only ever moves by translation, so every car would
+face down the world's `-Z` whatever the road was doing.
 
 ---
 
 ## 3. Scene streaming and the floating-origin rebase
+
+### The road
+
+The road curves ([road.rs](../src/road.rs)). Its centreline runs in straights and curves, each
+curve turning left or right by an angle of its own and easing in and out: its curvature ramps up
+along a spiral, holds along an arc and ramps back down, the way real freeways are laid out, so the
+steering a curve asks for builds and fades. The road is laid ahead of the player as it goes, one
+section (a straight and the curve after it) at a time, each drawn from its own generator seeded
+from `config::SEED` and the section's index, so the same seed lays the same road.
+
+A session starts with long straights and curves of about 10°; over its first
+`CURVE_RAMP_SECONDS` (600) of driving the curves come more often and turn further, up to 60°. The
+ramp runs on driving time across the session, crashes and replays included, like the day clock.
+Every curve is at least `v² / a` wide, for top speed and half the tyres' grip
+(`CURVE_GRIP_SHARE`), 169 units: the car has no brake, so there is never a curve it cannot take,
+and half its grip is left for traffic. And the road's heading never strays more than
+`CURVE_HEADING_LIMIT_DEG` (60°) from the world's `-Z`: a curve that would take it further turns
+the other way, and the further it already points off the likelier the next bends it back. So the
+road wanders but always makes headway along `-Z`, at least half a unit per unit of road, which is
+what lets the engine's streaming, slotted along that axis, carry on unchanged.
+
+The road is laid out in its own plane, in `f64`: `x` across, `d` along `-Z`, from where the session
+began, sampled every half unit with each step integrated exactly along the pieces' headings.
+Positions along it are its arc length `s`, also `f64`, which the player and every traffic car
+carry. World positions add the floating-origin rebase's running shift, so the road never needs
+rebasing itself ([below](#the-rebase-and-what-the-game-must-carry-through-it)).
+
+### Streaming the road in lots
 
 The world is endless, so the demo never builds it — it streams it. The engine half is
 [`Scene::stream`](https://github.com/parsabee/StickShiftEngine/blob/v0.2.2/crates/stickshift-scene/src/lib.rs#L494): the *game* supplies a **focus point**
 and a **spawn callback**; the scene owns the bookkeeping (which slots ahead are filled, which
 streamed entities have fallen behind).
 
+The engine's slots are spaced along its axis, `-Z`; the road is not. So the game streams the road
+in **lots**: lot `n` is the stretch of road `spawn_interval` (6) long centred `6n` along it, and
+each lot streams with the slot its middle's distance along `-Z` falls in
+([`lot_slot`](../src/game.rs#L216)). Where the road runs at an angle a slot takes up to two lots,
+so the road, its buildings and its traffic stay as dense along the road as on a straight; on a
+straight lot and slot coincide, and the layout is the one a straight road always had.
+
 The demo's focus is the player's position
-([`player_position`](../src/game.rs#L192)) and its callback is
-[`spawn_slot`](../src/game.rs#L483), called from `update` at
-[game.rs:886](../src/game.rs#L903). Per slot it spawns a road tile, an
-obstacle on a cadence (with a static physics body and a box collider), two roadside buildings and two guardrail segments, and on its own cadence a streetlight — reporting each via
+([`player_position`](../src/game.rs#L267)), and [`stream_road`](../src/game.rs#L821) calls the
+scene's `stream` each step from `update` and once in `init`, spawning every lot whose slot the
+scene fills with [`spawn_lot`](../src/game.rs#L607). Per lot that is its road deck and guardrails,
+a traffic car on a cadence (with a physics body and a box collider), two roadside buildings and,
+on its own cadence, a streetlight, all placed through the road at the lot's middle and turned
+with it, and each reported via
 [`SpawnCtx::spawned`](https://github.com/parsabee/StickShiftEngine/blob/v0.2.2/crates/stickshift-scene/src/lib.rs#L667) so the scene despawns it, physics body and all, once it
 falls behind ([`Scene::despawn`](https://github.com/parsabee/StickShiftEngine/blob/v0.2.2/crates/stickshift-scene/src/lib.rs#L434)).
 
+**Each lot has meshes of its own.** The deck and the guardrails bend with the road, so every lot's
+are built along its stretch of centreline ([scenery.rs](../src/scenery.rs)): the deck as the old
+tile's textured quad bent in one-unit rows, with its markings running on unbroken from one lot to
+the next, and the rails in one-unit straight pieces with a post every two units of road. The
+spawn callback cannot reach the renderer (the scene is borrowed while it runs), so
+[`prepare_road`](../src/game.rs#L748) builds the meshes of every lot the stream could reach this
+step before it is called, and once a lot's deck entity has been despawned its meshes are freed
+through `destroy_mesh`. The terrain is streamed the same way, render-only: chunks of
+`TERRAIN_CHUNK` (24) along the road, each the valley floor and hills bent along it, from just
+behind the camera to past the far city band.
+
 The loop creates the scene with the **engine-default** `StreamingConfig`
 ([stickshift-scene:109](https://github.com/parsabee/StickShiftEngine/blob/v0.2.2/crates/stickshift-scene/src/lib.rs#L109)) — axis `-Z`, `spawn_interval` 6,
-`spawn_ahead` 60, `despawn_behind` 12, `rebase_threshold` 1000 — and the default axis is already
-the demo's travel direction. The demo keeps the axis, spacing and rebase threshold and, in `init`,
-sets only its reach with `Scene::set_config`: `spawn_ahead` **180** (`config::SPAWN_AHEAD`, three
-times the default) and `despawn_behind` **40** (`config::DESPAWN_BEHIND`). Because obstacles and
-buildings are placed per slot, traffic per unit of road is unchanged; only how far out it exists
-grows. At steady state that is ~220 streamed entities.
+`spawn_ahead` 60, `despawn_behind` 12, `rebase_threshold` 1000. The demo keeps the axis, spacing
+and rebase threshold and, in `init`, sets only its reach with `Scene::set_config`: `spawn_ahead`
+**180** (`config::SPAWN_AHEAD`, three times the default) and `despawn_behind` **57**
+(`config::DESPAWN_BEHIND`). Both are measured along `-Z`, so where the road runs at an angle the
+stream reaches further along it. Because traffic and buildings are placed per lot, traffic per unit
+of road is unchanged; only how far out it exists grows. At steady state on a straight that is ~220
+streamed entities.
 
 The reach behind is not just past the camera, which trails 12 behind: an entity out of view can
 still reach into it, and despawning it then makes what it reaches vanish on screen. A traffic car
@@ -194,16 +255,18 @@ car a building behind the camera throws its shadow forward over the road. So an 
 neither can reach the bottom of the view.
 `nothing_is_despawned_while_its_light_or_shadow_can_still_reach_the_view` works that distance out
 from the camera, the day's sun path, the tallest building and the beam's reach (34.4 today, the
-moon's shadow of the tallest skyscraper being the worst case) and holds `DESPAWN_BEHIND` to it.
+moon's shadow of the tallest skyscraper being the worst case). The engine measures "behind" from
+each entity's own position along `-Z`, and where the road runs at an angle a building beside it is
+that much nearer or further along the axis than the road beside it, so `DESPAWN_BEHIND` carries
+the furthest building's reach across the road times the sine of the heading limit on top.
 
 The chase camera's clip range is set to match (`config::CAMERA_NEAR` 0.3 / `CAMERA_FAR` 520,
 from the engine's 0.1 / 100): the far plane clears the far city band (below) and the ground under
 it, and the near plane rose from 0.1 so the depth buffer stays precise out there (a few
-centimetres at 450). Road tiles and the guardrail
-mesh are sized from `ctx.scene().config().spawn_interval` rather than a literal
-([game.rs:676](../src/game.rs#L693),
-[game.rs:735](../src/game.rs#L752)), so streamed segments abut flush whatever
-the interval is.
+centimetres at 450). The camera trails the car down the road: it looks along the road's
+direction where the car is ([`follow_camera`](../src/game.rs#L878)), never the car's own heading, so
+through a curve the view turns with the road, and a lane change turns the car in the frame and
+leaves the view where it was.
 
 ### The far city band: nothing pops into view
 
@@ -214,17 +277,17 @@ building streaming in at 180 would show its upper floors appearing out of nothin
 cities never let a building appear from nothing: a cheaper stand-in is always there first (GTA's
 LOD and "SLOD" models, say).
 
-Here the city is generated per slot from a hash, so the building any slot will have is known long
-before it streams in. [city.rs](../src/city.rs) places a slot's buildings with one pure function,
-`roadside_building`, which `spawn_slot` uses too, and the **far city band** draws those buildings
-for every slot beyond the streamed edge, out to `config::FAR_CITY_AHEAD` (450): the real models at
-their real placements, render-only, with no entities or physics. When a slot streams in, its
+Here the city is generated per lot from a hash, so the building any lot will have is known long
+before it streams in. [city.rs](../src/city.rs) places a lot's buildings with one pure function,
+`roadside_building`, which `spawn_lot` uses too, and the **far city band** draws those buildings
+for every lot beyond the streamed edge, out to `config::FAR_CITY_AHEAD` (450) along the road: the
+real models at their real placements, render-only, with no entities or physics. When a lot streams in, its
 entities draw exactly what the band drew, so the hand-over changes nothing on screen.
 
-- **The band anchors on what has streamed.** Buildings carry their slot (`StreamSlot`), and the
-  band starts at the slot after the furthest one, stepping out from that building's own position.
-  So it can't drift a slot from the stream, it stays aligned across a rebase, and it follows the
-  Graphics menu's draw distance, which scales the streaming reach; its own reach scales with it.
+- **The band starts where the stream has got to.** It starts at the first lot not yet streamed,
+  so it can't drift a lot from the stream, and it follows the Graphics menu's draw distance, which
+  scales the streaming reach; its own reach scales with it. It is placed through the road, which
+  carries the rebase, so it stays aligned across one.
 - **Its far end rises.** Buildings first come into view at the band's far end, so there they rise
   out of the ground over the last `FAR_CITY_RISE` (70) units instead of appearing at full height.
   That far out a building is small, and it reads as the skyline coming up over the horizon.
@@ -251,33 +314,30 @@ The catch, and the single most important thing to copy from this demo: **anythin
 in world space is not in the ECS, so the rebase does not move it. The game must move it.** The
 demo holds two such things.
 
-1. **`travel`**, the monotonic along-axis distance the player's transform is rebuilt from. The
-   demo folds the offset into it: `self.travel += offset.dot(axis)`
-   ([game.rs:839](../src/game.rs#L856)). Without this the player would be
-   rebuilt at its old coordinate in a world that has moved.
+1. **The road's world placement.** The road is laid out in its own plane, and world positions
+   are the plane plus a running shift; the demo adds the offset to that shift
+   (`self.road.rebase(offset)`). The player, every traffic car's transform, the terrain's chunks
+   and the far city band are all put into the world through the road, so they move with it, while
+   how far along the road anything is (`s`) is a plain distance no rebase touches.
 2. **The camera.** The engine owns the `Camera`, but its position and target are world
    coordinates, so a rebase strands it a full threshold away. The demo translates both by the
-   same offset — [game.rs:841](../src/game.rs#L858), which carries a
-   worked comment on exactly this. Note *why* it translates rather than re-deriving the pose from
-   the car: a smoothed follow always trails its desired pose slightly, and snapping to the
-   desired pose would erase that lag in one frame — a visible jolt. Shifting preserves the lag
-   exactly, so the rebase is invisible.
+   same offset, which carries a worked comment on exactly this. Note *why* it translates rather
+   than re-deriving the pose from the car: a smoothed follow always trails its desired pose
+   slightly, and snapping to the desired pose would erase that lag in one frame — a visible jolt.
+   Shifting preserves the lag exactly, so the rebase is invisible.
 
-The demo's ordering within `update` is: **rebase → write the player transform → follow the camera
-→ stream** ([game.rs:834](../src/game.rs#L851) onward). Everything downstream
-of the rebase therefore sees one consistent coordinate space for the whole step.
-
-A third pattern worth noting: content that should *not* move with the world at all is drawn
-**camera-locked** instead of streamed — the ground terrain
-([render.rs:231](../src/render.rs#L231)) is positioned from the player's `Z`
-every frame, so neither a stream nor a rebase can slide it.
+The demo's ordering within `update` is: **move the car → rebase → write the player transform →
+follow the camera → stream → collision → traffic**. Everything downstream of the rebase therefore
+sees one consistent coordinate space for the whole step. The engine only ever shifts along its axis,
+so the road's sideways wandering is never rebased; the heading limit keeps it to a slow drift, and
+`f32` is still exact to a millimetre ten thousand units out.
 
 Two headless tests pin all of this: `a_run_only_ends_on_an_actual_collision`
-([game.rs:2112](../src/game.rs#L2171)) drives far enough to cross the rebase
+([game.rs:2473](../src/game.rs#L2473)) drives far enough to cross the rebase
 threshold, steering around traffic and replaying after any crash, and checks every crash against
 the cars' bodies where they stand, and
 `the_camera_stays_with_the_car_across_a_rebase`
-([game.rs:2162](../src/game.rs#L2221)) asserts the camera's pose *relative to
+([game.rs:2517](../src/game.rs#L2517)) asserts the camera's pose *relative to
 the car* changes no more on a rebase step than on an ordinary one. Both fail if the rebase
 bookkeeping above is dropped.
 
@@ -297,7 +357,8 @@ Every model the demo draws is a committed glTF file imported exactly once throug
   importer passes through as `MeshAsset::material_name`, decides what it glows as after dark
   ([§5](#night-lights)).
 - [`load_textured_mesh`](../src/assets.rs#L341) — a single always-textured
-  mesh (the road tile).
+  mesh (the road tile, for its asphalt texture; the deck itself is built per lot, bent along the
+  road).
 
 Both go through [`AssetCache::load`](https://github.com/parsabee/StickShiftEngine/blob/v0.2.2/crates/stickshift-assets/src/lib.rs), which dedups by path so
 one file is parsed and uploaded once (the engine's "upload once, reference by handle" rule). The *fit*
@@ -373,17 +434,18 @@ The seam is two traits in `stickshift-render-api`, bundled for the game as one
 
 The demo creates everything in `init`: two pipelines (`vertex_main`/`fragment_main` on the
 `[pos,normal,color]` layout, `textured_vertex_main`/`textured_fragment_main` on
-`[pos,normal,uv]`), the imported meshes and textures, the procedural meshes (the guardrail, the
-streetlight's pole and lamp head, the terrain), and the font
-atlas — [game.rs:626](../src/game.rs#L643). It keeps only the handles.
+`[pos,normal,uv]`), the imported meshes and textures, the streetlight's pole and lamp head, and
+the font atlas — [game.rs:900](../src/game.rs#L900). The road deck, the guardrails and the
+terrain follow the road's curves, so their meshes are built per stretch of road as it streams in
+and freed when it falls behind ([§3](#streaming-the-road-in-lots)). It keeps only the handles.
 
-[`render_frame`](../src/render.rs#L52) then records a frame with **no
+[`render_frame`](../src/render.rs#L55) then records a frame with **no
 allocation of GPU resources and no pipeline thrash**: it first gathers this frame's transforms out
-of the ECS world by role (road tiles, guardrails, streetlights, model placements), pushes the time
+of the ECS world by role (road decks, guardrails, streetlights, model placements), pushes the time
 of day's sun and adds the night lights, then draws them grouped so each pipeline switch and texture
 bind happens once per group:
 
-1. the road tiles, then every textured model part,
+1. the road decks, then every textured model part,
 2. the ground terrain, the guardrails and streetlights, then every untextured model part (Phong
    pipeline),
 3. the HUD.
@@ -391,8 +453,10 @@ bind happens once per group:
 The model parts include the far city band's buildings beyond the streamed edge.
 
 Role is read off the entity, not tracked separately: the player is `self.player`, an obstacle is
-any entity with the demo's `Obstacle` marker, a building carries `BuildingVariant`, a guardrail
-`GuardrailTag`, a streetlight `StreetlightTag`, and whatever is left is a road tile.
+any entity with the demo's `Obstacle` marker, a building carries `BuildingVariant`, a lot's deck
+`RoadTag` and its guardrails `GuardrailTag` (each with its own `LotMesh`), and a streetlight
+`StreetlightTag`. The terrain's chunks are not entities: the game holds them, each anchored on the
+road.
 
 ### The time of day (a demo decision)
 
@@ -419,7 +483,7 @@ without a seam.
 **The clock.** A [`DayClock`](../src/daytime.rs#L277) holds each look's colours, sky and night
 level for 60 seconds, then blends them into the next look's over 20, so a day takes eight minutes.
 It counts **driving** time: `update`
-advances it from the `Playing` branch only ([game.rs:818](../src/game.rs#L835)), so it stands
+advances it from the `Playing` branch only ([game.rs:1052](../src/game.rs#L1052)), so it stands
 still on the title and game-over screens and carries on across a crash and a replay. Runs are
 short, and this is what lets a session see the whole day. A session opens on the afternoon;
 `--time-of-day <phase>` holds one look instead. The clock moves only by the fixed `dt`, so the sky
@@ -448,7 +512,7 @@ by more than a hundredth.
 
 **Pushed every frame.** The sun is sticky across the seam, so a fixed sun could be pushed once; a
 moving one is pushed by `render_frame` before the frame's first draw
-([render.rs:156](../src/render.rs#L156)), because whatever is in effect then lights the frame, sky
+([render.rs:149](../src/render.rs#L149)), because whatever is in effect then lights the frame, sky
 pass and shadow fit included. `init` also pushes the opening look, so it is in effect before
 anything is drawn.
 
@@ -483,8 +547,8 @@ game's state: the player's two headlight beams, from where its headlamps are in 
 ahead and 4° down; a streetlight every 12 units, alternating sides, shining straight down; and one
 beam for each traffic car. No kind of light is capped at a count: a cap would switch a car's beam on
 in view the moment it became one of the counted few, so instead every light comes up through the
-far fade below. The streetlights are streamed by slot like the guardrails, without the lane PRNG,
-so the obstacle world is unchanged by them.
+far fade below, which measures "ahead" along the car's own forward. The streetlights are streamed
+by lot like the guardrails, without the lane PRNG, so the obstacle world is unchanged by them.
 
 **The light budget.** The Metal backend bins lights into screen clusters and caps how many
 cluster entries a frame may use; a light whose reach takes in the camera covers the whole screen and
@@ -507,10 +571,10 @@ and `no_traffic_beam_ever_switches_on_at_strength` pin it.
 **Glow.** Parts that give off light without lighting anything around them (car headlamps and tail
 lights, building windows, streetlight lamp heads) are drawn with an emissive `MaterialParams`
 colour, which costs nothing per light. Parts are picked out by their material names
-([`GLOW_MATERIALS`](../src/config.rs#L532)): the Quaternius cars name theirs `Headlights`,
+([`GLOW_MATERIALS`](../src/config.rs#L604)): the Quaternius cars name theirs `Headlights`,
 `TailLights` and `BrakeLight`, the Kenney buildings name their glass `window`. A test pins the
 committed models' names to that table. Each building lights its windows at its own brightness, or
-not at all for about one in four, picked per slot from the cosmetic hash. A building's windows are
+not at all for about one in four, picked per lot from the cosmetic hash. A building's windows are
 one part, so they light together; per-window masks would need textures. The sports car's headlamp
 material also covers its white reverse lights, and the chase camera sees every car from behind, so
 that part stays unlit; its front lamps still place its beams.
@@ -546,7 +610,7 @@ sign reading OFF-RAMP with an exit arrow) over the black title screen, a "PRESS 
 prompt with the key drawn as a key cap, and a "← → STEER" hint; while `Playing`, the score on a
 small green plate in the top-left corner, like a mile marker; on `GameOver`, a yellow GAME OVER
 warning plaque over a green board listing the score and the session best, and a replay prompt. When
-the run beat an earlier run's best ([`beats_best`](../src/game.rs#L165): the session's first run
+the run beat an earlier run's best ([`beats_best`](../src/game.rs#L240): the session's first run
 never counts), a yellow NEW BEST strip runs along the board's foot, like a guide sign's EXIT ONLY
 panel. Every size, colour and spacing is a `HUD_*` constant in [config.rs](../src/config.rs).
 
@@ -646,12 +710,13 @@ sits in `GameOver` for 500 frames and asserts the one-shot count did not climb.
 sources of randomness, and neither reads wall-clock time:
 
 - [`Rng`](../src/rng.rs#L30), a SplitMix64 seeded once from
-  [`config::SEED`](../src/config.rs#L56), advanced *only* when `spawn_slot`
+  [`config::SEED`](../src/config.rs#L56), advanced *only* when `spawn_lot`
   picks an obstacle lane. This is the sequence tests depend on.
 - [`hash_u64`](../src/rng.rs#L64) and the `*_for_slot` helpers, which derive
   **cosmetic** choices (traffic-car variant, building prefab, lateral jitter) straight from the
-  streaming slot index without touching `Rng`. Whether a traffic slot spawns a car, and everything
-  about its driver, come from the slot's hash the same way.
+  lot's index without touching `Rng`. Whether a traffic lot spawns a car, and everything about its
+  driver, come from the lot's hash the same way. The road's curves come from the same seed, one
+  generator per section of road ([§3](#the-road)).
 
 The split is the point: adding scenery variety can never perturb the obstacle world. The same
 seed always produces the same lane sequence and the same obstacle positions whether or not a
@@ -660,12 +725,13 @@ building is drawn beside them.
 **The `--smoke` oracle.** `cargo run -p offramp -- --smoke` boots the same `Game` under the
 headless driver, runs **120 frames** against a `NullRenderer` with no GPU and no Metal device,
 asserts the driver ran exactly that many frames, prints `smoke: 120 frames OK`, and exits 0
-([main.rs:202](../src/main.rs#L202)). It taps `Space` on the first frame —
+([main.rs:206](../src/main.rs#L206)). It taps `Space` on the first frame —
 without that it would replay 120 frames of a motionless title screen and assert nothing — then
-releases it, so the car runs straight down the middle lane on empty input. It is the game's
+releases it, so the car runs straight down the middle lane on empty input, on the straight every
+session opens with. It is the game's
 continuous oracle: CI runs it on every push to `main` and every pull request
 ([ci.yml](../.github/workflows/ci.yml)), and two unit tests pin both the run and the exact stdout
-contract line ([main.rs:234](../src/main.rs#L234)).
+contract line ([main.rs:238](../src/main.rs#L238)).
 
 **The headless harness.** [`Headless`](https://github.com/parsabee/StickShiftEngine/blob/v0.2.2/crates/stickshift-core/src/headless.rs#L92) is what makes
 gameplay testable at all. It owns the engine state a `Game` runs against — scene, input, perf,
@@ -676,9 +742,12 @@ game asked to hear** (`audio`). Those last two accessors are why the demo can te
 behaviour with no GPU and no speakers — `the_camera_stays_with_the_car_across_a_rebase` asserts on
 real camera poses, and the two audio tests on real play requests, in a plain `cargo test`.
 
-The demo's own suite ([game.rs:912](../src/game.rs#L929) onward) covers, all
+The demo's own suite ([game.rs:1140](../src/game.rs#L1140) onward) covers, all
 headlessly: steering (a held key turns the car, its transform and its headlight beams that way;
-let go and it straightens up where it is; both keys cancel), the frozen title state and the
+let go and it straightens up where it is; both keys cancel), touching a guardrail ending the run,
+the curving road late in a session (the player, every traffic car and every building standing
+where the road puts them and turned with it, each lot's meshes freed as it falls behind and none
+drawn after, the camera looking down the road through curves and lane changes), the frozen title state and the
 opening fade retiring on the fixed timestep, the difficulty ramp and its cap (including that the
 cap keeps per-step motion below the footprints' overlap window, so collisions cannot tunnel), the
 crash test matching the cars' bodies, traffic (speeds of its own and never above the player's,
@@ -696,25 +765,30 @@ to the moon only in the dark, a clock that runs only while driving and carries a
 clock's sun pushed every frame, the night lights and glows present at night and absent by day and
 inside the light cap, night lights coming up gradually far ahead, the committed models' lamp and
 window names, the streetlight layout, and the far city band: its exact hand-over to the stream
-(through a rebase), and no building ever appearing at full height ([daytime.rs](../src/daytime.rs)
-has the clock's own tests, [vehicle.rs](../src/vehicle.rs) the car's: the grip cap at every
-speed, a lane crossed in about the same time at any speed, straightening without swinging past,
-the guardrails, and the footprint test; and [traffic.rs](../src/traffic.rs) the drivers': settling
-at cruising speed, following a slower car at a safe distance, passing it, staying out of a lane the
-player is coming up on, never stepping into the player, blinking before moving, and the share of
-signallers).
+(through a rebase, on a straight road and through curves), and no building ever appearing at full
+height ([daytime.rs](../src/daytime.rs) has the clock's own tests, [road.rs](../src/road.rs) the
+road's: straight at the start, the heading limit, every curve takeable at top speed, curves growing
+over the session, positions continuous along it, the same road from the same seed, and the rebase;
+[vehicle.rs](../src/vehicle.rs) the car's: the grip cap at every speed, a lane crossed in about the
+same time at any speed, straightening without swinging past, following a curve round and lining up
+with it with no key held, the wheel that holds a curve, the inside of a curve covering more road, the guardrails, and
+the footprint test; and [traffic.rs](../src/traffic.rs) the drivers': settling at cruising speed,
+following a slower car at a safe distance, passing it, staying out of a lane the player is coming
+up on, never stepping into the player, blinking before moving, following a curve in its lane, and
+the share of signallers).
 
 The long-drive tests steer with an autopilot ([autopilot.rs](../src/autopilot.rs), built only
 for the tests and the demo recorder). Each step it simulates a few plans over the next two
 seconds (head for each lane, now or after a short wait) against the traffic (each car driving on at
 its speed and drifting toward the lane it is heading for), picks the one that
-stays clear longest, and steers there by holding the arrow keys, through the game's own input. It
+stays clear longest, and steers there by holding the arrow keys, through the game's own input.
+Letting go lines the car up with the road, curves included, so it only steers to change lanes. It
 still crashes now and then at speed, so those tests replay after a crash and check every crash
 against the cars' bodies.
 
 Two things the demo deliberately does *not* do, so you don't go looking for them: collision is a
-game-side test of the cars' footprints over entity transforms
-([`hits`](../src/game.rs#L302)), not a contact query against the obstacles' physics bodies;
+game-side test of the cars' footprints in the road's frame
+([`hits`](../src/game.rs#L410)), not a contact query against the obstacles' physics bodies;
 and player motion is **kinematic**, a bicycle model in game code with its transform written
 directly, never solved (the engine's
 [ARCHITECTURE §5](https://github.com/parsabee/StickShiftEngine/blob/v0.2.2/docs/ARCHITECTURE.md#5-physics-decision)).
@@ -778,8 +852,8 @@ cargo run -p offramp -- --time-of-day dusk  # hold dawn, morning, noon, afternoo
 | `Space` | Start the run from the title screen; replay after a crash |
 | `Escape` | Quit |
 
-Controls are handled at [game.rs:265](../src/game.rs#L281) (steering) and
-[game.rs:780](../src/game.rs#L797) (`Space`, per state); `Escape` is handled
+Controls are handled at [game.rs:386](../src/game.rs#L386) (steering) and
+[game.rs:1017](../src/game.rs#L1017) (`Space`, per state); `Escape` is handled
 by the engine's windowed entry.
 
 The **Graphics** menu in the macOS menu bar adjusts shadows, shadow distance, draw distance and
