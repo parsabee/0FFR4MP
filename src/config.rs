@@ -15,6 +15,7 @@ use stickshift_render_api::SunSky;
 
 use crate::assets::Glow;
 use crate::daytime::{Body, Look, Phase};
+use crate::signs::SignFrame;
 
 // ---------------------------------------------------------------------------
 // Lanes / speed / chase camera
@@ -342,23 +343,156 @@ pub(crate) const TERRAIN_COLUMNS: u32 = 96;
 // ---------------------------------------------------------------------------
 
 /// The committed SDF font atlas the HUD draws with, baked by the `gen_font`
-/// example from the OFL-licensed `assets/font.ttf`.
+/// example from the OFL-licensed `assets/font.ttf` (Overpass ExtraBold).
 pub(crate) const FONT_ASSET: &str = "font.bin";
 
-/// Padding, in points, between the safe-area edge and the HUD's live score. Like
-/// every HUD size here it is multiplied by the renderer's `surface_scale` (drawable
-/// pixels per point), so the HUD looks the same at every render resolution.
-pub(crate) const HUD_MARGIN: f32 = 24.0;
-/// Em size, in points, of the live score readout.
-pub(crate) const HUD_SCORE_PX: f32 = 30.0;
-/// Em size of the "GAME OVER" banner headline.
-pub(crate) const HUD_TITLE_PX: f32 = 64.0;
-/// Em size of the banner's supporting lines (final score, best, replay prompt).
-pub(crate) const HUD_BANNER_PX: f32 = 30.0;
-/// HUD text color (near-white, fully opaque).
-pub(crate) const HUD_TEXT_COLOR: [f32; 4] = [0.96, 0.96, 0.98, 1.0];
-/// Full-screen dim drawn behind the game-over banner so it stays readable.
+// The HUD is freeway signage: green guide-sign plates with a white border and
+// legend, a yellow warning plaque, key caps for the keys it names. Colours are
+// display sRGB, the way the overlay composites them (it draws after the scene's
+// tonemap, straight to the display), so they are the brand's hex values / 255.
+// Every size is in **points**, multiplied by the renderer's `surface_scale`
+// (drawable pixels per point), so the HUD looks the same at every render
+// resolution.
+
+/// Guide-sign green (#006B4F): the plates.
+pub(crate) const HUD_GREEN: [f32; 4] = [0.0, 107.0 / 255.0, 79.0 / 255.0, 1.0];
+/// Sign white: borders, legends, arrows, key caps.
+pub(crate) const HUD_WHITE: [f32; 4] = [1.0, 1.0, 1.0, 1.0];
+/// Warning yellow (#FFC72C), kept for alerts: the GAME OVER plaque and the NEW
+/// BEST strip.
+pub(crate) const HUD_YELLOW: [f32; 4] = [1.0, 199.0 / 255.0, 44.0 / 255.0, 1.0];
+/// Sign black (#111311): legend and border on yellow.
+pub(crate) const HUD_INK: [f32; 4] = [17.0 / 255.0, 19.0 / 255.0, 17.0 / 255.0, 1.0];
+/// The title's steering hint, quieter than the prompt above it (#8F9692).
+pub(crate) const HUD_HINT_COLOR: [f32; 4] = [143.0 / 255.0, 150.0 / 255.0, 146.0 / 255.0, 1.0];
+/// Full-screen dim drawn behind the game-over boards so they stay readable.
 pub(crate) const HUD_DIM_COLOR: [f32; 4] = [0.0, 0.0, 0.0, 0.55];
+
+/// The warm white a sign's border and legend glow at night (#FFFCEB), as
+/// retroreflective signs do in headlights.
+pub(crate) const HUD_GLOW_RGB: [f32; 3] = [1.0, 252.0 / 255.0, 235.0 / 255.0];
+/// The glow's strength at full night. It is scaled by the time of day's night
+/// level, the same one that turns the night lights on, so it comes up through
+/// dusk and is gone by morning.
+pub(crate) const HUD_GLOW_MAX: f32 = 0.55;
+
+/// Padding, in points, between the safe-area edge and the live score's plate.
+pub(crate) const HUD_MARGIN: f32 = 24.0;
+
+/// The live score's plate: a small mile-marker sign in the top-left corner.
+pub(crate) const HUD_SCORE_FRAME: SignFrame = SignFrame {
+    radius: 10.0,
+    inset: 4.0,
+    stroke: 2.0,
+};
+/// Space inside the score plate's border, around the label and the number:
+/// `[across, down]`.
+pub(crate) const HUD_SCORE_PAD: [f32; 2] = [14.0, 10.0];
+/// Em size of the score plate's "SCORE" label.
+pub(crate) const HUD_SCORE_LABEL_PT: f32 = 12.0;
+/// Em size of the score itself.
+pub(crate) const HUD_SCORE_PT: f32 = 34.0;
+/// Gap between the label's baseline and the top of the number's capitals.
+pub(crate) const HUD_SCORE_GAP: f32 = 7.0;
+/// The score plate is never narrower than this many digits, so it keeps its
+/// width as the score counts up (the digits are tabular) until a run passes
+/// 99,999.
+pub(crate) const HUD_SCORE_MIN_DIGITS: &str = "00000";
+
+/// The title badge: the logo, a guide sign reading OFF-RAMP with an exit arrow.
+pub(crate) const HUD_BADGE_FRAME: SignFrame = SignFrame {
+    radius: 22.0,
+    inset: 10.0,
+    stroke: 4.0,
+};
+/// The badge's legend.
+pub(crate) const HUD_WORDMARK: &str = "OFF-RAMP";
+/// Em size of the badge's legend.
+pub(crate) const HUD_BADGE_PT: f32 = 96.0;
+/// Size of the badge's exit arrow: the larger side of its ink.
+pub(crate) const HUD_BADGE_ARROW_PT: f32 = 68.0;
+/// Gap between the legend and the arrow.
+pub(crate) const HUD_BADGE_GAP: f32 = 34.0;
+/// Space inside the badge's border: `[left, right, above and below the capitals]`.
+pub(crate) const HUD_BADGE_PAD: [f32; 3] = [48.0, 40.0, 36.0];
+/// Gap between the badge and the start prompt under it.
+pub(crate) const HUD_TITLE_GAP: f32 = 60.0;
+
+/// Em size of the "PRESS [SPACE] TO …" prompts.
+pub(crate) const HUD_PROMPT_PT: f32 = 18.0;
+/// Gap between the prompt's words and its key cap.
+pub(crate) const HUD_PROMPT_GAP: f32 = 16.0;
+/// A key cap's corner radius. Its outline is a third of that wide.
+pub(crate) const HUD_KEY_RADIUS: f32 = 6.0;
+/// Space inside a key cap around its legend: `[across, down]`.
+pub(crate) const HUD_KEY_PAD: [f32; 2] = [14.0, 8.0];
+
+/// Em size of the title's "← → STEER" hint.
+pub(crate) const HUD_HINT_PT: f32 = 13.0;
+/// The hint's key caps, `[width, height]`.
+pub(crate) const HUD_HINT_KEY: [f32; 2] = [34.0, 26.0];
+/// Size of the arrows on the hint's key caps.
+pub(crate) const HUD_HINT_ARROW_PT: f32 = 12.0;
+/// Gap between the hint's key caps, and before its label.
+pub(crate) const HUD_HINT_GAP: f32 = 10.0;
+/// Distance from the safe area's bottom edge to the hint's key caps.
+pub(crate) const HUD_HINT_BOTTOM: f32 = 48.0;
+
+/// Width of the game-over stack: the plaque and the board under it.
+pub(crate) const HUD_BOARD_WIDTH: f32 = 480.0;
+/// The GAME OVER plaque: a yellow warning sign with a black border.
+pub(crate) const HUD_PLAQUE_FRAME: SignFrame = SignFrame {
+    radius: 14.0,
+    inset: 6.0,
+    stroke: 4.0,
+};
+/// Em size of the plaque's legend.
+pub(crate) const HUD_PLAQUE_PT: f32 = 64.0;
+/// Space inside the plaque's border above and below the capitals.
+pub(crate) const HUD_PLAQUE_PAD: f32 = 26.0;
+/// The score board: a green guide sign listing the run's score and the best,
+/// one to a row, like the destinations and distances on a real one.
+pub(crate) const HUD_BOARD_FRAME: SignFrame = SignFrame {
+    radius: 14.0,
+    inset: 6.0,
+    stroke: 3.0,
+};
+/// Space inside the board's border: `[across, above the rows, below them]`.
+pub(crate) const HUD_BOARD_PAD: [f32; 3] = [30.0, 20.0, 18.0];
+/// Gap between the board's rows (baseline to the next row's capitals).
+pub(crate) const HUD_BOARD_ROW_GAP: f32 = 16.0;
+/// Em size of the board's row labels ("SCORE", "BEST").
+pub(crate) const HUD_BOARD_LABEL_PT: f32 = 28.0;
+/// Em size of the board's numbers.
+pub(crate) const HUD_BOARD_VALUE_PT: f32 = 36.0;
+/// Em size of the NEW BEST strip's legend: a yellow strip along the board's
+/// foot, like the EXIT ONLY panel on a real guide sign.
+pub(crate) const HUD_STRIP_PT: f32 = 18.0;
+/// Space above and below the strip's capitals.
+pub(crate) const HUD_STRIP_PAD: f32 = 10.0;
+/// Gap between the plaque and the board.
+pub(crate) const HUD_STACK_GAP: f32 = 14.0;
+/// Gap between the board and the replay prompt.
+pub(crate) const HUD_REPLAY_GAP: f32 = 34.0;
+
+// Letter-spacing, in ems, of each kind of HUD text: wide for the small
+// uppercase labels and prompts, as signs space short legends, and tight for the
+// large legends.
+
+/// Letter-spacing of the badge's legend.
+pub(crate) const HUD_TRACK_WORDMARK: f32 = 0.01;
+/// Letter-spacing of the score plate's label.
+pub(crate) const HUD_TRACK_LABEL: f32 = 0.22;
+/// Letter-spacing of the prompts' words.
+pub(crate) const HUD_TRACK_PROMPT: f32 = 0.18;
+/// Letter-spacing of a key cap's legend.
+pub(crate) const HUD_TRACK_KEY: f32 = 0.14;
+/// Letter-spacing of the board's row labels.
+pub(crate) const HUD_TRACK_ROW: f32 = 0.04;
+/// Letter-spacing of the NEW BEST strip.
+pub(crate) const HUD_TRACK_STRIP: f32 = 0.2;
+/// Letter-spacing of the steering hint's label.
+pub(crate) const HUD_TRACK_HINT: f32 = 0.2;
 
 /// How long the opening black screen takes to fade away once a run starts.
 pub(crate) const HUD_FADE_SECONDS: f32 = 0.75;

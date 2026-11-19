@@ -66,8 +66,11 @@
 //!   the player.
 //! - [`vehicle`] — the car in motion: a kinematic bicycle model in the road's
 //!   frame, the guardrails, and the footprints the crash test compares.
-//! - [`hud`] — the on-screen score and game-over overlay, drawn through the
-//!   engine's 2D overlay seam.
+//! - [`hud`] — the title screen, the live score and the game-over screen,
+//!   drawn as freeway signs through the engine's 2D overlay seam.
+//! - [`signs`] — the sign kit the HUD is built from: rounded plates, key caps
+//!   and arrows as signed-distance fields generated at startup, and their
+//!   night glow.
 //! - [`lighting`] — the night lights each frame adds: headlights and
 //!   streetlights.
 //! - [`render`] — the render pass: how a frame is drawn from that state through
@@ -103,6 +106,7 @@ mod lighting;
 mod render;
 mod rng;
 mod scenery;
+mod signs;
 mod traffic;
 mod vehicle;
 

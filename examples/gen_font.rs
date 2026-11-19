@@ -3,11 +3,13 @@
 //! One-shot generator for the committed **SDF font atlas** the demo's HUD draws
 //! with.
 //!
-//! The source face is a real, permissively-licensed font — Roboto (SIL Open Font
-//! License, committed alongside as `assets/font.ttf` + `assets/font-OFL.txt`).
-//! This bakes the printable ASCII range into a **signed-distance-field** atlas so
-//! glyphs stay crisp at any size, and writes one self-contained binary the runtime
-//! can load with no image decoder and no font parser:
+//! The source face is **Overpass ExtraBold** — the open-source descendant of
+//! Highway Gothic, the US freeway-sign lettering the HUD's signage look is built
+//! on (SIL Open Font License, committed alongside as `assets/font.ttf` +
+//! `assets/font-OFL.txt`). This bakes the printable ASCII range into a
+//! **signed-distance-field** atlas so glyphs stay crisp at any size, and writes
+//! one self-contained binary the runtime can load with no image decoder and no
+//! font parser:
 //!
 //! ```text
 //! assets/font.bin
@@ -25,6 +27,12 @@
 //! All glyph metrics are in **em units** (normalised by the raster size), so the
 //! HUD scales one atlas to any pixel size — the point of an SDF font.
 //!
+//! The digits are baked **tabular**: every digit gets the widest digit's
+//! advance, its ink centred in it, so the live score keeps its width as it
+//! counts up instead of shuffling sideways. (`fontdue` applies no OpenType
+//! features, so the font's own `tnum` figures are out of reach; this does the
+//! same thing at bake time.)
+//!
 //! The deliverable is the committed `font.bin`; this tool is an example, so normal
 //! builds never run it and `fontdue`/`image` stay dev-dependencies.
 //!
@@ -37,13 +45,17 @@ use std::path::Path;
 
 /// Pixel size each glyph is rasterised at before the distance transform. Larger
 /// gives a more accurate field; the atlas is still scaled freely at draw time.
-const RASTER_PX: f32 = 48.0;
+/// The title's wordmark is drawn at 96 points — 192 pixels on Retina — so the
+/// field is baked large enough that its corners stay sharp that far up.
+const RASTER_PX: f32 = 64.0;
 /// Padding around each glyph, in pixels — the distance field needs room to fall
-/// off outside the glyph's ink or edges clip.
-const PAD: usize = 6;
+/// off outside the glyph's ink or edges clip. The HUD's night glow is drawn
+/// inside this padding, so it is also how far that glow can reach (an eighth
+/// of an em).
+const PAD: usize = 8;
 /// Distance, in pixels, that maps to the full 0..255 encoded range. Larger spreads
 /// the gradient wider (softer, more room for effects); smaller keeps it tight.
-const SPREAD: f32 = 6.0;
+const SPREAD: f32 = 8.0;
 /// First and last codepoints baked (printable ASCII).
 const FIRST_CHAR: char = ' ';
 const LAST_CHAR: char = '~';
@@ -189,6 +201,19 @@ fn main() {
         });
     }
 
+    // Tabular digits: give every digit the widest one's advance and centre its
+    // ink in the extra room, so a number's width depends only on how many
+    // digits it has.
+    let digit = |c: char| (c as u32 - FIRST_CHAR as u32) as usize;
+    let widest = ('0'..='9')
+        .map(|c| rasters[digit(c)].advance)
+        .fold(0.0f32, f32::max);
+    for c in '0'..='9' {
+        let r = &mut rasters[digit(c)];
+        r.bearing[0] += (widest - r.advance) * 0.5;
+        r.advance = widest;
+    }
+
     // 2. Pack the tiles into a square-ish atlas with a simple shelf packer.
     let atlas_w: usize = 512;
     let mut shelf_x = 0usize;
@@ -231,8 +256,11 @@ fn main() {
     out.extend_from_slice(&(atlas_h as u32).to_le_bytes());
     out.extend_from_slice(&(FIRST_CHAR as u32).to_le_bytes());
     out.extend_from_slice(&(rasters.len() as u32).to_le_bytes());
-    // Roboto's default line spacing, in em units.
-    out.extend_from_slice(&1.2f32.to_le_bytes());
+    // The face's own line spacing (ascent + descent + line gap), in em units.
+    let line_height = font
+        .horizontal_line_metrics(RASTER_PX)
+        .map_or(1.2, |m| m.new_line_size / RASTER_PX);
+    out.extend_from_slice(&line_height.to_le_bytes());
 
     for (r, &(px, py)) in rasters.iter().zip(&placements) {
         let (u0, v0, u1, v1) = if r.w == 0 {

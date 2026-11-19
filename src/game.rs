@@ -70,6 +70,11 @@ pub(crate) struct CarRunner {
     distance: f32,
     /// Best run distance this session, for the crash report.
     best: f32,
+    /// Whether the run that just ended beat an earlier run's best, for the
+    /// game-over screen's NEW BEST strip. Set on the crash edge
+    /// ([`Self::game_over`]); see [`beats_best`] for why the session's first run
+    /// never counts.
+    pub(crate) new_best: bool,
     /// Deterministic obstacle-placement PRNG (seeded once; the same seed always
     /// streams the same obstacle world).
     rng: Rng,
@@ -122,9 +127,9 @@ pub(crate) struct CarRunner {
     /// Whether the run is live or crashed. `Playing` advances the world and reads
     /// Left/Right; `GameOver` freezes the run and waits for the replay key.
     pub(crate) state: GameState,
-    /// The SDF font atlas the HUD draws with, loaded once in
+    /// What the HUD draws with (its font atlas and sign kit), loaded once in
     /// `init`. `None` until then — the HUD simply draws nothing.
-    pub(crate) font: Option<stickshift_render_api::FontAtlas>,
+    pub(crate) hud: Option<crate::hud::HudAssets>,
     /// The looping driving-music track, loaded once in `init` and started
     /// on the `Ready → Playing` transition. See [`Self::start_music`] for why it is
     /// started there and never restarted.
@@ -149,6 +154,16 @@ pub(crate) struct CarRunner {
     /// driving time only, so it carries on across crashes and stands still on the
     /// title and game-over screens. Purely cosmetic: it never gates simulation.
     pub(crate) day: DayClock,
+}
+
+/// Whether a run that scored `score` is a **new best** against the session's
+/// best before it, `previous_best`.
+///
+/// Only a run that beats an earlier run counts: the session's first run sets
+/// the best trivially (there is nothing to beat), and a strip saying so after
+/// every first crash would be noise. A tie is not a new best either.
+pub(crate) fn beats_best(score: u64, previous_best: u64) -> bool {
+    previous_best > 0 && score > previous_best
 }
 
 /// The demo's tiny game-state machine: drive until you crash, then replay.
@@ -186,6 +201,7 @@ impl CarRunner {
             travel: 0.0,
             distance: 0.0,
             best: 0.0,
+            new_best: false,
             rng: Rng::new(config::SEED),
             pipeline: None,
             textured_pipeline: None,
@@ -202,7 +218,7 @@ impl CarRunner {
                 .with_look_at_height(config::CHASE_LOOK_AT_HEIGHT)
                 .with_half_life(config::CHASE_HALF_LIFE),
             state: GameState::Ready,
-            font: None,
+            hud: None,
             music: None,
             impact: None,
             fade_remaining: 0.0,
@@ -404,6 +420,7 @@ impl CarRunner {
         if let Some(impact) = self.impact {
             ctx.audio().play_once(impact, config::IMPACT_VOLUME);
         }
+        self.new_best = beats_best(self.score(), self.best_score());
         self.best = self.best.max(self.distance);
         self.state = GameState::GameOver;
         println!(
@@ -723,9 +740,9 @@ impl Game for CarRunner {
             .map(|name| load_model(&mut cache, renderer, &asset_path(name), building_fit))
             .collect();
 
-        // HUD font atlas: the committed SDF atlas, uploaded
-        // once so the HUD can draw text every frame by handle.
-        self.font = Some(crate::hud::load_font(
+        // HUD: the committed SDF font atlas and the generated sign kit,
+        // uploaded once so the HUD can draw every frame by handle.
+        self.hud = Some(crate::hud::HudAssets::load(
             renderer,
             &asset_path(config::FONT_ASSET),
         ));
@@ -938,6 +955,48 @@ mod tests {
             "the start key begins the run"
         );
         (game, h)
+    }
+
+    #[test]
+    fn only_beating_an_earlier_run_is_a_new_best() {
+        assert!(
+            !beats_best(120, 0),
+            "the session's first run has nothing to beat"
+        );
+        assert!(!beats_best(0, 0));
+        assert!(beats_best(121, 120), "beating the best is a new best");
+        assert!(!beats_best(120, 120), "a tie is not");
+        assert!(!beats_best(80, 120), "falling short is not");
+    }
+
+    #[test]
+    fn a_crash_records_whether_the_run_beat_the_best() {
+        // Two runs of the deterministic centre runner: the first can never be a
+        // new best, the second is one exactly when it outscored the first.
+        let (mut game, mut h) = started();
+        let crash = |game: &mut CarRunner, h: &mut Headless| {
+            for _ in 0..3000 {
+                h.run(game, 1);
+                if game.state == GameState::GameOver {
+                    return game.score();
+                }
+            }
+            panic!("the centre runner never crashed");
+        };
+        let first = crash(&mut game, &mut h);
+        assert!(!game.new_best, "the first run is not a new best");
+
+        h.input_mut().press_key(Key::Space);
+        h.run(&mut game, 1);
+        h.input_mut().release_key(Key::Space);
+        assert_eq!(game.state, GameState::Playing, "replayed");
+        let second = crash(&mut game, &mut h);
+        assert_eq!(
+            game.new_best,
+            first > 0 && second > first,
+            "the second run ({second}) against the first ({first})",
+        );
+        assert_eq!(game.best_score(), first.max(second));
     }
 
     #[test]

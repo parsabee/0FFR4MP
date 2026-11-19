@@ -1,19 +1,54 @@
 // Copyright (c) 2026 NoSlopWorks. All rights reserved.
 
-//! The demo's **HUD**: a live score readout while playing, and a
-//! game-over overlay reporting the run with a replay prompt.
+//! The demo's **HUD**: the title screen, the live score while playing, and the
+//! game-over screen reporting the run with a replay prompt, all in the look of
+//! freeway signage.
 //!
 //! This is the worked example of "the game draws its UI through the engine": the
 //! HUD owns no game logic — it reads [`CarRunner`]'s state and turns it into
 //! [`OverlayQuad`]s via the engine's 2D overlay seam. The engine draws
-//! them after the 3D scene, orthographic and alpha-blended, so the HUD always
-//! composites on top.
+//! them after the 3D scene, orthographic and alpha-blended in the order they are
+//! recorded, so the HUD always composites on top.
+//!
+//! # Signs
+//!
+//! Each screen is a few signs, built from the shapes in [`crate::signs`]:
+//!
+//! - **Title** (`Ready`): the logo, a green guide sign reading OFF-RAMP with an
+//!   exit arrow, over the black title screen. Under it "PRESS [SPACE] TO START",
+//!   the key drawn as a key cap, and at the foot a quiet "← → STEER" hint.
+//! - **Playing**: the score on a small green plate in the top-left corner, like a
+//!   mile marker. It is at least five digits wide, and the digits are tabular,
+//!   so it holds still as the score counts up.
+//! - **GameOver**: a yellow GAME OVER warning plaque over a green board listing
+//!   the run's score and the session's best, one to a row like the destinations
+//!   on a guide sign. When the run beat an earlier best, a yellow NEW BEST strip
+//!   runs along the board's foot, like a guide sign's EXIT ONLY panel. Then
+//!   "PRESS [SPACE] TO REPLAY".
+//!
+//! Text is Overpass ExtraBold, the open-source descendant of Highway Gothic,
+//! laid out with [`FontAtlas::layout`] one glyph at a time so short legends can be
+//! letter-spaced the way signs space them. Every legend is capitals, so lines
+//! are placed by the font's **cap height** (measured from the atlas), not by its
+//! line box: a legend centred on a plate has as much plate above its capitals as
+//! below them.
+//!
+//! # Night glow
+//!
+//! Signs are retroreflective: at night their white border and legend catch the
+//! headlights. While the time of day's night level (the one that turns the
+//! night lights on) is above zero, the green signs' borders and legends and the
+//! badge's arrow glow warm white, scaled by that level, so the glow comes up
+//! through dusk and is gone by morning. A legend's glow is drawn from a twin of
+//! the font atlas, white with an alpha that falls off across the distance
+//! field's padding outside each glyph; the shapes' glow comes from the sign
+//! kit's glow atlas.
 //!
 //! # Allocation-free
 //!
-//! Text is formatted into a fixed [`StackStr`] buffer and laid out with
-//! [`FontAtlas::layout`], which emits one quad per glyph through a callback. No
-//! per-frame heap allocation happens anywhere on this path.
+//! Numbers are formatted into a fixed [`StackStr`] buffer, and every glyph and
+//! shape goes to the renderer as it is made. No per-frame heap allocation
+//! happens anywhere on this path.
 //!
 //! # Safe area
 //!
@@ -23,11 +58,11 @@
 //!
 //! # UI scale
 //!
-//! Font sizes and margins are authored in **points** (the `HUD_*` constants) and
+//! Sizes and margins are authored in **points** (the `HUD_*` constants) and
 //! multiplied by [`RenderDevice::surface_scale`][scale], the drawable pixels per
 //! window point. The HUD therefore keeps the same on-screen size at every render
-//! resolution the Graphics menu offers. At 100% on Retina the text is
-//! drawn with twice the pixels, not at half the size.
+//! resolution the Graphics menu offers. At 100% on Retina it is drawn with twice
+//! the pixels, not at half the size.
 //!
 //! [surface_size]: stickshift_render_api::RenderDevice::surface_size
 //! [insets]: stickshift_render_api::RenderDevice::safe_area_insets
@@ -36,13 +71,24 @@
 use std::fmt::Write as _;
 
 use stickshift_core::Renderer;
-use stickshift_render_api::{ColorSpace, FontAtlas, Glyph, OverlayQuad, TextureData};
+use stickshift_render_api::{
+    ColorSpace, FontAtlas, Glyph, OverlayFill, OverlayQuad, TextureData, TextureHandle,
+};
 
 use crate::config::{
-    HUD_BANNER_PX, HUD_BLACK_COLOR, HUD_DIM_COLOR, HUD_MARGIN, HUD_SCORE_PX, HUD_TEXT_COLOR,
-    HUD_TITLE_PX,
+    HUD_BADGE_ARROW_PT, HUD_BADGE_FRAME, HUD_BADGE_GAP, HUD_BADGE_PAD, HUD_BADGE_PT,
+    HUD_BLACK_COLOR, HUD_BOARD_FRAME, HUD_BOARD_LABEL_PT, HUD_BOARD_PAD, HUD_BOARD_ROW_GAP,
+    HUD_BOARD_VALUE_PT, HUD_BOARD_WIDTH, HUD_DIM_COLOR, HUD_GLOW_MAX, HUD_GLOW_RGB, HUD_GREEN,
+    HUD_HINT_ARROW_PT, HUD_HINT_BOTTOM, HUD_HINT_COLOR, HUD_HINT_GAP, HUD_HINT_KEY, HUD_HINT_PT,
+    HUD_INK, HUD_KEY_PAD, HUD_KEY_RADIUS, HUD_MARGIN, HUD_PLAQUE_FRAME, HUD_PLAQUE_PAD,
+    HUD_PLAQUE_PT, HUD_PROMPT_GAP, HUD_PROMPT_PT, HUD_REPLAY_GAP, HUD_SCORE_FRAME, HUD_SCORE_GAP,
+    HUD_SCORE_LABEL_PT, HUD_SCORE_MIN_DIGITS, HUD_SCORE_PAD, HUD_SCORE_PT, HUD_STACK_GAP,
+    HUD_STRIP_PAD, HUD_STRIP_PT, HUD_TITLE_GAP, HUD_TRACK_HINT, HUD_TRACK_KEY, HUD_TRACK_LABEL,
+    HUD_TRACK_PROMPT, HUD_TRACK_ROW, HUD_TRACK_STRIP, HUD_TRACK_WORDMARK, HUD_WHITE, HUD_WORDMARK,
+    HUD_YELLOW,
 };
 use crate::game::{CarRunner, GameState};
+use crate::signs::{inset, Arrow, SignKit};
 
 /// A tiny fixed-capacity string, so the HUD can format numbers each frame without
 /// touching the heap. Writes past `N` bytes are dropped rather than panicking —
@@ -81,22 +127,65 @@ impl<const N: usize> std::fmt::Write for StackStr<N> {
     }
 }
 
+/// A number formatted on the stack.
+fn number(value: u64) -> StackStr<24> {
+    let mut s = StackStr::new();
+    let _ = write!(s, "{value}");
+    s
+}
+
 /// Magic bytes at the head of the committed font binary.
 const FONT_MAGIC: &[u8; 4] = b"KFNT";
 /// Number of `f32`s per glyph record in the font binary.
 const GLYPH_FLOATS: usize = 9;
 
+/// No glow: what everything that is not a reflective sign is drawn with.
+const NO_GLOW: [f32; 4] = [0.0; 4];
+
+/// Everything the HUD draws with, loaded once in `init`.
+pub(crate) struct HudAssets {
+    /// The SDF font atlas.
+    pub(crate) font: FontAtlas,
+    /// The font atlas's glow twin: white, alpha falling off outside each glyph.
+    pub(crate) font_glow: TextureHandle,
+    /// The font's cap height, in ems: how far its capitals rise above the
+    /// baseline.
+    pub(crate) cap: f32,
+    /// The sign kit: plates, key caps, arrows and their glow.
+    pub(crate) signs: SignKit,
+}
+
+impl HudAssets {
+    /// Load the font atlas at `font_path`, generate the sign kit, and upload
+    /// both through the render seam.
+    pub(crate) fn load(renderer: &mut dyn Renderer, font_path: &str) -> Self {
+        let (font, font_glow) = load_font(renderer, font_path);
+        let cap = cap_height(&font);
+        let signs = SignKit::new(renderer);
+        Self {
+            font,
+            font_glow,
+            cap,
+            signs,
+        }
+    }
+}
+
 /// Load the committed SDF font atlas (baked by the `gen_font` example) and upload
-/// its texture, returning the [`FontAtlas`] the HUD lays text out with.
+/// its texture, returning the [`FontAtlas`] the HUD lays text out with, and the
+/// handle of its glow twin.
 ///
 /// The binary is self-contained — metrics plus a single-channel distance field —
 /// so the runtime needs neither a font parser nor an image decoder. The distance
 /// channel is expanded to RGBA for upload (the overlay's SDF mode reads `.r`).
+/// The glow twin is the same field turned into alpha: zero at the padding's
+/// outer edge, rising to full at the glyph's edge, so drawing a glyph's quad
+/// with it in the overlay's textured mode gives a soft halo the glyph covers.
 ///
 /// # Panics
 /// If the file is missing or malformed: it is a committed asset, so a bad one is a
 /// build error, not a runtime condition to recover from.
-pub(crate) fn load_font(renderer: &mut dyn Renderer, path: &str) -> FontAtlas {
+pub(crate) fn load_font(renderer: &mut dyn Renderer, path: &str) -> (FontAtlas, TextureHandle) {
     let data = std::fs::read(path).unwrap_or_else(|e| panic!("read font atlas {path}: {e}"));
     assert!(
         data.len() >= 28 && &data[..4] == FONT_MAGIC,
@@ -133,21 +222,29 @@ pub(crate) fn load_font(renderer: &mut dyn Renderer, path: &str) -> FontAtlas {
     }
 
     // Expand the single-channel distance field to RGBA for the seam's texture
-    // upload; the overlay's SDF mode samples the red channel.
+    // upload; the overlay's SDF mode samples the red channel. The glow twin
+    // eases in from the padding's edge (0) to the glyph's edge (128).
     let field = &data[pixels_off..pixels_off + (width * height) as usize];
     let mut rgba = Vec::with_capacity(field.len() * 4);
+    let mut glow = Vec::with_capacity(field.len() * 4);
     for &d in field {
         rgba.extend_from_slice(&[d, d, d, 255]);
+        let t = (f32::from(d) / 128.0).min(1.0);
+        glow.extend_from_slice(&[255, 255, 255, (t * t * 255.0).round() as u8]);
     }
-    // Distance data, not colour: it must be sampled as stored.
-    let texture = renderer.create_texture(&TextureData {
-        width,
-        height,
-        rgba8: &rgba,
-        color_space: ColorSpace::Linear,
-    });
+    // Distance and alpha are data, not colour: both are sampled as stored.
+    let mut upload = |rgba8: &[u8]| {
+        renderer.create_texture(&TextureData {
+            width,
+            height,
+            rgba8,
+            color_space: ColorSpace::Linear,
+        })
+    };
+    let texture = upload(&rgba);
+    let font_glow = upload(&glow);
 
-    FontAtlas {
+    let font = FontAtlas {
         texture,
         first_char,
         glyphs,
@@ -159,33 +256,390 @@ pub(crate) fn load_font(renderer: &mut dyn Renderer, path: &str) -> FontAtlas {
             bearing: [0.0, 0.0],
             advance: 0.25,
         },
+    };
+    (font, font_glow)
+}
+
+/// The font's cap height in ems, measured from the atlas's `H`.
+///
+/// A glyph's quad is not its ink: the baker pads every cell so the distance field
+/// has room to fall off. `H` stands on the baseline, so its quad reaches exactly
+/// one padding below it, which measures the padding, and its ink is the quad
+/// less a padding at the top and at the bottom.
+fn cap_height(font: &FontAtlas) -> f32 {
+    let h = font.glyph('H');
+    let pad = h.bearing[1] + h.size[1];
+    (h.size[1] - 2.0 * pad).max(0.0)
+}
+
+/// The glow a reflective sign gets at `night` (0 by day, 1 at night): warm
+/// white, at a strength that follows the night level.
+fn glow_color(night: f32) -> [f32; 4] {
+    let [r, g, b] = HUD_GLOW_RGB;
+    [r, g, b, HUD_GLOW_MAX * night.clamp(0.0, 1.0)]
+}
+
+/// What one frame's layout needs to know about the screen.
+#[derive(Debug, Clone, Copy)]
+struct Screen {
+    /// The safe area, `[x, y, width, height]` in pixels.
+    safe: [f32; 4],
+    /// Drawable pixels per point.
+    ui: f32,
+    /// The reflective signs' glow this frame (alpha 0 by day).
+    glow: [f32; 4],
+}
+
+impl Screen {
+    /// `points` in pixels.
+    fn pt(&self, points: f32) -> f32 {
+        points * self.ui
+    }
+
+    /// The centre of the safe area.
+    fn centre(&self) -> [f32; 2] {
+        let [x, y, w, h] = self.safe;
+        [x + w * 0.5, y + h * 0.5]
+    }
+}
+
+/// How a line of text is set: its size, letter-spacing, colour and glow.
+#[derive(Debug, Clone, Copy)]
+struct Style {
+    /// Em size, in pixels.
+    px: f32,
+    /// Letter-spacing between glyphs, in ems.
+    tracking: f32,
+    /// The legend's colour.
+    color: [f32; 4],
+    /// Its glow, drawn under it ([`NO_GLOW`] for none).
+    glow: [f32; 4],
+}
+
+impl Style {
+    /// Untracked text in `color` that does not glow.
+    fn new(px: f32, color: [f32; 4]) -> Self {
+        Self {
+            px,
+            tracking: 0.0,
+            color,
+            glow: NO_GLOW,
+        }
+    }
+
+    /// The same, letter-spaced by `tracking` ems.
+    fn tracked(self, tracking: f32) -> Self {
+        Self { tracking, ..self }
+    }
+
+    /// The same, glowing with `glow`.
+    fn glowing(self, glow: [f32; 4]) -> Self {
+        Self { glow, ..self }
+    }
+}
+
+impl HudAssets {
+    /// Height of the capitals at `px` pixels per em.
+    fn cap_px(&self, px: f32) -> f32 {
+        self.cap * px
+    }
+
+    /// Width of `text` set in `style`: its advances plus the letter-spacing
+    /// between its glyphs.
+    fn width(&self, text: &str, style: Style) -> f32 {
+        let gaps = text.chars().count().saturating_sub(1) as f32;
+        self.font.measure(text, style.px) + gaps * style.tracking * style.px
+    }
+
+    /// One line of `text` set in `style`, its baseline's left end at `origin`;
+    /// under it, its glow, when the style's glow is not [`NO_GLOW`].
+    fn text(&self, text: &str, origin: [f32; 2], style: Style, emit: &mut impl FnMut(OverlayQuad)) {
+        if style.glow[3] > 0.0 {
+            let texture = self.font_glow;
+            let glow = Style {
+                color: style.glow,
+                ..style
+            };
+            self.glyphs(text, origin, glow, &mut |mut quad: OverlayQuad| {
+                quad.fill = OverlayFill::Textured(texture);
+                emit(quad);
+            });
+        }
+        self.glyphs(text, origin, style, emit);
+    }
+
+    /// [`text`](Self::text), centred on `centre_x`.
+    fn centred(
+        &self,
+        text: &str,
+        centre_x: f32,
+        baseline: f32,
+        style: Style,
+        emit: &mut impl FnMut(OverlayQuad),
+    ) {
+        let x = centre_x - self.width(text, style) * 0.5;
+        self.text(text, [x, baseline], style, emit);
+    }
+
+    /// Lay `text` out a glyph at a time so it can be letter-spaced, which
+    /// [`FontAtlas::layout`] alone does not do.
+    fn glyphs(
+        &self,
+        text: &str,
+        origin: [f32; 2],
+        style: Style,
+        emit: &mut impl FnMut(OverlayQuad),
+    ) {
+        let mut pen = origin[0];
+        let mut buf = [0u8; 4];
+        for c in text.chars() {
+            let one = c.encode_utf8(&mut buf);
+            self.font
+                .layout(one, [pen, origin[1]], style.px, style.color, &mut *emit);
+            pen += (self.font.glyph(c).advance + style.tracking) * style.px;
+        }
+    }
+
+    /// Height of a "PRESS [SPACE] …" prompt: its key cap's.
+    fn prompt_height(&self, screen: &Screen) -> f32 {
+        self.cap_px(screen.pt(HUD_PROMPT_PT)) + 2.0 * screen.pt(HUD_KEY_PAD[1])
+    }
+
+    /// "PRESS [SPACE] `tail`", centred on `centre_x`, its key cap's top at `top`.
+    fn prompt(
+        &self,
+        tail: &str,
+        centre_x: f32,
+        top: f32,
+        screen: &Screen,
+        emit: &mut impl FnMut(OverlayQuad),
+    ) {
+        let words = Style::new(screen.pt(HUD_PROMPT_PT), HUD_WHITE).tracked(HUD_TRACK_PROMPT);
+        let key_legend = words.tracked(HUD_TRACK_KEY);
+        let gap = screen.pt(HUD_PROMPT_GAP);
+        let [pad_x, pad_y] = HUD_KEY_PAD.map(|p| screen.pt(p));
+        let press = self.width("PRESS", words);
+        let key_w = self.width("SPACE", key_legend) + 2.0 * pad_x;
+        let tail_w = self.width(tail, words);
+        let baseline = top + pad_y + self.cap_px(words.px);
+
+        let mut x = centre_x - (press + gap + key_w + gap + tail_w) * 0.5;
+        self.text("PRESS", [x, baseline], words, emit);
+        x += press + gap;
+        let key = [x, top, key_w, self.prompt_height(screen)];
+        self.signs
+            .outline(key, screen.pt(HUD_KEY_RADIUS), HUD_WHITE, emit);
+        self.text("SPACE", [x + pad_x, baseline], key_legend, emit);
+        x += key_w + gap;
+        self.text(tail, [x, baseline], words, emit);
+    }
+
+    /// The title screen: the badge and the start prompt, centred together, and
+    /// the steering hint at the foot.
+    fn title(&self, screen: &Screen, emit: &mut impl FnMut(OverlayQuad)) {
+        let frame = HUD_BADGE_FRAME.scaled(screen.ui);
+        let legend = Style::new(screen.pt(HUD_BADGE_PT), HUD_WHITE)
+            .tracked(HUD_TRACK_WORDMARK)
+            .glowing(screen.glow);
+        let arrow = screen.pt(HUD_BADGE_ARROW_PT);
+        let gap = screen.pt(HUD_BADGE_GAP);
+        let [pad_left, pad_right, pad_y] = HUD_BADGE_PAD.map(|p| screen.pt(p));
+        let cap = self.cap_px(legend.px);
+        let word = self.width(HUD_WORDMARK, legend);
+        let edge = frame.edge();
+        let badge_w = pad_left + word + gap + arrow + pad_right + 2.0 * edge;
+        let badge_h = cap.max(arrow) + 2.0 * (pad_y + edge);
+        let title_gap = screen.pt(HUD_TITLE_GAP);
+        let [cx, cy] = screen.centre();
+        let top = cy - (badge_h + title_gap + self.prompt_height(screen)) * 0.5;
+
+        let badge = [cx - badge_w * 0.5, top, badge_w, badge_h];
+        self.signs
+            .plate(badge, frame, HUD_GREEN, HUD_WHITE, screen.glow, emit);
+        let mid = top + badge_h * 0.5;
+        let x = badge[0] + edge + pad_left;
+        self.text(HUD_WORDMARK, [x, mid + cap * 0.5], legend, emit);
+        let arrow_centre = [x + word + gap + arrow * 0.5, mid];
+        if screen.glow[3] > 0.0 {
+            self.signs
+                .arrow_glow(arrow_centre, arrow, screen.glow, emit);
+        }
+        self.signs
+            .arrow(arrow_centre, arrow, Arrow::UpRight, HUD_WHITE, emit);
+
+        self.prompt("TO START", cx, top + badge_h + title_gap, screen, emit);
+        self.steer_hint(screen, emit);
+    }
+
+    /// "← → STEER" at the foot of the title screen, in the hint colour.
+    fn steer_hint(&self, screen: &Screen, emit: &mut impl FnMut(OverlayQuad)) {
+        let label = Style::new(screen.pt(HUD_HINT_PT), HUD_HINT_COLOR).tracked(HUD_TRACK_HINT);
+        let [key_w, key_h] = HUD_HINT_KEY.map(|p| screen.pt(p));
+        let gap = screen.pt(HUD_HINT_GAP);
+        let radius = screen.pt(HUD_KEY_RADIUS);
+        let arrow = screen.pt(HUD_HINT_ARROW_PT);
+        let label_w = self.width("STEER", label);
+        let [cx, _] = screen.centre();
+        let top = screen.safe[1] + screen.safe[3] - screen.pt(HUD_HINT_BOTTOM) - key_h;
+
+        let mut x = cx - (2.0 * (key_w + gap) + label_w) * 0.5;
+        for direction in [Arrow::Left, Arrow::Right] {
+            let key = [x, top, key_w, key_h];
+            self.signs.outline(key, radius, HUD_HINT_COLOR, emit);
+            let centre = [x + key_w * 0.5, top + key_h * 0.5];
+            self.signs
+                .arrow(centre, arrow, direction, HUD_HINT_COLOR, emit);
+            x += key_w + gap;
+        }
+        let baseline = top + (key_h + self.cap_px(label.px)) * 0.5;
+        self.text("STEER", [x, baseline], label, emit);
+    }
+
+    /// The live score on its plate in the top-left of the safe area.
+    fn score_plate(&self, score: u64, screen: &Screen, emit: &mut impl FnMut(OverlayQuad)) {
+        let frame = HUD_SCORE_FRAME.scaled(screen.ui);
+        let label = Style::new(screen.pt(HUD_SCORE_LABEL_PT), HUD_WHITE)
+            .tracked(HUD_TRACK_LABEL)
+            .glowing(screen.glow);
+        let value = Style::new(screen.pt(HUD_SCORE_PT), HUD_WHITE).glowing(screen.glow);
+        let [pad_x, pad_y] = HUD_SCORE_PAD.map(|p| screen.pt(p));
+        let gap = screen.pt(HUD_SCORE_GAP);
+        let digits = number(score);
+        let content_w = self
+            .width(digits.as_str(), value)
+            .max(self.width(HUD_SCORE_MIN_DIGITS, value))
+            .max(self.width("SCORE", label));
+        let (label_cap, value_cap) = (self.cap_px(label.px), self.cap_px(value.px));
+        let edge = frame.edge();
+        let margin = screen.pt(HUD_MARGIN);
+        let plate = [
+            screen.safe[0] + margin,
+            screen.safe[1] + margin,
+            content_w + 2.0 * (pad_x + edge),
+            label_cap + gap + value_cap + 2.0 * (pad_y + edge),
+        ];
+        self.signs
+            .plate(plate, frame, HUD_GREEN, HUD_WHITE, screen.glow, emit);
+
+        let x = plate[0] + edge + pad_x;
+        let label_baseline = plate[1] + edge + pad_y + label_cap;
+        self.text("SCORE", [x, label_baseline], label, emit);
+        self.text(
+            digits.as_str(),
+            [x, label_baseline + gap + value_cap],
+            value,
+            emit,
+        );
+    }
+
+    /// The game-over screen: the plaque, the board (with the NEW BEST strip when
+    /// `new_best`) and the replay prompt, centred together.
+    fn game_over(
+        &self,
+        score: u64,
+        best: u64,
+        new_best: bool,
+        screen: &Screen,
+        emit: &mut impl FnMut(OverlayQuad),
+    ) {
+        let width = screen.pt(HUD_BOARD_WIDTH);
+
+        let plaque_frame = HUD_PLAQUE_FRAME.scaled(screen.ui);
+        let plaque_legend = Style::new(screen.pt(HUD_PLAQUE_PT), HUD_INK);
+        let plaque_cap = self.cap_px(plaque_legend.px);
+        let plaque_h = plaque_cap + 2.0 * (screen.pt(HUD_PLAQUE_PAD) + plaque_frame.edge());
+
+        let board_frame = HUD_BOARD_FRAME.scaled(screen.ui);
+        let [pad_x, pad_top, pad_bottom] = HUD_BOARD_PAD.map(|p| screen.pt(p));
+        let label = Style::new(screen.pt(HUD_BOARD_LABEL_PT), HUD_WHITE)
+            .tracked(HUD_TRACK_ROW)
+            .glowing(screen.glow);
+        let value = Style::new(screen.pt(HUD_BOARD_VALUE_PT), HUD_WHITE).glowing(screen.glow);
+        let value_cap = self.cap_px(value.px);
+        let row_gap = screen.pt(HUD_BOARD_ROW_GAP);
+        let rows_h = pad_top + value_cap + row_gap + value_cap + pad_bottom;
+        let strip_legend = Style::new(screen.pt(HUD_STRIP_PT), HUD_INK).tracked(HUD_TRACK_STRIP);
+        let strip_cap = self.cap_px(strip_legend.px);
+        let strip_h = if new_best {
+            strip_cap + 2.0 * screen.pt(HUD_STRIP_PAD)
+        } else {
+            0.0
+        };
+        let board_h = rows_h + strip_h + 2.0 * board_frame.edge();
+
+        let (stack_gap, replay_gap) = (screen.pt(HUD_STACK_GAP), screen.pt(HUD_REPLAY_GAP));
+        let block_h = plaque_h + stack_gap + board_h + replay_gap + self.prompt_height(screen);
+        let [cx, cy] = screen.centre();
+        let left = cx - width * 0.5;
+        let mut top = cy - block_h * 0.5;
+
+        // The warning plaque: black on yellow, never glowing.
+        let plaque = [left, top, width, plaque_h];
+        self.signs
+            .plate(plaque, plaque_frame, HUD_YELLOW, HUD_INK, NO_GLOW, emit);
+        let baseline = top + (plaque_h + plaque_cap) * 0.5;
+        self.centred("GAME OVER", cx, baseline, plaque_legend, emit);
+        top += plaque_h + stack_gap;
+
+        // The board: one row each for the score and the best, label on the left
+        // and number on the right, on a shared baseline.
+        let board = [left, top, width, board_h];
+        self.signs
+            .plate(board, board_frame, HUD_GREEN, HUD_WHITE, screen.glow, emit);
+        let inner = inset(board, board_frame.edge());
+        let mut baseline = inner[1] + pad_top + value_cap;
+        for (name, amount) in [("SCORE", score), ("BEST", best)] {
+            self.text(name, [inner[0] + pad_x, baseline], label, emit);
+            let digits = number(amount);
+            let x = inner[0] + inner[2] - pad_x - self.width(digits.as_str(), value);
+            self.text(digits.as_str(), [x, baseline], value, emit);
+            baseline += row_gap + value_cap;
+        }
+        if new_best {
+            // The strip hangs from the rows, square along its top and rounded
+            // only at the foot, where it follows the border's inside corners.
+            let strip = [inner[0], inner[1] + rows_h, inner[2], strip_h];
+            let radius = (board_frame.radius - board_frame.edge()).max(0.0);
+            self.signs.rounded_rect(strip, radius, HUD_YELLOW, emit);
+            let squared = [strip[0], strip[1], strip[2], radius.min(strip_h * 0.5)];
+            self.signs.fill(squared, HUD_YELLOW, emit);
+            let baseline = strip[1] + (strip_h + strip_cap) * 0.5;
+            self.centred("NEW BEST", cx, baseline, strip_legend, emit);
+        }
+        top += board_h + replay_gap;
+
+        self.prompt("TO REPLAY", cx, top, screen, emit);
     }
 }
 
 impl CarRunner {
     /// Draw this frame's HUD through the engine's overlay seam.
     ///
-    /// While [`GameState::Playing`] this is just the live score in the top-left
-    /// safe corner. On [`GameState::GameOver`] it dims the scene and centers a
-    /// "GAME OVER" banner with the final score, the best so far, and the replay
-    /// prompt. Called from the render pass with the frame already open.
+    /// A full-screen wash first (black on the title, the retiring fade as a run
+    /// starts, a dim on game over), then the state's signs: the title badge and
+    /// prompts on [`GameState::Ready`], the score plate while
+    /// [`GameState::Playing`], and the game-over plaque, board and replay prompt
+    /// on [`GameState::GameOver`]. Called from the render pass with the frame
+    /// already open.
     pub(crate) fn draw_hud(&self, renderer: &mut dyn Renderer) {
-        let Some(font) = self.font.as_ref() else {
+        let Some(hud) = self.hud.as_ref() else {
             return;
         };
 
         let (surface_w, surface_h) = renderer.surface_size();
         let (screen_w, screen_h) = (surface_w as f32, surface_h as f32);
         let [inset_top, inset_right, inset_bottom, inset_left] = renderer.safe_area_insets();
-        let _ = inset_right;
-        // Point-authored sizes to drawable pixels (see "UI scale" above).
-        let ui = renderer.surface_scale();
-        let (margin, score_px, title_px, banner_px) = (
-            HUD_MARGIN * ui,
-            HUD_SCORE_PX * ui,
-            HUD_TITLE_PX * ui,
-            HUD_BANNER_PX * ui,
-        );
+        let screen = Screen {
+            safe: [
+                inset_left,
+                inset_top,
+                screen_w - inset_left - inset_right,
+                screen_h - inset_top - inset_bottom,
+            ],
+            ui: renderer.surface_scale(),
+            glow: glow_color(self.day.look().night),
+        };
+        let mut emit = |quad: OverlayQuad| renderer.draw_overlay_quad(&quad);
 
         // Background wash, drawn FIRST so everything else composites over it
         // (overlay quads blend in record order):
@@ -205,63 +659,19 @@ impl CarRunner {
             GameState::GameOver => Some(HUD_DIM_COLOR),
         };
         if let Some(color) = wash {
-            renderer.draw_overlay_quad(&OverlayQuad::solid([0.0, 0.0, screen_w, screen_h], color));
+            emit(OverlayQuad::solid([0.0, 0.0, screen_w, screen_h], color));
         }
 
-        // Live score, top-left of the safe area — only once a run is under way.
-        // `layout`'s origin is the text baseline, so drop by one em to sit the
-        // cap-height under the inset.
-        if self.state != GameState::Ready {
-            let mut score_text = StackStr::<32>::new();
-            let _ = write!(score_text, "SCORE {}", self.score());
-            font.layout(
-                score_text.as_str(),
-                [inset_left + margin, inset_top + margin + score_px],
-                score_px,
-                HUD_TEXT_COLOR,
-                |quad| renderer.draw_overlay_quad(&quad),
-            );
-        }
-
-        // Both frozen states center a banner over the wash above; only the lines
-        // differ. `Playing` draws no banner at all.
-        let mut final_text = StackStr::<32>::new();
-        let mut best_text = StackStr::<32>::new();
-        let banner: &[(&str, f32)] = match self.state {
-            GameState::Playing => &[],
-            GameState::Ready => &[("OFFRAMP", title_px), ("PRESS SPACE TO START", banner_px)],
-            GameState::GameOver => {
-                let _ = write!(final_text, "SCORE {}", self.score());
-                let _ = write!(best_text, "BEST {}", self.best_score());
-                &[
-                    ("GAME OVER", title_px),
-                    (final_text.as_str(), banner_px),
-                    (best_text.as_str(), banner_px),
-                    ("PRESS SPACE TO REPLAY", banner_px),
-                ]
-            }
-        };
-
-        if banner.is_empty() {
-            return;
-        }
-
-        // Stack the lines around the vertical center of the safe area, so the
-        // block is centered rather than top-aligned.
-        let center_y = inset_top + (screen_h - inset_top - inset_bottom) * 0.5;
-        let block_h: f32 = banner.iter().map(|(_, px)| px * font.line_height).sum();
-        let mut baseline = center_y - block_h * 0.5 + banner[0].1;
-
-        for &(text, px) in banner {
-            let width = font.measure(text, px);
-            font.layout(
-                text,
-                [(screen_w - width) * 0.5, baseline],
-                px,
-                HUD_TEXT_COLOR,
-                |quad| renderer.draw_overlay_quad(&quad),
-            );
-            baseline += px * font.line_height;
+        match self.state {
+            GameState::Ready => hud.title(&screen, &mut emit),
+            GameState::Playing => hud.score_plate(self.score(), &screen, &mut emit),
+            GameState::GameOver => hud.game_over(
+                self.score(),
+                self.best_score(),
+                self.new_best,
+                &screen,
+                &mut emit,
+            ),
         }
     }
 }
@@ -272,9 +682,10 @@ mod tests {
 
     use stickshift_core::headless::Headless;
     use stickshift_core::input::Key;
-    use stickshift_render_api::{OverlayFill, RenderDevice as _};
+    use stickshift_render_api::RenderDevice as _;
 
     use crate::config::HUD_FADE_SECONDS;
+    use crate::daytime::{Phase, TimeOfDay};
 
     #[test]
     fn stack_str_formats_without_allocating() {
@@ -290,6 +701,13 @@ mod tests {
         let _ = write!(s, "12345678");
         let _ = write!(s, "overflow");
         assert_eq!(s.as_str(), "12345678", "the overflowing chunk is dropped");
+    }
+
+    #[test]
+    fn the_glow_follows_the_night_level() {
+        assert_eq!(glow_color(0.0)[3], 0.0, "no glow by day");
+        assert_eq!(glow_color(1.0)[3], HUD_GLOW_MAX, "full glow at night");
+        assert!((glow_color(0.5)[3] - HUD_GLOW_MAX * 0.5).abs() < 1e-6);
     }
 
     // -----------------------------------------------------------------------
@@ -314,13 +732,12 @@ mod tests {
         h.renderer().overlay_quads()[before..].to_vec()
     }
 
-    /// Boot the demo headlessly and leave it on its title screen.
+    /// Boot `game` headlessly and leave it on its title screen.
     ///
-    /// Zero frames still runs [`stickshift_core::Game::init`] (which loads the HUD font),
-    /// so nothing has been rendered yet and the first `hud_frame` after this is
-    /// genuinely the demo's first HUD frame.
-    fn booted() -> (CarRunner, Headless) {
-        let mut game = CarRunner::new();
+    /// Zero frames still runs [`stickshift_core::Game::init`] (which loads the HUD's
+    /// assets), so nothing has been rendered yet and the first `hud_frame` after
+    /// this is genuinely the demo's first HUD frame.
+    fn boot(mut game: CarRunner) -> (CarRunner, Headless) {
         let mut h = Headless::new();
         h.run(&mut game, 0);
         assert_eq!(
@@ -331,10 +748,14 @@ mod tests {
         (game, h)
     }
 
-    /// Boot and tap the start key, leaving the demo in [`GameState::Playing`] —
-    /// mirroring `game.rs`'s `started()` helper, and what a player does.
-    fn started() -> (CarRunner, Headless) {
-        let (mut game, mut h) = booted();
+    /// Boot a new game (the day cycling from the afternoon) on its title screen.
+    fn booted() -> (CarRunner, Headless) {
+        boot(CarRunner::new())
+    }
+
+    /// Tap the start key, leaving the demo in [`GameState::Playing`] — mirroring
+    /// `game.rs`'s `started()` helper, and what a player does.
+    fn start((mut game, mut h): (CarRunner, Headless)) -> (CarRunner, Headless) {
         h.input_mut().press_key(Key::Space);
         h.run(&mut game, 1);
         h.input_mut().release_key(Key::Space);
@@ -346,15 +767,20 @@ mod tests {
         (game, h)
     }
 
-    /// The loaded font atlas, or a loud failure.
+    /// Boot and start a new game.
+    fn started() -> (CarRunner, Headless) {
+        start(booted())
+    }
+
+    /// The loaded HUD assets, or a loud failure.
     ///
-    /// `draw_hud` returns early when the atlas is missing, so every assertion below
+    /// `draw_hud` returns early when they are missing, so every assertion below
     /// would "pass" by observing nothing. Failing here instead keeps that
     /// impossible.
-    fn font_of(game: &CarRunner) -> &FontAtlas {
-        game.font
+    fn hud_of(game: &CarRunner) -> &HudAssets {
+        game.hud
             .as_ref()
-            .expect("init loads the committed SDF atlas; without it draw_hud is a no-op")
+            .expect("init loads the HUD's assets; without them draw_hud is a no-op")
     }
 
     /// How many quads laying `text` out emits: one per glyph with a non-empty quad.
@@ -371,12 +797,45 @@ mod tests {
             .count()
     }
 
+    /// The glyph count of all of `lines` together.
+    fn glyphs_in(game: &CarRunner, lines: &[&str]) -> usize {
+        let font = &hud_of(game).font;
+        lines.iter().map(|line| visible_glyphs(font, line)).sum()
+    }
+
+    /// The frame's text: quads sampling the font atlas.
+    fn text_quads<'q>(game: &CarRunner, quads: &'q [OverlayQuad]) -> Vec<&'q OverlayQuad> {
+        let font = OverlayFill::Sdf(hud_of(game).font.texture);
+        quads.iter().filter(|q| q.fill == font).collect()
+    }
+
+    /// The frame's sign shapes in `color`: quads sampling the sign kit's field.
+    fn sign_quads<'q>(
+        game: &CarRunner,
+        quads: &'q [OverlayQuad],
+        color: [f32; 4],
+    ) -> Vec<&'q OverlayQuad> {
+        let field = OverlayFill::Sdf(hud_of(game).signs.field);
+        quads
+            .iter()
+            .filter(|q| q.fill == field && q.color == color)
+            .collect()
+    }
+
+    /// The frame's glow: quads drawn in the overlay's plain textured mode.
+    fn glow_quads(quads: &[OverlayQuad]) -> Vec<&OverlayQuad> {
+        quads
+            .iter()
+            .filter(|q| matches!(q.fill, OverlayFill::Textured(_)))
+            .collect()
+    }
+
     /// Assert the frame's **first** recorded quad is the full-screen wash, and
     /// return its color.
     ///
     /// Record order *is* composite order for the overlay (it blends source-over in
-    /// the order recorded), so the wash must come first or it paints over the text
-    /// instead of behind it. Nothing about a single quad reveals that, and a
+    /// the order recorded), so the wash must come first or it paints over the signs
+    /// instead of behind them. Nothing about a single quad reveals that, and a
     /// reordering of `draw_hud` would break it silently — hence an explicit check
     /// in every state that draws a wash.
     fn assert_wash_first(quads: &[OverlayQuad], surface: (u32, u32), state: &str) -> [f32; 4] {
@@ -394,7 +853,7 @@ mod tests {
         );
         assert!(
             quads[1..].iter().all(|q| q.fill != OverlayFill::Solid),
-            "{state}: only the leading quad is the wash; everything after it is text",
+            "{state}: only the leading quad is the wash; every sign is drawn from an atlas",
         );
         wash.color
     }
@@ -402,8 +861,8 @@ mod tests {
     /// Assert every quad lands inside the drawable.
     ///
     /// The HUD derives its layout from `surface_size` shrunk by the safe-area
-    /// insets, so a sign error there — or a banner that outgrows the screen — pushes
-    /// text off the edge where a unit test of `layout` alone would never see it.
+    /// insets, so a sign error there — or a sign that outgrows the screen — pushes
+    /// it off the edge where a unit test of the layout helpers would never see it.
     fn assert_within_surface(quads: &[OverlayQuad], surface: (u32, u32), state: &str) {
         let (w, h) = (surface.0 as f32, surface.1 as f32);
         for (i, q) in quads.iter().enumerate() {
@@ -421,64 +880,95 @@ mod tests {
         }
     }
 
-    /// Whether `quad` sits in the top-left corner the live score is laid out in
-    /// (one score line tall, left half of the screen).
+    /// Whether `quad` sits in the top-left corner the score plate is drawn in
+    /// (the left half of the screen, its top quarter).
     ///
-    /// Score glyphs and banner glyphs share the same atlas, tint and fill mode, so
-    /// position is the only thing that distinguishes them — and the corner is also
-    /// exactly where the score is *supposed* to be.
-    /// Whether `quad` sits in the top-left score corner rather than in the centered
-    /// banner block — the test for "this is a score glyph".
-    ///
-    /// The bound is the top-left *region* (left half, top quarter), not exact glyph
-    /// math. A glyph quad is not the glyph's ink: the baked atlas pads each cell for
-    /// the distance field, so `'S'` at 30px reports `size.y = 1.0` em with
-    /// `bearing.y = -0.854`, putting the box ~4px *below* the baseline it was laid
-    /// out on. Asserting against the baseline would fail on that padding while the
-    /// HUD is perfectly correct. The region test still distinguishes what matters —
-    /// a score drawn centered, or down in the banner, lands nowhere near here.
+    /// The bound is a *region*, not exact layout math: glyph quads carry the
+    /// atlas's padding and sign quads reach past their shapes for the distance
+    /// field's falloff, so neither is the ink. The region still distinguishes
+    /// what matters: a score drawn centred, or a banner glyph, lands nowhere near
+    /// here.
     fn in_score_corner(quad: &OverlayQuad, surface: (u32, u32)) -> bool {
         let [x, y, _, h] = quad.rect;
         x >= 0.0 && x < surface.0 as f32 * 0.5 && y >= 0.0 && y + h <= surface.1 as f32 * 0.25
     }
 
+    /// The box around `quads`: `[left, top, right, bottom]`.
+    fn bounds<'q>(quads: impl IntoIterator<Item = &'q OverlayQuad>) -> [f32; 4] {
+        quads.into_iter().fold(
+            [f32::MAX, f32::MAX, f32::MIN, f32::MIN],
+            |[l, t, r, b], q| {
+                let [x, y, w, h] = q.rect;
+                [l.min(x), t.min(y), r.max(x + w), b.max(y + h)]
+            },
+        )
+    }
+
     #[test]
-    fn the_hud_font_loads_against_the_headless_renderer() {
-        // `draw_hud` bails out when `font` is `None`, so if the committed atlas did
+    fn the_hud_assets_load_against_the_headless_renderer() {
+        // `draw_hud` bails out when `hud` is `None`, so if the committed atlas did
         // not load headlessly every HUD test here would pass by drawing nothing.
         // `init` loads it unconditionally through the seam's `create_texture`, which
         // `NullRenderer` implements, so it *does* load — pinned here so the rest of
         // this module can never degrade into vacuous assertions unnoticed.
         let (mut game, mut h) = booted();
         {
-            let font = font_of(&game);
-            assert!(!font.glyphs.is_empty(), "the atlas carries glyph metrics");
-            assert!(font.line_height > 0.0, "the atlas carries line metrics");
+            let hud = hud_of(&game);
             assert!(
-                visible_glyphs(font, "SCORE 0") > 0,
+                !hud.font.glyphs.is_empty(),
+                "the atlas carries glyph metrics"
+            );
+            assert!(hud.font.line_height > 0.0, "the atlas carries line metrics");
+            assert!(
+                hud.cap > 0.5 && hud.cap < 0.9,
+                "the cap height measured from the atlas is a plausible {} em",
+                hud.cap,
+            );
+            assert!(
+                visible_glyphs(&hud.font, "SCORE 0") > 0,
                 "the atlas can actually draw the score readout",
             );
-            // And its texture really went across the seam, so the SDF quads the HUD
-            // records name a texture the backend handed out.
-            assert!(
-                h.renderer().created_textures().contains(&font.texture),
-                "the atlas texture was uploaded through the render seam",
-            );
+            // And every texture really went across the seam, so the quads the HUD
+            // records name textures the backend handed out.
+            let created = h.renderer().created_textures();
+            for (texture, what) in [
+                (hud.font.texture, "font atlas"),
+                (hud.font_glow, "font glow"),
+                (hud.signs.field, "sign field atlas"),
+                (hud.signs.glow, "sign glow atlas"),
+            ] {
+                assert!(
+                    created.contains(&texture),
+                    "the {what} was uploaded through the render seam",
+                );
+            }
         }
 
         let quads = hud_frame(&mut game, &mut h);
         assert!(
             quads.len() > 1,
-            "the title screen records a wash plus glyph quads, not nothing",
+            "the title screen records a wash plus its signs, not nothing",
         );
     }
 
     #[test]
+    fn the_digits_are_tabular() {
+        // The score plate holds its width as the score counts up only if every
+        // digit advances the same distance: `gen_font` bakes them that way.
+        let (game, _h) = booted();
+        let font = &hud_of(&game).font;
+        let zero = font.glyph('0').advance;
+        for c in '1'..='9' {
+            assert_eq!(font.glyph(c).advance, zero, "{c} advances like 0");
+        }
+    }
+
+    #[test]
     fn hud_keeps_its_on_screen_size_at_every_render_scale() {
-        // at 2 drawable pixels per point (100% on Retina) the drawable is
-        // twice as large and every glyph must be too, so the title covers the
-        // same fraction of the window as at 1 pixel per point.
-        let glyph_heights = |scale: f32| -> Vec<f32> {
+        // At 2 drawable pixels per point (100% on Retina) the drawable is
+        // twice as large and every glyph and shape must be too, so the title
+        // covers the same fraction of the window as at 1 pixel per point.
+        let sizes = |scale: f32| -> Vec<[f32; 2]> {
             let (mut game, mut h) = booted();
             let (w, ht) = h.renderer().surface_size();
             h.renderer_mut().resize_surface(
@@ -488,16 +978,21 @@ mod tests {
             );
             hud_frame(&mut game, &mut h)
                 .iter()
-                .filter(|q| q.fill.is_sdf())
-                .map(|q| q.rect[3])
+                .filter(|q| q.fill != OverlayFill::Solid)
+                .map(|q| [q.rect[2], q.rect[3]])
                 .collect()
         };
-        let one = glyph_heights(1.0);
-        let two = glyph_heights(2.0);
+        let one = sizes(1.0);
+        let two = sizes(2.0);
         assert!(!one.is_empty());
-        assert_eq!(one.len(), two.len(), "the same glyphs are drawn");
+        assert_eq!(one.len(), two.len(), "the same glyphs and shapes are drawn");
         for (a, b) in one.iter().zip(&two) {
-            assert!((b - 2.0 * a).abs() < 1e-3, "glyph {a}px became {b}px");
+            for axis in 0..2 {
+                assert!(
+                    (b[axis] - 2.0 * a[axis]).abs() <= 1e-4 * b[axis].max(1.0),
+                    "a {a:?}px quad became {b:?}px",
+                );
+            }
         }
     }
 
@@ -513,28 +1008,48 @@ mod tests {
         assert_eq!(wash, HUD_BLACK_COLOR, "Ready washes to opaque black");
         assert_within_surface(&quads, surface, "Ready");
 
-        // Everything after the wash is a banner glyph, and the count matches the two
-        // title lines exactly — which is what proves no score readout was drawn. An
-        // exact count is stable here because both strings are fixed and the expected
-        // value is derived from the atlas rather than hardcoded.
-        let font = font_of(&game);
-        let expected =
-            visible_glyphs(font, "OFFRAMP") + visible_glyphs(font, "PRESS SPACE TO START");
+        // Exactly the badge's legend, the start prompt and the steering hint, and
+        // so no score: an exact count is stable because the strings are fixed and
+        // the expected value is derived from the atlas rather than hardcoded.
+        let expected = glyphs_in(
+            &game,
+            &[HUD_WORDMARK, "PRESS", "SPACE", "TO START", "STEER"],
+        );
         assert_eq!(
-            quads.len() - 1,
+            text_quads(&game, &quads).len(),
             expected,
-            "Ready draws exactly the title + prompt banner, and no score",
+            "Ready draws exactly the title's legends, and no score",
         );
         assert!(
-            !quads
-                .iter()
-                .any(|q| q.fill.is_sdf() && in_score_corner(q, surface)),
-            "Ready draws no text in the live-score corner",
+            !quads[1..].iter().any(|q| in_score_corner(q, surface)),
+            "Ready draws nothing in the score plate's corner",
+        );
+
+        // The badge is a green plate with a white border, legend and arrow, and
+        // the title is centred: the green plate straddles the middle of the screen.
+        let green = bounds(sign_quads(&game, &quads, HUD_GREEN));
+        assert!(green[0] < green[2], "the badge's plate is drawn");
+        let mid_x = surface.0 as f32 * 0.5;
+        assert!(
+            ((green[0] + green[2]) * 0.5 - mid_x).abs() < 1.0,
+            "the badge is centred across the screen",
+        );
+        assert!(
+            !sign_quads(&game, &quads, HUD_WHITE).is_empty(),
+            "the badge's border, arrow and the key cap are white",
+        );
+        assert!(
+            !sign_quads(&game, &quads, HUD_HINT_COLOR).is_empty(),
+            "the steering hint's key caps are drawn",
+        );
+        assert!(
+            glow_quads(&quads).is_empty(),
+            "the afternoon title does not glow"
         );
     }
 
     #[test]
-    fn playing_past_the_fade_draws_the_score_and_no_wash() {
+    fn playing_past_the_fade_draws_the_score_plate_and_no_wash() {
         let (mut game, mut h) = started();
         let surface = h.renderer().surface_size();
 
@@ -567,28 +1082,33 @@ mod tests {
         // Fade gone ⇒ no wash at all: while driving, the scene must be fully visible.
         assert!(
             quads.iter().all(|q| q.fill != OverlayFill::Solid),
-            "a fade-free Playing frame records no wash quad, only score glyphs",
+            "a fade-free Playing frame records no wash quad",
         );
         assert_within_surface(&quads, surface, "Playing");
 
-        // And the live score IS drawn — as SDF text, in the top-left safe
-        // corner. `draw_hud` reads `score()` after this frame's update, so the score
-        // the frame drew is exactly the one the game holds now.
-        let font = font_of(&game);
-        let text = format!("SCORE {}", game.score());
+        // The live score IS drawn — its label and digits, in the top-left safe
+        // corner, on a green plate with a white border. `draw_hud` reads `score()`
+        // after this frame's update, so the score the frame drew is exactly the
+        // one the game holds now.
+        let digits = game.score().to_string();
         assert_eq!(
-            quads.len(),
-            visible_glyphs(font, &text),
-            "Playing draws exactly the live score readout ({text:?})",
+            text_quads(&game, &quads).len(),
+            glyphs_in(&game, &["SCORE", &digits]),
+            "Playing draws exactly the score plate's label and number ({digits})",
         );
         assert!(
-            quads.iter().all(|q| q.fill.is_sdf()),
-            "score text is SDF glyphs, not solid quads",
+            !sign_quads(&game, &quads, HUD_GREEN).is_empty(),
+            "a green plate"
+        );
+        assert!(
+            !sign_quads(&game, &quads, HUD_WHITE).is_empty(),
+            "a white border"
         );
         assert!(
             quads.iter().all(|q| in_score_corner(q, surface)),
-            "the live score sits in the top-left safe corner",
+            "the score plate, and only it, sits in the top-left safe corner",
         );
+        assert!(glow_quads(&quads).is_empty(), "no glow in the afternoon");
     }
 
     #[test]
@@ -629,13 +1149,50 @@ mod tests {
             );
             previous = wash[3];
 
-            // The readout is already live under the fade — it is the wash that is
-            // temporary, not the score.
+            // The score plate is already live under the fade — it is the wash that
+            // is temporary, not the score.
             assert!(
                 quads[1..].iter().any(|q| in_score_corner(q, surface)),
-                "fade frame {frame}: the live score draws under the fade",
+                "fade frame {frame}: the score plate draws under the fade",
             );
         }
+    }
+
+    #[test]
+    fn the_signs_glow_at_night_and_not_by_day() {
+        // At night the score plate's border and legend glow, at the full night
+        // strength; the glow is extra quads drawn under them, so the legend
+        // itself is unchanged.
+        let (mut game, mut h) = start(boot(
+            CarRunner::new().with_time_of_day(TimeOfDay::Fixed(Phase::Night)),
+        ));
+        let surface = h.renderer().surface_size();
+        let quads = hud_frame(&mut game, &mut h);
+        assert_eq!(game.state, GameState::Playing);
+        assert_within_surface(&quads, surface, "Playing at night");
+
+        let glow = glow_quads(&quads);
+        assert!(!glow.is_empty(), "the score plate glows at night");
+        assert!(
+            glow.iter().all(|q| q.color[3] == HUD_GLOW_MAX),
+            "full night glows at full strength",
+        );
+        let digits = game.score().to_string();
+        assert_eq!(
+            text_quads(&game, &quads).len(),
+            glyphs_in(&game, &["SCORE", &digits]),
+            "the legend is drawn once, over its glow",
+        );
+        // Every glow quad comes before the white legend it lights.
+        let first_text = quads
+            .iter()
+            .position(|q| q.fill == OverlayFill::Sdf(hud_of(&game).font.texture))
+            .expect("the legend is drawn");
+        let first_glow = quads
+            .iter()
+            .position(|q| matches!(q.fill, OverlayFill::Textured(_)))
+            .expect("the glow is drawn");
+        assert!(first_glow < first_text, "glow first, legend over it");
     }
 
     /// Drive from the first `Playing` frame until the deterministic traffic ends the
@@ -643,7 +1200,7 @@ mod tests {
     /// the **`GameOver` frame's** quads.
     ///
     /// The crash frame's `update` flips the state before `render` runs, so the frame
-    /// the run ends on already draws the game-over overlay.
+    /// the run ends on already draws the game-over screen.
     fn drive_to_game_over() -> (CarRunner, Headless, Vec<OverlayQuad>, Vec<OverlayQuad>) {
         let (mut game, mut h) = started();
         let mut playing: Option<Vec<OverlayQuad>> = None;
@@ -658,13 +1215,30 @@ mod tests {
         panic!("the center runner never crashed in 3000 frames");
     }
 
+    /// Assert the non-wash quads form one block centred in the drawable.
+    fn assert_centred(quads: &[OverlayQuad], surface: (u32, u32), state: &str) {
+        let [l, t, r, b] = bounds(&quads[1..]);
+        let (w, h) = (surface.0 as f32, surface.1 as f32);
+        // The block's quads reach a little past its shapes for the distance
+        // field's falloff, more at the plaque's rounded top than at the key
+        // cap's foot, so allow a few points either way.
+        assert!(
+            ((l + r) * 0.5 - w * 0.5).abs() < 4.0,
+            "{state}: the block is centred across ({l}..{r} on {w})",
+        );
+        assert!(
+            ((t + b) * 0.5 - h * 0.5).abs() < 4.0,
+            "{state}: the block is centred down ({t}..{b} on {h})",
+        );
+    }
+
     #[test]
-    fn game_over_dims_the_scene_and_adds_a_banner() {
+    fn game_over_dims_the_scene_and_shows_the_plaque_and_board() {
         let (game, h, playing, quads) = drive_to_game_over();
         let surface = h.renderer().surface_size();
 
         // A *dim*, not the title screen's blackout: the crashed car has to stay
-        // visible behind the banner, which is what the partial alpha buys.
+        // visible behind the signs, which is what the partial alpha buys.
         let wash = assert_wash_first(&quads, surface, "GameOver");
         assert_eq!(wash, HUD_DIM_COLOR, "GameOver dims rather than blacks out");
         assert!(
@@ -673,51 +1247,84 @@ mod tests {
             wash[3],
         );
         assert_within_surface(&quads, surface, "GameOver");
-
-        // The banner's four lines sit on top of the still-live score, so this frame
-        // records strictly more quads than the Playing frame just before it.
         assert!(
-            quads.len() > playing.len(),
-            "the game-over banner adds quads ({} vs the preceding Playing frame's {})",
-            quads.len(),
-            playing.len(),
+            playing.iter().any(|q| in_score_corner(q, surface)),
+            "the frame before the crash drew the score plate",
         );
 
-        // Exactly: the live readout plus the four banner lines. Stable because the
-        // strings are fixed (bar the two numbers, taken from the game) and the
-        // per-string counts come from the atlas.
-        let font = font_of(&game);
-        let score = format!("SCORE {}", game.score());
-        let best = format!("BEST {}", game.best_score());
-        let expected: usize = [
-            score.as_str(), // the live readout, still drawn in GameOver
-            "GAME OVER",
-            score.as_str(), // the banner's final score
-            best.as_str(),
-            "PRESS SPACE TO REPLAY",
-        ]
-        .iter()
-        .map(|line| visible_glyphs(font, line))
-        .sum();
+        // The first run of a session has no earlier best to beat.
+        assert!(!game.new_best, "the session's first run is not a new best");
+
+        // Exactly: the plaque, the board's two rows and the replay prompt. The
+        // score plate is gone (the board reports the score now), so nothing is
+        // left in its corner.
+        let score = game.score().to_string();
+        let best = game.best_score().to_string();
+        let expected = glyphs_in(
+            &game,
+            &[
+                "GAME OVER",
+                "SCORE",
+                &score,
+                "BEST",
+                &best,
+                "PRESS",
+                "SPACE",
+                "TO REPLAY",
+            ],
+        );
         assert_eq!(
-            quads.len() - 1,
+            text_quads(&game, &quads).len(),
             expected,
-            "GameOver draws the live score plus the four banner lines",
+            "GameOver draws the plaque, the board's rows and the replay prompt",
         );
-
-        // The banner is centred vertically rather than top-aligned: every glyph
-        // outside the score corner lands in the middle half of the drawable.
-        let banner: Vec<&OverlayQuad> = quads[1..]
-            .iter()
-            .filter(|q| !in_score_corner(q, surface))
-            .collect();
-        assert!(!banner.is_empty(), "the game-over banner is drawn");
-        let height = surface.1 as f32;
         assert!(
-            banner
-                .iter()
-                .all(|q| q.rect[1] >= height * 0.25 && q.rect[1] + q.rect[3] <= height * 0.75),
-            "the banner block is centred, not top-aligned",
+            !quads[1..].iter().any(|q| in_score_corner(q, surface)),
+            "the score plate makes way for the board",
         );
+        assert!(
+            !sign_quads(&game, &quads, HUD_YELLOW).is_empty(),
+            "the plaque is yellow",
+        );
+        assert!(
+            !sign_quads(&game, &quads, HUD_INK).is_empty(),
+            "with a black border",
+        );
+        assert!(
+            !sign_quads(&game, &quads, HUD_GREEN).is_empty(),
+            "the board is green",
+        );
+        assert_centred(&quads, surface, "GameOver");
+    }
+
+    #[test]
+    fn a_new_best_hangs_a_strip_from_the_board() {
+        let (mut game, mut h, _, plain) = drive_to_game_over();
+        let surface = h.renderer().surface_size();
+        assert!(!game.new_best);
+
+        // The game-over screen is redrawn every frame while it waits for the
+        // replay key, so flipping the flag shows what a run that beat the best
+        // gets: the strip's legend, more yellow, and a taller (still centred) block.
+        game.new_best = true;
+        let strip = hud_frame(&mut game, &mut h);
+        assert_eq!(game.state, GameState::GameOver);
+        assert_within_surface(&strip, surface, "GameOver with a new best");
+        assert_eq!(
+            text_quads(&game, &strip).len(),
+            text_quads(&game, &plain).len() + glyphs_in(&game, &["NEW BEST"]),
+            "the strip adds its legend",
+        );
+        assert!(
+            sign_quads(&game, &strip, HUD_YELLOW).len()
+                > sign_quads(&game, &plain, HUD_YELLOW).len(),
+            "the strip is yellow",
+        );
+        let (with, without) = (bounds(&strip[1..]), bounds(&plain[1..]));
+        assert!(
+            with[3] - with[1] > without[3] - without[1],
+            "the board grows to hold the strip",
+        );
+        assert_centred(&strip, surface, "GameOver with a new best");
     }
 }

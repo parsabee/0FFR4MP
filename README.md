@@ -1,5 +1,7 @@
 # Offramp
 
+![OFF-RAMP: an endless freeway runner, built on Stick Shift Engine](docs/images/banner.png)
+
 An endless freeway runner on [Stick Shift Engine](https://github.com/parsabee/StickShiftEngine).
 
 ![Offramp](docs/images/offramp.gif)
@@ -86,9 +88,14 @@ Traffic never drives into you. A car won't move into a lane you're coming up on,
 it goes back if you close in while it's moving over. If you touch a car, it's because
 you drove into it.
 
-The HUD shows the live score while you drive, and a centered `GAME OVER` banner with
-the final score, the session best and the replay prompt after a crash. Progress and
-the crash report are also printed to stdout.
+The HUD is freeway signage, in Overpass (the open-source descendant of the US
+freeway-sign lettering). The title screen is the logo, a green guide sign reading
+OFF-RAMP with an exit arrow, over a "PRESS [SPACE] TO START" prompt. While you drive,
+the score sits on a small green plate in the top-left corner, like a mile marker.
+After a crash, a yellow GAME OVER plaque hangs over a green board listing the score and
+the session best, with a yellow NEW BEST strip when the run beat an earlier one. At
+night the green signs' borders and lettering glow, as real signs do in headlights.
+Progress and the crash report are also printed to stdout.
 
 Sound: the music starts when you do — the title screen is silent — and then
 loops for the rest of the session, across crashes and replays alike; an impact plays
@@ -133,7 +140,8 @@ One line per module in [`src/`](src), and what it owns:
 | [`game.rs`](src/game.rs) | `CarRunner`, the `stickshift_core::Game` implementation: steering input, the state machine, the difficulty ramp, scoring, the day clock, streaming (including where traffic spawns), the rebase bookkeeping, collision, the traffic step, and the two sound triggers (music on the start transition, impact on the end of a run). |
 | [`lighting.rs`](src/lighting.rs) | The night lights a frame adds: the player's headlight beams, the streetlights and every traffic car's beam, in priority order, fading in far ahead and inside the renderer's light budget. |
 | [`render.rs`](src/render.rs) | The render pass: pushes the time of day's sun and sky and adds the night lights, gathers this frame's transforms from the ECS world, and records the draws grouped by pipeline and texture, with glowing parts emissive after dark. Allocates no GPU resources. |
-| [`hud.rs`](src/hud.rs) | The on-screen HUD: loads the SDF font atlas, and draws the score, the title/game-over banners and the screen washes through the engine's 2D overlay seam. Allocation-free text via `StackStr` + `FontAtlas::layout`. |
+| [`hud.rs`](src/hud.rs) | The on-screen HUD, laid out as freeway signs: loads the SDF font atlas and draws the title screen, the score plate, the game-over plaque and board, their night glow, and the screen washes through the engine's 2D overlay seam. Allocation-free, letter-spaced text via `StackStr` + `FontAtlas::layout`. |
+| [`signs.rs`](src/signs.rs) | The sign kit the HUD is built from: rounded plates (nine-sliced), key-cap outlines and arrows as signed-distance fields generated at startup, and the glow atlas for their night glow. |
 
 ## Asset bakers (`examples/`)
 
@@ -166,6 +174,17 @@ assembles the frames into the README's `docs/images/offramp.gif` with
 ./scripts/record-gif.sh   # macOS, needs a Metal device
 ```
 
+[`gen_brand`](examples/gen_brand.rs) renders the brand images on the CPU from the same font and
+arrow the HUD draws: the app icon (`docs/brand/icon.png` and `docs/brand/AppIcon.icns`, through
+macOS's `iconutil`) and this README's banner (`docs/images/banner.png`), over a night frame from
+`record_demo`. The engine has no app-icon hook and the game ships no `.app` bundle yet, so the
+`.icns` is ready for one rather than used by the binary.
+
+```sh
+cargo run --release -p offramp --example record_demo -- target/night night
+cargo run --release -p offramp --example gen_brand -- target/night/frame_0040.png
+```
+
 ## Asset licences
 
 Everything under [`assets/`](assets) is free to redistribute. Credits below; the
@@ -176,7 +195,7 @@ font's full licence text is committed alongside it as `assets/font-OFL.txt`.
 | `sports_car.glb` (player), `car.glb`, `car2.glb`, `police_car.glb` (traffic) | **Quaternius** car models | CC0 1.0 — public domain, no attribution required |
 | `skyscraper_a.glb`, `skyscraper_b.glb`, `large_a.glb`, `large_b.glb`, `large_c.glb`, `small_a.glb`, `small_b.glb`, `low_a.glb` | **Kenney** City Kit | CC0 1.0 — public domain, no attribution required |
 | `asphalt_src.jpg` (baked into `road.gltf`) | **Poly Haven** [`asphalt_02`](https://polyhaven.com/a/asphalt_02) diffuse | CC0 1.0 — public domain, no attribution required |
-| `font.ttf` (baked into `font.bin`) | **Roboto**, © 2011 The Roboto Project Authors | SIL Open Font License 1.1 — see `assets/font-OFL.txt` |
+| `font.ttf` (baked into `font.bin`) | **Overpass** ExtraBold, © 2021 The Overpass Project Authors ([RedHatOfficial/Overpass](https://github.com/RedHatOfficial/Overpass)) | SIL Open Font License 1.1 — see `assets/font-OFL.txt` |
 | `runner_loop.wav` (music), `car_crash_impact_only.wav` (impact) | Generated for this project with **Claude** (Anthropic) | CC0 1.0 — public domain, no attribution required |
 
 The credits above are given as courtesy; the CC0 assets impose no attribution
