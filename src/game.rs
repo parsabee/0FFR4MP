@@ -24,8 +24,8 @@ use stickshift_ecs::{
 use stickshift_math::glam::{DQuat, DVec2, Quat, Vec2, Vec3};
 use stickshift_math::Transform;
 use stickshift_render_api::{
-    EmitterHandle, EmitterParams, Floor, MeshData, MeshHandle, ParticleBlend, PipelineDescriptor,
-    PipelineHandle, PipelineKind, TextureHandle,
+    EmitterHandle, EmitterParams, Floor, MeshData, MeshHandle, ParticleBlend, ParticleFacing,
+    PipelineDescriptor, PipelineHandle, PipelineKind, TextureHandle,
 };
 use stickshift_scene::{Scene, StreamingConfig};
 
@@ -197,6 +197,15 @@ pub(crate) struct CarRunner {
     /// The spark emitter (the engine's GPU particles), created in `init`: placed
     /// and fired wherever a car hits something ([`Self::throw_sparks`]).
     pub(crate) sparks: Option<EmitterHandle>,
+    /// The rear tyres' smoke and mark emitters, created in `init`
+    /// ([`Self::tyre_effects`]).
+    pub(crate) tyres: Option<Tyres>,
+    /// Seconds the steering has been held hard ([`config::SKID_AFTER`]),
+    /// drained while it is not.
+    pub(crate) skid_held: f32,
+    /// The smoke's and the marks' rates as last set, so they are only set
+    /// again when they change.
+    tyre_rates: (f32, f32),
     /// The time of day ([`crate::daytime`]): the session's clock, advanced by
     /// driving time only, so it carries on across crashes and stands still on the
     /// title and game-over screens. Purely cosmetic: it never gates simulation.
@@ -281,7 +290,66 @@ fn spark_params() -> EmitterParams {
         color: config::SPARK_COLOR,
         stretch: config::SPARK_STRETCH,
         blend: ParticleBlend::Additive,
+        facing: ParticleFacing::Camera,
     }
+}
+
+/// The tyre smoke emitters' params, emitting `rate` a second: pale grey puffs
+/// leaving a rear tyre back and up, hanging back as the car pulls away, rising
+/// and billowing as they thin out.
+fn smoke_params(rate: f32) -> EmitterParams {
+    EmitterParams {
+        rate,
+        lifetime: config::SMOKE_LIFETIME,
+        speed: config::SMOKE_SPEED,
+        // Back (a fitted car faces `-Z`) and up.
+        direction: Vec3::new(0.0, 0.6, 1.0),
+        spread_deg: config::SMOKE_SPREAD_DEG,
+        radius: 0.08,
+        inherit: config::SMOKE_INHERIT,
+        gravity: Vec3::new(0.0, config::SMOKE_RISE, 0.0),
+        drag: config::SMOKE_DRAG,
+        floor: None,
+        size: config::SMOKE_SIZE,
+        color: config::SMOKE_COLOR,
+        stretch: 0.0,
+        blend: ParticleBlend::Alpha,
+        facing: ParticleFacing::Camera,
+    }
+}
+
+/// The tyre mark emitters' params, laying `rate` a second: dark rubber lying
+/// flat on the road along the way the car points, staying where it is laid
+/// and fading out.
+fn mark_params(rate: f32) -> EmitterParams {
+    EmitterParams {
+        rate,
+        lifetime: [config::SKID_LIFETIME, config::SKID_LIFETIME],
+        speed: [0.0, 0.0],
+        // Along the car, which faces `-Z`.
+        direction: Vec3::NEG_Z,
+        spread_deg: 0.0,
+        radius: 0.0,
+        inherit: 0.0,
+        gravity: Vec3::ZERO,
+        drag: 0.0,
+        floor: None,
+        size: [config::SKID_WIDTH, config::SKID_WIDTH],
+        color: config::SKID_COLOR,
+        stretch: 0.0,
+        blend: ParticleBlend::Alpha,
+        facing: ParticleFacing::Flat,
+    }
+}
+
+/// The emitters on the rear tyres, left then right: their smoke, and their
+/// marks.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Tyres {
+    /// The smoke each rear tyre puffs as the car accelerates.
+    pub(crate) smoke: [EmitterHandle; 2],
+    /// The marks each rear tyre lays as the car steers hard.
+    pub(crate) marks: [EmitterHandle; 2],
 }
 
 /// The engine's streaming slot that lot `lot` streams with: the one its
@@ -407,6 +475,9 @@ impl CarRunner {
             wreck: None,
             camera_drift: Vec3::ZERO,
             sparks: None,
+            tyres: None,
+            skid_held: 0.0,
+            tyre_rates: (0.0, 0.0),
             day: DayClock::new(TimeOfDay::Cycle),
         }
     }
@@ -744,6 +815,7 @@ impl CarRunner {
         if let Some(impact) = self.impact {
             ctx.audio().play_once(impact, config::IMPACT_VOLUME);
         }
+        self.stop_tyres(ctx);
         (self.s, self.car) = before;
         let mut player = Wrecked::driving(
             Who::Player,
@@ -986,6 +1058,7 @@ impl CarRunner {
         self.bump_cooldown = 0.0;
         self.boost = 0.0;
         (self.pitch, self.pitch_rate) = (0.0, 0.0);
+        self.skid_held = 0.0;
         let speed = self.current_speed();
         for (_e, driver) in ctx.world_mut().query_mut::<&mut Driver>() {
             driver.speed = driver.speed.min(speed);
@@ -1464,6 +1537,121 @@ impl CarRunner {
         self.place_player(ctx);
     }
 
+    /// Where the rear tyres are, left then right, `height` above the road: at
+    /// the rear axle, [`config::TYRE_INSET`] in from the car's sides, turned
+    /// with the car.
+    fn rear_tyres(&self, height: f32) -> [Vec3; 2] {
+        let (position, rotation) = (self.player_position(), self.player_rotation());
+        let across = self.player_car.footprint.x - config::TYRE_INSET;
+        // A fitted car faces `-Z`: its rear axle is toward `+Z`.
+        let back = config::WHEELBASE / 2.0;
+        let up = config::CAR_BOTTOM + height;
+        [-across, across].map(|x| position + rotation * Vec3::new(x, up, back))
+    }
+
+    /// The rear tyres' effects this step, with `steer` held, Up just `pressed`
+    /// or not, at `speed`, over `dt` seconds:
+    ///
+    /// - **Smoke** as the car accelerates: a puff of [`config::SMOKE_PUFF`]
+    ///   off each tyre when Up is pressed (fewer the further into accelerating
+    ///   the car already is), then [`config::SMOKE_WISPS`] a second thinning to
+    ///   none as the speed builds to full.
+    /// - **Marks** as it steers hard: once a steering key has been held at
+    ///   full lock, or swinging the wheels over from the other lock, for
+    ///   [`config::SKID_AFTER`] (time not steering hard drains it at
+    ///   [`config::SKID_EASE`]), each tyre lays a mark flat on the road while it
+    ///   still is, its
+    ///   particles [`config::SKID_SPACING`] apart: further apart, and so
+    ///   lighter, at first, closer and darker by [`config::SKID_FULL`].
+    ///
+    /// The emitters are placed at the tyres every step, so a mark starts where
+    /// the tyre is and follows it.
+    fn tyre_effects(
+        &mut self,
+        ctx: &mut EngineCtx,
+        steer: f32,
+        pressed: bool,
+        speed: f32,
+        dt: f32,
+    ) {
+        let Some(tyres) = self.tyres else {
+            return;
+        };
+        // Steering hard: a key held at full lock, or swinging the wheels over
+        // from the other lock (a flick).
+        let hard = steer != 0.0 && (self.car.wheel.abs() >= 0.98 || self.car.wheel * steer < 0.0);
+        self.skid_held = if hard {
+            (self.skid_held + dt).min(config::SKID_FULL)
+        } else {
+            (self.skid_held - config::SKID_EASE * dt).max(0.0)
+        };
+        let skid = (self.skid_held - config::SKID_AFTER) / (config::SKID_FULL - config::SKID_AFTER);
+        let mark_rate = if hard && skid > 0.0 {
+            let [light, dark] = config::SKID_SPACING;
+            speed / (light + (dark - light) * skid.min(1.0))
+        } else {
+            0.0
+        };
+        let building = Self::accelerating(ctx) && self.boost < 1.0;
+        let smoke_rate = if building {
+            config::SMOKE_WISPS * (1.0 - self.boost)
+        } else {
+            0.0
+        };
+
+        let rotation = self.player_rotation();
+        let velocity = self.player_forward() * speed;
+        let smoke_at = self.rear_tyres(config::SMOKE_HEIGHT);
+        let marks_at = self.rear_tyres(config::SKID_HEIGHT);
+        let renderer = ctx.renderer();
+        for (emitter, at) in tyres.smoke.into_iter().zip(smoke_at) {
+            renderer.place_emitter(
+                emitter,
+                &Transform::from_position_rotation(at, rotation),
+                velocity,
+            );
+        }
+        for (emitter, at) in tyres.marks.into_iter().zip(marks_at) {
+            renderer.place_emitter(
+                emitter,
+                &Transform::from_position_rotation(at, rotation),
+                velocity,
+            );
+        }
+        if pressed {
+            let puff = (config::SMOKE_PUFF as f32 * (1.0 - self.boost)).round() as u32;
+            for emitter in tyres.smoke {
+                renderer.emit(emitter, puff);
+            }
+        }
+        self.set_tyre_rates(ctx, smoke_rate, mark_rate);
+    }
+
+    /// Set the tyre smoke's and marks' rates, if they changed.
+    fn set_tyre_rates(&mut self, ctx: &mut EngineCtx, smoke: f32, marks: f32) {
+        let Some(tyres) = self.tyres else {
+            return;
+        };
+        let renderer = ctx.renderer();
+        if smoke != self.tyre_rates.0 {
+            for emitter in tyres.smoke {
+                renderer.set_emitter(emitter, &smoke_params(smoke));
+            }
+        }
+        if marks != self.tyre_rates.1 {
+            for emitter in tyres.marks {
+                renderer.set_emitter(emitter, &mark_params(marks));
+            }
+        }
+        self.tyre_rates = (smoke, marks);
+    }
+
+    /// Stop the tyres smoking and marking: the run has ended.
+    fn stop_tyres(&mut self, ctx: &mut EngineCtx) {
+        self.skid_held = 0.0;
+        self.set_tyre_rates(ctx, 0.0, 0.0);
+    }
+
     /// Throw `count` sparks from `at`, off something moving at `velocity`: place
     /// the spark emitter there and fire it.
     fn throw_sparks(&self, ctx: &mut EngineCtx, at: Vec3, velocity: Vec3, count: u32) {
@@ -1556,6 +1744,14 @@ impl Game for CarRunner {
         // The sparks: one emitter, placed and fired wherever a hit happens.
         // Its particles bounce off the road.
         self.sparks = Some(ctx.renderer().create_emitter(&spark_params()));
+        // The rear tyres: smoke as the car accelerates, marks as it steers
+        // hard. Both off until then.
+        let renderer = ctx.renderer();
+        let mut make = |params: &EmitterParams| renderer.create_emitter(params);
+        self.tyres = Some(Tyres {
+            smoke: [make(&smoke_params(0.0)), make(&smoke_params(0.0))],
+            marks: [make(&mark_params(0.0)), make(&mark_params(0.0))],
+        });
 
         // The cars are **imported** through `stickshift-assets` from
         // committed CC0 `.glb` models (Quaternius, public domain): the player drives
@@ -1710,6 +1906,11 @@ impl Game for CarRunner {
         // it with the road and the car's heading against it, now consistent with
         // any rebase this step.
         self.place_player(ctx);
+
+        // The rear tyres smoke as the car accelerates and mark the road as it
+        // steers hard, from where they now are.
+        let pressed = ctx.input().is_key_just_pressed(Key::Up);
+        self.tyre_effects(ctx, steer, pressed, speed, dt);
 
         // Follow the car with the chase camera: trail it from behind and above
         // down the road, turning with the road through a curve, looking at it.
@@ -4633,5 +4834,201 @@ mod tests {
             "the sparks moved as far as the world: {:?} against {moved:?}",
             h.renderer().particle_shift()
         );
+    }
+
+    /// The rear tyres' emitters.
+    fn tyres_of(game: &CarRunner) -> Tyres {
+        game.tyres.expect("created in init")
+    }
+
+    /// An emitter's rate now.
+    fn rate_of(h: &Headless, emitter: EmitterHandle) -> f32 {
+        h.renderer().emitter(emitter).expect("live").params.rate
+    }
+
+    #[test]
+    fn pressing_up_puffs_smoke_off_both_rear_tyres_that_thins_as_the_speed_builds() {
+        let (mut game, mut h) = started();
+        clear_traffic(&game, &h);
+        let tyres = tyres_of(&game);
+        let before = h.renderer().bursts().len();
+        h.input_mut().press_key(Key::Up);
+        h.run(&mut game, 1);
+        let puffs: Vec<_> = h.renderer().bursts()[before..]
+            .iter()
+            .filter(|b| tyres.smoke.contains(&b.emitter))
+            .copied()
+            .collect();
+        assert_eq!(puffs.len(), 2, "one puff off each rear tyre");
+        assert!(puffs.iter().all(|p| p.count >= config::SMOKE_PUFF - 1));
+        assert_eq!(puffs[0].params.blend, ParticleBlend::Alpha, "smoke covers");
+        let (left, right) = (
+            on_road(&game, puffs[0].position),
+            on_road(&game, puffs[1].position),
+        );
+        assert!(
+            left.0 < game.s && right.0 < game.s,
+            "from behind the car's middle"
+        );
+        assert!(
+            left.1 < game.car.offset && game.car.offset < right.1,
+            "either side of it: {:.2} and {:.2} round {:.2}",
+            left.1,
+            right.1,
+            game.car.offset
+        );
+
+        let early = rate_of(&h, tyres.smoke[0]);
+        h.run(&mut game, 30);
+        let later = rate_of(&h, tyres.smoke[0]);
+        assert!(
+            early > later && later > 0.0,
+            "thinning: {early:.1} then {later:.1}"
+        );
+        h.run(&mut game, 40);
+        assert_eq!(rate_of(&h, tyres.smoke[0]), 0.0, "none at full speed");
+        let puffed = h.renderer().bursts().len();
+        h.run(&mut game, 10);
+        assert_eq!(
+            h.renderer().bursts().len(),
+            puffed,
+            "held on, no more puffs"
+        );
+        h.input_mut().release_key(Key::Up);
+        h.run(&mut game, 1);
+        assert_eq!(rate_of(&h, tyres.smoke[0]), 0.0);
+    }
+
+    /// Thirty seconds into a run, in the left lane with the road clear: room to
+    /// steer right.
+    fn room_to_steer() -> (CarRunner, Headless) {
+        let (mut game, h) = started();
+        game.run_time = 30.0;
+        clear_traffic(&game, &h);
+        game.car = CarState {
+            offset: -config::LANE_WIDTH,
+            ..CarState::default()
+        };
+        (game, h)
+    }
+
+    /// Hold `key` for `frames`, returning the tyre marks' rate after each.
+    fn hold(game: &mut CarRunner, h: &mut Headless, key: Key, frames: u32) -> Vec<f32> {
+        let marks = tyres_of(game).marks[0];
+        h.input_mut().press_key(key);
+        let rates = (0..frames)
+            .map(|_| {
+                h.run(game, 1);
+                rate_of(h, marks)
+            })
+            .collect();
+        h.input_mut().release_key(key);
+        rates
+    }
+
+    #[test]
+    fn a_quick_lane_change_leaves_no_marks_but_holding_the_turn_does() {
+        let (mut game, mut h) = room_to_steer();
+        let marks = tyres_of(&game).marks[0];
+        let tap = hold(&mut game, &mut h, Key::Right, 10);
+        assert!(
+            tap.iter().all(|&r| r == 0.0),
+            "a quick lane change leaves none"
+        );
+        h.run(&mut game, 60);
+
+        game.car = CarState {
+            offset: -config::LANE_WIDTH,
+            ..CarState::default()
+        };
+        let held = hold(&mut game, &mut h, Key::Right, 40);
+        let first = held.iter().position(|&r| r > 0.0).expect("marks once held");
+        // The wheels reach full lock in `STEER_RAMP_SECONDS`, then a quarter
+        // second more.
+        let expected = ((config::STEER_RAMP_SECONDS + config::SKID_AFTER) * 60.0) as usize;
+        assert!(
+            first.abs_diff(expected) <= 3,
+            "marks from frame {first}, about {expected}"
+        );
+        assert!(
+            held[39] > held[first] * 1.5,
+            "darker (closer laid) the longer it is held: {:.0} then {:.0}",
+            held[first],
+            held[39]
+        );
+        h.run(&mut game, 1);
+        assert_eq!(rate_of(&h, marks), 0.0, "let go, and the marks stop");
+    }
+
+    #[test]
+    fn a_hard_flick_leaves_marks_sooner_than_a_fresh_turn() {
+        let (mut game, mut h) = room_to_steer();
+        game.car.offset = 0.0;
+        hold(&mut game, &mut h, Key::Left, 18);
+        let flick = hold(&mut game, &mut h, Key::Right, 30);
+        let flicked = flick
+            .iter()
+            .position(|&r| r > 0.0)
+            .expect("the flick marks");
+
+        let (mut game, mut h) = room_to_steer();
+        let fresh = hold(&mut game, &mut h, Key::Right, 30);
+        let turned = fresh.iter().position(|&r| r > 0.0).expect("the turn marks");
+        assert!(
+            flicked + 5 < turned,
+            "a flick marks from frame {flicked}, a fresh turn from {turned}"
+        );
+    }
+
+    #[test]
+    fn the_marks_lie_flat_on_the_road_under_the_rear_tyres() {
+        let (mut game, mut h) = room_to_steer();
+        hold(&mut game, &mut h, Key::Right, 5);
+        let tyres = tyres_of(&game);
+        for (i, emitter) in tyres.marks.into_iter().enumerate() {
+            let mark = *h.renderer().emitter(emitter).expect("live");
+            assert_eq!(
+                mark.params.facing,
+                ParticleFacing::Flat,
+                "lying on the road"
+            );
+            assert_eq!(mark.params.blend, ParticleBlend::Alpha);
+            assert_eq!(mark.params.inherit, 0.0, "staying where it is laid");
+            assert!(
+                (mark.position.y - (ROAD_SURFACE_Y + config::SKID_HEIGHT)).abs() < 1e-4,
+                "just above the road"
+            );
+            assert!(
+                mark.rotation.angle_between(game.player_rotation()) < 1e-4,
+                "along the car"
+            );
+            let smoke = h.renderer().emitter(tyres.smoke[i]).expect("live").position;
+            assert!(
+                (Vec2::new(mark.position.x, mark.position.z) - Vec2::new(smoke.x, smoke.z))
+                    .length()
+                    < 1e-4,
+                "under the same tyre as its smoke"
+            );
+        }
+    }
+
+    #[test]
+    fn a_crash_stops_the_smoke_and_the_marks() {
+        let (mut game, mut h) = started();
+        game.run_time = 60.0;
+        clear_traffic(&game, &h);
+        h.input_mut().press_key(Key::Up);
+        h.input_mut().press_key(Key::Right);
+        for _ in 0..600 {
+            h.run(&mut game, 1);
+            if game.state != GameState::Playing {
+                break;
+            }
+        }
+        assert_eq!(game.state, GameState::Crashing, "into the rail");
+        let tyres = tyres_of(&game);
+        for emitter in tyres.smoke.into_iter().chain(tyres.marks) {
+            assert_eq!(rate_of(&h, emitter), 0.0);
+        }
     }
 }

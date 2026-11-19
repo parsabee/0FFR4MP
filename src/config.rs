@@ -205,6 +205,65 @@ pub(crate) const SPARK_COLOR: [[f32; 4]; 2] = [[3.0, 1.4, 0.35, 1.0], [1.6, 0.35
 pub(crate) const SPARK_STRETCH: f32 = 0.05;
 
 // ---------------------------------------------------------------------------
+// Tyre smoke and tyre marks (the engine's GPU particles; see `game.rs`)
+// ---------------------------------------------------------------------------
+
+/// Smoke particles off each rear tyre the moment Up is pressed, fewer the
+/// further into accelerating the car already is.
+pub(crate) const SMOKE_PUFF: u32 = 16;
+/// Smoke particles a second off each rear tyre while the speed builds: this
+/// many at its start, thinning to none at full speed ([`BOOST_MAX`]).
+pub(crate) const SMOKE_WISPS: f32 = 30.0;
+/// How high above the road the smoke starts, in world units.
+pub(crate) const SMOKE_HEIGHT: f32 = 0.15;
+/// The shortest and longest a puff of smoke lasts, in seconds.
+pub(crate) const SMOKE_LIFETIME: [f32; 2] = [0.6, 1.3];
+/// The slowest and fastest smoke leaves a tyre, in world units per second:
+/// back and up, within [`SMOKE_SPREAD_DEG`].
+pub(crate) const SMOKE_SPEED: [f32; 2] = [0.4, 1.6];
+/// How far from back and up smoke may leave a tyre, in degrees.
+pub(crate) const SMOKE_SPREAD_DEG: f32 = 40.0;
+/// The share of the car's speed smoke leaves with: little, so it hangs back as
+/// the car pulls away.
+pub(crate) const SMOKE_INHERIT: f32 = 0.25;
+/// How fast smoke rises, in world units per second².
+pub(crate) const SMOKE_RISE: f32 = 0.8;
+/// How fast smoke slows, per second.
+pub(crate) const SMOKE_DRAG: f32 = 2.0;
+/// A puff's size across at the start and the end of its life: it billows.
+pub(crate) const SMOKE_SIZE: [f32; 2] = [0.35, 1.4];
+/// A puff's linear colour at the start and the end of its life: pale grey,
+/// thinning to nothing.
+pub(crate) const SMOKE_COLOR: [[f32; 4]; 2] = [[0.78, 0.78, 0.8, 0.45], [0.88, 0.88, 0.9, 0.0]];
+
+/// Seconds of steering hard (a key held at full lock, or swinging the wheels
+/// over from the other lock) before the tyres leave marks: a quick lane change
+/// leaves none, a long swerve or a hard flick from one lock to the other does.
+/// Time not steering hard drains it at [`SKID_EASE`].
+pub(crate) const SKID_AFTER: f32 = 0.25;
+/// ... and the seconds held at which the marks are darkest.
+pub(crate) const SKID_FULL: f32 = 0.75;
+/// How fast the time held drains while not steering hard, as a share of the
+/// time passing.
+pub(crate) const SKID_EASE: f32 = 0.5;
+/// How far apart along the road the marks' particles are laid, in world units,
+/// when lightest and when darkest: the closer, the more they overlap and the
+/// darker the mark.
+pub(crate) const SKID_SPACING: [f32; 2] = [0.16, 0.06];
+/// A mark's width, in world units: a tyre's.
+pub(crate) const SKID_WIDTH: f32 = 0.2;
+/// How long a mark lasts, in seconds, fading all the while.
+pub(crate) const SKID_LIFETIME: f32 = 6.0;
+/// A mark particle's linear colour as it is laid and as it fades out: dark
+/// rubber.
+pub(crate) const SKID_COLOR: [[f32; 4]; 2] = [[0.02, 0.02, 0.02, 0.35], [0.02, 0.02, 0.02, 0.0]];
+/// How high above the road marks are laid, in world units: just enough to
+/// stay clear of it.
+pub(crate) const SKID_HEIGHT: f32 = 0.015;
+/// How far in from the car's sides its rear tyres are, in world units.
+pub(crate) const TYRE_INSET: f32 = 0.18;
+
+// ---------------------------------------------------------------------------
 // The road's curves
 // ---------------------------------------------------------------------------
 
