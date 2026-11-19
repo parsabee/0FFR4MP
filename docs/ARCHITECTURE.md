@@ -22,9 +22,9 @@ The engine owns the loop. A game is any type implementing
 
 | Hook | Called | The demo's implementation |
 |---|---|---|
-| `init(&mut EngineCtx)` | exactly once, before the first `update` | [game.rs:626](../src/game.rs#L626) |
-| `update(&mut EngineCtx, dt)` | 0..N times per frame, `dt` always `FIXED_DT` | [game.rs:775](../src/game.rs#L775) |
-| `render(&mut EngineCtx)` | exactly once per frame, after that frame's updates | [game.rs:906](../src/game.rs#L906) → [render.rs:52](../src/render.rs#L52) |
+| `init(&mut EngineCtx)` | exactly once, before the first `update` | [game.rs:626](../src/game.rs#L643) |
+| `update(&mut EngineCtx, dt)` | 0..N times per frame, `dt` always `FIXED_DT` | [game.rs:775](../src/game.rs#L792) |
+| `render(&mut EngineCtx)` | exactly once per frame, after that frame's updates | [game.rs:906](../src/game.rs#L923) → [render.rs:52](../src/render.rs#L52) |
 
 [`EngineCtx`](https://github.com/parsabee/StickShiftEngine/blob/v0.2.2/crates/stickshift-core/src/context.rs#L89) is the only channel into the engine. It
 is built fresh by the driver for each hook call and dropped immediately after, so a game cannot
@@ -98,7 +98,7 @@ same frames, on any machine, with or without a GPU.
 ### Driving the car
 
 Each `Playing` step, `update` reads the steering keys **held**, not pressed
-([`steering`](../src/game.rs#L265): `Left` is `-1`, `Right` is `1`, both or neither `0`), and advances
+([`steering`](../src/game.rs#L281): `Left` is `-1`, `Right` is `1`, both or neither `0`), and advances
 the car one fixed step through [`CarState::step`](../src/vehicle.rs#L106). That is a kinematic
 bicycle model in game code ([vehicle.rs](../src/vehicle.rs)): the car goes where its front wheels
 point. Turned by `δ`, the wheels turn the car at `v · tan δ / L`, and its heading splits the speed
@@ -117,7 +117,7 @@ roads. The guardrails stop the car: its body is held at a rail's inner face, and
 the rail swings along it. The run goes on, and the step reports the scrape for later (the speed it
 will cost, and sparks).
 
-A crash is when the car bodies touch: [`hits`](../src/game.rs#L286) builds each car's
+A crash is when the car bodies touch: [`hits`](../src/game.rs#L302) builds each car's
 [`Footprint`](../src/vehicle.rs#L166), a box the size of its model turned with its heading, and
 [`overlaps`](../src/vehicle.rs#L203) tests the pair on their four axes (the separating axis
 theorem). The player is placed and turned from that state every step; nothing in the engine's
@@ -132,7 +132,7 @@ on it), the lane it is in or moving to, whether it signals, and its own random s
 driver comes from its streaming slot's hash, independent of the lane PRNG.
 
 Each `Playing` step, after the player has moved and the crash test has run,
-[`drive_traffic`](../src/game.rs#L307) hands every car to [`traffic::drive`](../src/traffic.rs#L353),
+[`drive_traffic`](../src/game.rs#L323) hands every car to [`traffic::drive`](../src/traffic.rs#L353),
 which drives them front to back, each against where the others stand by then:
 
 - **Speed** comes from the intelligent driver model ([`idm`](../src/traffic.rs#L257)): speed up toward
@@ -156,7 +156,7 @@ which drives them front to back, each against where the others stand by then:
 
 Driving traffic stays in view far longer than standing traffic did, so fewer cars spawn: a traffic
 slot draws its lane from the PRNG as before, then spawns a car only by chance
-(`TRAFFIC_SPAWN_CHANCE`) and only where its lane has room ([game.rs:507](../src/game.rs#L507)). That
+(`TRAFFIC_SPAWN_CHANCE`) and only where its lane has room ([game.rs:507](../src/game.rs#L524)). That
 keeps about as many cars alive as before, around 17. The road primed in `init` gets a car at every
 traffic slot instead, about the density it settles to, so a session starts busy. Each car's
 transform, rotation and physics body follow it every step, and its crash footprint turns with it.
@@ -171,9 +171,9 @@ and a **spawn callback**; the scene owns the bookkeeping (which slots ahead are 
 streamed entities have fallen behind).
 
 The demo's focus is the player's position
-([`player_position`](../src/game.rs#L177)) and its callback is
-[`spawn_slot`](../src/game.rs#L466), called from `update` at
-[game.rs:886](../src/game.rs#L886). Per slot it spawns a road tile, an
+([`player_position`](../src/game.rs#L192)) and its callback is
+[`spawn_slot`](../src/game.rs#L483), called from `update` at
+[game.rs:886](../src/game.rs#L903). Per slot it spawns a road tile, an
 obstacle on a cadence (with a static physics body and a box collider), two roadside buildings and two guardrail segments, and on its own cadence a streetlight — reporting each via
 [`SpawnCtx::spawned`](https://github.com/parsabee/StickShiftEngine/blob/v0.2.2/crates/stickshift-scene/src/lib.rs#L667) so the scene despawns it, physics body and all, once it
 falls behind ([`Scene::despawn`](https://github.com/parsabee/StickShiftEngine/blob/v0.2.2/crates/stickshift-scene/src/lib.rs#L434)).
@@ -201,8 +201,8 @@ from the engine's 0.1 / 100): the far plane clears the far city band (below) and
 it, and the near plane rose from 0.1 so the depth buffer stays precise out there (a few
 centimetres at 450). Road tiles and the guardrail
 mesh are sized from `ctx.scene().config().spawn_interval` rather than a literal
-([game.rs:676](../src/game.rs#L676),
-[game.rs:735](../src/game.rs#L735)), so streamed segments abut flush whatever
+([game.rs:676](../src/game.rs#L693),
+[game.rs:735](../src/game.rs#L752)), so streamed segments abut flush whatever
 the interval is.
 
 ### The far city band: nothing pops into view
@@ -253,18 +253,18 @@ demo holds two such things.
 
 1. **`travel`**, the monotonic along-axis distance the player's transform is rebuilt from. The
    demo folds the offset into it: `self.travel += offset.dot(axis)`
-   ([game.rs:839](../src/game.rs#L839)). Without this the player would be
+   ([game.rs:839](../src/game.rs#L856)). Without this the player would be
    rebuilt at its old coordinate in a world that has moved.
 2. **The camera.** The engine owns the `Camera`, but its position and target are world
    coordinates, so a rebase strands it a full threshold away. The demo translates both by the
-   same offset — [game.rs:841](../src/game.rs#L841), which carries a
+   same offset — [game.rs:841](../src/game.rs#L858), which carries a
    worked comment on exactly this. Note *why* it translates rather than re-deriving the pose from
    the car: a smoothed follow always trails its desired pose slightly, and snapping to the
    desired pose would erase that lag in one frame — a visible jolt. Shifting preserves the lag
    exactly, so the rebase is invisible.
 
 The demo's ordering within `update` is: **rebase → write the player transform → follow the camera
-→ stream** ([game.rs:834](../src/game.rs#L834) onward). Everything downstream
+→ stream** ([game.rs:834](../src/game.rs#L851) onward). Everything downstream
 of the rebase therefore sees one consistent coordinate space for the whole step.
 
 A third pattern worth noting: content that should *not* move with the world at all is drawn
@@ -273,11 +273,11 @@ A third pattern worth noting: content that should *not* move with the world at a
 every frame, so neither a stream nor a rebase can slide it.
 
 Two headless tests pin all of this: `a_run_only_ends_on_an_actual_collision`
-([game.rs:2112](../src/game.rs#L2112)) drives far enough to cross the rebase
+([game.rs:2112](../src/game.rs#L2171)) drives far enough to cross the rebase
 threshold, steering around traffic and replaying after any crash, and checks every crash against
 the cars' bodies where they stand, and
 `the_camera_stays_with_the_car_across_a_rebase`
-([game.rs:2162](../src/game.rs#L2162)) asserts the camera's pose *relative to
+([game.rs:2162](../src/game.rs#L2221)) asserts the camera's pose *relative to
 the car* changes no more on a rebase step than on an ordinary one. Both fail if the rebase
 bookkeeping above is dropped.
 
@@ -323,7 +323,7 @@ the binary is installed.
 | `car.glb`, `car2.glb`, `police_car.glb` | traffic cars | Quaternius, CC0 |
 | `skyscraper_{a,b}.glb`, `large_{a,b,c}.glb`, `small_{a,b}.glb`, `low_a.glb` | roadside buildings | Kenney City Kit, CC0 |
 | `road.gltf` | textured asphalt road tile (dashed white lane dividers, solid yellow edge lines) | baked by `gen_asphalt` from `asphalt_src.jpg` (Poly Haven `asphalt_02`, CC0) |
-| `font.bin` | SDF font atlas for the HUD | baked by `gen_font` from `font.ttf` (Roboto, SIL OFL 1.1 — licence text in `assets/font-OFL.txt`) |
+| `font.bin` | SDF font atlas for the HUD | baked by `gen_font` from `font.ttf` (Overpass ExtraBold, SIL OFL 1.1 — licence text in `assets/font-OFL.txt`) |
 | `runner_loop.wav` | the looping driving music | generated with Claude for this project, CC0 (16-bit stereo PCM, ~27 s) |
 | `car_crash_impact_only.wav` | the impact one-shot played when a run ends | generated with Claude for this project, CC0 (16-bit mono PCM, ~2.3 s) |
 
@@ -342,7 +342,16 @@ the point of shipping them as examples — `image` and `fontdue` stay **dev-depe
 ([Cargo.toml:41](../Cargo.toml#L41)), so the shipped binary gains neither an
 image codec nor a font parser. At runtime the embedded road PNG is decoded by
 `stickshift-assets`, and `font.bin` is a self-contained `KFNT` blob of metrics plus a single-channel
-distance field that [`load_font`](../src/hud.rs#L99) parses by hand.
+distance field that [`load_font`](../src/hud.rs#L188) parses by hand.
+
+The HUD's other shapes (its sign plates, key caps and arrows) are not baked at all: they are
+analytic, so [signs.rs](../src/signs.rs) computes their distance fields at startup (see [The
+HUD](#the-hud)).
+
+One more baker writes brand images rather than game assets: `gen_brand` renders the app icon
+(`docs/brand/icon.png` and `AppIcon.icns`) and the README banner (`docs/images/banner.png`) on the
+CPU, from the same font and the same arrow outline the HUD draws. The engine has no app-icon hook
+and the game ships no `.app` bundle yet, so the `.icns` waits in `docs/brand/` for one.
 
 ---
 
@@ -366,7 +375,7 @@ The demo creates everything in `init`: two pipelines (`vertex_main`/`fragment_ma
 `[pos,normal,color]` layout, `textured_vertex_main`/`textured_fragment_main` on
 `[pos,normal,uv]`), the imported meshes and textures, the procedural meshes (the guardrail, the
 streetlight's pole and lamp head, the terrain), and the font
-atlas — [game.rs:626](../src/game.rs#L626). It keeps only the handles.
+atlas — [game.rs:626](../src/game.rs#L643). It keeps only the handles.
 
 [`render_frame`](../src/render.rs#L52) then records a frame with **no
 allocation of GPU resources and no pipeline thrash**: it first gathers this frame's transforms out
@@ -410,7 +419,7 @@ without a seam.
 **The clock.** A [`DayClock`](../src/daytime.rs#L277) holds each look's colours, sky and night
 level for 60 seconds, then blends them into the next look's over 20, so a day takes eight minutes.
 It counts **driving** time: `update`
-advances it from the `Playing` branch only ([game.rs:818](../src/game.rs#L818)), so it stands
+advances it from the `Playing` branch only ([game.rs:818](../src/game.rs#L835)), so it stands
 still on the title and game-over screens and carries on across a crash and a replay. Runs are
 short, and this is what lets a session see the whole day. A session opens on the afternoon;
 `--time-of-day <phase>` holds one look instead. The clock moves only by the fixed `dt`, so the sky
@@ -525,34 +534,70 @@ The seam is the **2D overlay**
 [`OverlayQuad`](https://github.com/parsabee/StickShiftEngine/blob/v0.2.2/crates/stickshift-render-api/src/overlay.rs#L71)s during its frame with
 `draw_overlay_quad`, and the backend batches them and flushes them at `submit` in its own
 orthographic, depth-disabled, alpha-blended pass **after** every 3D draw. So the HUD composites
-on top regardless of record order — which is why
-[`draw_hud`](../src/hud.rs#L172) can simply be the last thing
-`render_frame` records. Coordinates are pixels with the origin top-left. A quad's fill is
-`Solid`, `Textured`, or `Sdf`.
+on top of the scene regardless of when it is recorded — which is why
+[`draw_hud`](../src/hud.rs#L624) can simply be the last thing
+`render_frame` records. Among themselves, overlay quads blend source-over **in record order**, so
+the HUD records back to front. Coordinates are pixels with the origin top-left. A quad's fill is
+`Solid`, `Textured`, or `Sdf`; the overlay's colours are display-referred (it draws after the
+scene's tonemap), so the HUD's colours are the brand's sRGB hex values divided by 255.
+
+**It looks like freeway signage.** Each screen is a few signs: on `Ready` the logo (a green guide
+sign reading OFF-RAMP with an exit arrow) over the black title screen, a "PRESS [SPACE] TO START"
+prompt with the key drawn as a key cap, and a "← → STEER" hint; while `Playing`, the score on a
+small green plate in the top-left corner, like a mile marker; on `GameOver`, a yellow GAME OVER
+warning plaque over a green board listing the score and the session best, and a replay prompt. When
+the run beat an earlier run's best ([`beats_best`](../src/game.rs#L165): the session's first run
+never counts), a yellow NEW BEST strip runs along the board's foot, like a guide sign's EXIT ONLY
+panel. Every size, colour and spacing is a `HUD_*` constant in [config.rs](../src/config.rs).
 
 **Text is `Sdf` against the font atlas.** [`FontAtlas`](https://github.com/parsabee/StickShiftEngine/blob/v0.2.2/crates/stickshift-render-api/src/overlay.rs#L126)
 is plain data — glyph metrics in em units plus the uploaded atlas texture handle; the backend
 never parses a font. [`FontAtlas::layout`](https://github.com/parsabee/StickShiftEngine/blob/v0.2.2/crates/stickshift-render-api/src/overlay.rs#L180) walks a
 `&str` and hands one `OverlayQuad` per visible glyph to a callback, and
 [`measure`](https://github.com/parsabee/StickShiftEngine/blob/v0.2.2/crates/stickshift-render-api/src/overlay.rs#L158) returns a string's pixel width for
-centering. Because the metrics are in em units, one atlas serves any pixel size — the demo draws
-the score at 30 px and the banner headline at 64 px from the same texture.
+centering. Because the metrics are in em units, one atlas serves any pixel size — the HUD draws
+12-point labels and the 96-point wordmark from the same texture. The face is Overpass ExtraBold,
+the open-source descendant of Highway Gothic. `layout` has no letter-spacing, so the HUD lays text
+out a glyph at a time ([`glyphs`](../src/hud.rs#L386)) and tracks short legends out the way signs
+space them. Every legend is capitals, so lines are placed by the font's cap height, measured from
+the atlas's `H` at load, rather than by its line box. `gen_font` bakes the digits tabular, so the
+score plate holds still as the score counts up.
+
+**Shapes are `Sdf` too, generated at startup.** The overlay draws only axis-aligned quads, so the
+rounded plates, key caps and arrows come from the sign kit ([signs.rs](../src/signs.rs)): a small
+distance-field atlas (a disc, a ring, three arrows) that the game computes when it starts, since
+every shape is analytic, and samples in the same SDF mode as the text, with the same crisp edge at
+any size. A rounded rectangle of any size and corner radius is **nine quads** over the disc
+([`nine_slice`](../src/signs.rs#L478)): the corners sample its quadrants, scaled so its radius is the
+corner radius; the edges sample its centre column or row, where the field varies only across the
+edge, exactly as a straight edge's does; the middle samples its centre. The overlay's SDF mode
+derives its antialiasing from the field's screen-space gradient, so the slices meet without seams.
+A sign plate ([`plate`](../src/signs.rs#L426)) is three of them: the plate, its border, and the
+plate again inside the border.
+
+**Signs glow at night.** Real signs are retroreflective, so while the time of day's `night` level
+(the one that turns the night lights on) is above zero, the green signs' white borders and legends
+glow warm white, at `HUD_GLOW_MAX` times that level: up through dusk, gone by morning. The glow is
+drawn in the overlay's plain `Textured` mode, under what it lights: the borders' from the sign
+kit's glow atlas, a soft halo either side of an edge; the legends' from a twin of the font atlas
+made at load, white with an alpha that falls off across the distance field's padding outside each
+glyph.
 
 **Allocation-free.** `layout` allocates nothing, and the demo formats its numbers into
-[`StackStr`](../src/hud.rs#L50), a fixed-capacity `fmt::Write` buffer on the
-stack (overflow is dropped rather than panicking — HUD text is short and cosmetic). So the whole
-per-frame HUD path is heap-free.
+[`StackStr`](../src/hud.rs#L96), a fixed-capacity `fmt::Write` buffer on the
+stack (overflow is dropped rather than panicking — HUD text is short and cosmetic). Every glyph and
+shape goes to the renderer as it is made, so the whole per-frame HUD path is heap-free.
 
 **Safe area.** Positions are derived from `surface_size` shrunk by
 [`safe_area_insets`](https://github.com/parsabee/StickShiftEngine/blob/v0.2.2/crates/stickshift-render-api/src/device.rs#L171) (`[top, right, bottom, left]`
 in pixels), so the HUD stays clear of notches, rounded corners and home indicators. A desktop
-window reports zeros; an iOS host (planned for v0.9) would report real insets. The score sits at
-`inset + HUD_MARGIN`, and the game-over banner is centered in the *safe* rectangle, not the raw
-drawable ([hud.rs:251](../src/hud.rs#L251)).
+window reports zeros; an iOS host (planned for v0.9) would report real insets. The score plate sits
+at `inset + HUD_MARGIN`, and the title and game-over signs are centred in the *safe* rectangle, not
+the raw drawable ([hud.rs:632](../src/hud.rs#L632)).
 
 The HUD also carries the demo's full-screen washes, recorded first so everything composites over
 them: opaque black on `Ready` (the title screen), that black retiring over `HUD_FADE_SECONDS`
-once a run starts, and a partial dim behind the `GAME OVER` banner.
+once a run starts, and a partial dim behind the game-over signs.
 
 ### Sound
 
@@ -572,7 +617,7 @@ audio device, so the same code is audible in the windowed build and a silent no-
 looping for the rest of the session: a crash does not stop it and a replay does not restart it. The
 alternative (stop on crash, restart on replay) cuts the track mid-phrase and restarts it from the
 top on every retry, which in a game you retry constantly is far more noticeable than a bed that
-simply keeps going under the banner. The failure mode this avoids is the interesting one: a naive
+simply keeps going under the game-over screen. The failure mode this avoids is the interesting one: a naive
 "start the music when the state becomes `Playing`" fires again on every replay, so after one retry
 the player hears two copies of the track drifting apart. Two things prevent it — the demo only
 triggers on the transition, and the engine's layer has a **single loop channel** where re-asking for
@@ -580,7 +625,7 @@ the sound already looping starts nothing.
 
 **The impact fires on the edge, not from the state.** It is played from `game_over`, the run's one
 live→ended transition, rather than from anything that notices `GameOver` is the current state —
-which would re-fire it every frame the banner is up.
+which would re-fire it every frame the game-over screen is up.
 
 Levels are three named constants in [config.rs](../src/config.rs) (`MASTER_`,
 `MUSIC_`, `IMPACT_VOLUME`), in decibels relative to each file's recorded level: the music sits ~11 dB
@@ -631,7 +676,7 @@ game asked to hear** (`audio`). Those last two accessors are why the demo can te
 behaviour with no GPU and no speakers — `the_camera_stays_with_the_car_across_a_rebase` asserts on
 real camera poses, and the two audio tests on real play requests, in a plain `cargo test`.
 
-The demo's own suite ([game.rs:912](../src/game.rs#L912) onward) covers, all
+The demo's own suite ([game.rs:912](../src/game.rs#L929) onward) covers, all
 headlessly: steering (a held key turns the car, its transform and its headlight beams that way;
 let go and it straightens up where it is; both keys cancel), the frozen title state and the
 opening fade retiring on the fixed timestep, the difficulty ramp and its cap (including that the
@@ -669,7 +714,7 @@ against the cars' bodies.
 
 Two things the demo deliberately does *not* do, so you don't go looking for them: collision is a
 game-side test of the cars' footprints over entity transforms
-([`hits`](../src/game.rs#L286)), not a contact query against the obstacles' physics bodies;
+([`hits`](../src/game.rs#L302)), not a contact query against the obstacles' physics bodies;
 and player motion is **kinematic**, a bicycle model in game code with its transform written
 directly, never solved (the engine's
 [ARCHITECTURE §5](https://github.com/parsabee/StickShiftEngine/blob/v0.2.2/docs/ARCHITECTURE.md#5-physics-decision)).
@@ -733,8 +778,8 @@ cargo run -p offramp -- --time-of-day dusk  # hold dawn, morning, noon, afternoo
 | `Space` | Start the run from the title screen; replay after a crash |
 | `Escape` | Quit |
 
-Controls are handled at [game.rs:265](../src/game.rs#L265) (steering) and
-[game.rs:780](../src/game.rs#L780) (`Space`, per state); `Escape` is handled
+Controls are handled at [game.rs:265](../src/game.rs#L281) (steering) and
+[game.rs:780](../src/game.rs#L797) (`Space`, per state); `Escape` is handled
 by the engine's windowed entry.
 
 The **Graphics** menu in the macOS menu bar adjusts shadows, shadow distance, draw distance and
