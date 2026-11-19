@@ -27,7 +27,6 @@
 use std::cmp::Reverse;
 
 use stickshift_ecs::hecs::World;
-use stickshift_ecs::TransformComponent;
 use stickshift_math::glam::Vec2;
 
 use crate::assets::pick_model;
@@ -91,16 +90,15 @@ impl Autopilot {
     /// The steering to hold this step for `game`'s car among the traffic in
     /// `world`: `-1` for Left, `1` for Right, `0` for neither.
     pub(crate) fn steer(&mut self, game: &CarRunner, world: &World) -> f32 {
-        let player = game.player_position();
         let traffic: Vec<Traffic> = world
-            .query::<(&TransformComponent, &Obstacle, &TrafficVariant, &Driver)>()
+            .query::<(&Obstacle, &TrafficVariant, &Driver)>()
             .iter()
-            .filter_map(|(_, (t, _, variant, driver))| {
+            .filter_map(|(_, (_, variant, driver))| {
                 let model = pick_model(&game.traffic_cars, variant.0)?;
                 Some(Traffic {
-                    x: t.transform.position.x,
+                    x: driver.car.offset,
                     lane_x: CarRunner::lane_x(driver.lane),
-                    ahead: player.z - t.transform.position.z,
+                    ahead: (driver.s - game.s) as f32,
                     speed: driver.speed,
                     half: model.footprint,
                 })
@@ -143,7 +141,7 @@ impl Autopilot {
     fn clear_for(&self, game: &CarRunner, traffic: &[Traffic], lane: usize, wait: u32) -> u32 {
         let speed = game.current_speed();
         let body = game.player_car.footprint;
-        let mut x = game.player_position().x;
+        let mut x = game.car.offset;
         let mut sideways = speed * game.car.heading.sin();
         let steps = (HORIZON / PLAN_STEP) as u32;
         for step in 0..steps {
@@ -175,7 +173,7 @@ impl Autopilot {
     /// The steering that takes the car to its lane (see the module docs).
     fn steering(&self, game: &CarRunner) -> f32 {
         let speed = game.current_speed();
-        let off = CarRunner::lane_x(self.lane) - game.player_position().x;
+        let off = CarRunner::lane_x(self.lane) - game.car.offset;
         let car = &game.car;
         if off.abs() < SETTLED && car.heading.abs() < 0.05 {
             return 0.0;
@@ -183,9 +181,18 @@ impl Autopilot {
         let want = (CLOSING_RATE * off / speed)
             .clamp(-STEEPEST, STEEPEST)
             .asin();
-        // The turn the wheels will still add while they come back straight.
-        let turning = speed * (car.wheel * CarState::lock(speed)).tan() / WHEELBASE;
-        let coming = car.heading + turning * car.wheel.abs() * STEER_RAMP_SECONDS / 2.0;
+        // The turn against the road the wheels will still add while they come
+        // back to where letting go settles them: straight on a straight, and in
+        // a curve the angle that follows it.
+        let lock = CarState::lock(speed);
+        let curvature = game.road.curvature(game.s) as f32;
+        let follow = (curvature * WHEELBASE).atan() / lock;
+        let turning = |wheel: f32| speed * (wheel * lock).tan() / WHEELBASE;
+        let coming = car.heading
+            + (turning(car.wheel) - turning(follow))
+                * (car.wheel - follow).abs()
+                * STEER_RAMP_SECONDS
+                / 2.0;
         let error = want - coming;
         if error > SLACK {
             1.0

@@ -11,15 +11,17 @@
 //! places are loaded, [`crate::scenery`] for the procedural geometry it streams,
 //! and [`crate::render`] for how a frame built from this state is drawn.
 
+use std::collections::VecDeque;
 use stickshift_assets::AssetCache;
 use stickshift_camera::ChaseController;
 use stickshift_core::input::Key;
 use stickshift_core::{EngineCtx, Game, SoundHandle};
+
 use stickshift_ecs::hecs::Entity;
 use stickshift_ecs::{
     DynamicTag, PhysicsBodyComponent, RenderComponent, StaticTag, TransformComponent,
 };
-use stickshift_math::glam::{Quat, Vec2, Vec3};
+use stickshift_math::glam::{DVec2, Quat, Vec2, Vec3};
 use stickshift_math::Transform;
 use stickshift_render_api::{
     MeshData, MeshHandle, PipelineDescriptor, PipelineHandle, PipelineKind, TextureHandle,
@@ -32,13 +34,16 @@ use crate::assets::{
 };
 use crate::city::roadside_building;
 use crate::components::{
-    BuildingVariant, GuardrailTag, Obstacle, StreamSlot, StreetlightTag, TrafficVariant,
-    WindowLight,
+    BuildingVariant, GuardrailTag, LotMesh, Obstacle, RoadTag, StreamSlot, StreetlightTag,
+    TrafficVariant, WindowLight,
 };
 use crate::config;
 use crate::daytime::{DayClock, Look, TimeOfDay};
 use crate::rng::{variant_for_slot, Rng};
-use crate::scenery::{guardrail_geometry, streetlight_geometry, terrain_geometry, Geometry};
+use crate::road::{ramp_progress, Road};
+use crate::scenery::{
+    deck_geometry, rail_geometry, streetlight_geometry, terrain_geometry, Geometry, Lot,
+};
 use crate::traffic::{self, Car, Driver};
 use crate::vehicle::{CarState, Footprint};
 
@@ -50,22 +55,48 @@ use crate::vehicle::{CarState, Footprint};
 ///
 /// # Two distances
 ///
-/// The world scrolls forever, so the player's **`travel`** (its monotonically
-/// increasing world position along the axis) never rewinds — that keeps the
-/// scene's spawn frontier valid, since the engine-owned streaming frontier is
-/// private and cannot be reset. The **`distance`** the *score* is built from is a
-/// separate tally that resets to zero on a crash. So "restart the run" means:
-/// score back to zero and the obstacles around the player cleared, while the road
-/// keeps scrolling seamlessly.
+/// The world scrolls forever, so how far the player is along the road
+/// (**`s`**, measured along the road's centreline since the session began)
+/// never rewinds — that keeps the scene's spawn frontier valid, since the
+/// engine-owned streaming frontier is private and cannot be reset. The
+/// **`distance`** the *score* is built from is a separate tally that resets to
+/// zero on a crash. So "restart the run" means: score back to zero and the
+/// obstacles around the player cleared, while the road keeps going.
+///
+/// # The road
+///
+/// The road curves ([`crate::road`]), and everything on it is placed through
+/// it: the player and every traffic car by how far along it they are and how
+/// far across, and every lot of road (its deck, guardrails, buildings,
+/// streetlights and traffic, see [`Self::spawn_lot`]) by where its middle is
+/// along it. The engine streams by slots along the world's forward axis; each
+/// lot is streamed with the slot its middle falls in.
 pub(crate) struct CarRunner {
     /// The player-controlled box entity (spawned once in `init`).
     pub(crate) player: Option<Entity>,
     /// The player's car on the road: where it is across it, which way it
     /// points and how far its wheels are turned ([`crate::vehicle`]).
     pub(crate) car: CarState,
-    /// Monotonic world distance travelled (drives the player's `Z` and the
-    /// streaming focus). Never rewinds, so the scene frontier stays valid.
-    travel: f32,
+    /// How far along the road the player is, since the session began: the
+    /// road's own measure, along its centreline. Never rewinds, so the scene
+    /// frontier stays valid; `f64`, because it grows all session.
+    pub(crate) s: f64,
+    /// The road: its centreline from a little behind the player to beyond
+    /// everything drawn, laid ahead as the player goes.
+    pub(crate) road: Road,
+    /// The next lot of road to stream in. Every lot before it has streamed;
+    /// the far city band draws from it on.
+    pub(crate) next_lot: i64,
+    /// The meshes built for lots the stream is about to reach, in lot order.
+    prepared: VecDeque<LotMeshes>,
+    /// The meshes of lots that have streamed in, in lot order, until each lot's
+    /// deck is despawned and they are freed.
+    live: VecDeque<LotMeshes>,
+    /// The terrain's chunks along the road, back to front.
+    pub(crate) terrain: VecDeque<TerrainChunk>,
+    /// Seconds of driving this session, crashes and replays included: how far
+    /// the session is through the curves' ramp ([`crate::road::ramp_progress`]).
+    session_time: f32,
     /// Score distance for the current run; resets to zero on a crash.
     distance: f32,
     /// Best run distance this session, for the crash report.
@@ -82,28 +113,17 @@ pub(crate) struct CarRunner {
     /// The cars are drawn on it; per-vertex color carries their look.
     pub(crate) pipeline: Option<PipelineHandle>,
     /// The **textured** pipeline (`[pos,normal,uv]`), created in `init`. The road
-    /// tiles are drawn on it, sampling the asphalt base-color texture.
+    /// deck is drawn on it, sampling the asphalt base-color texture.
     pub(crate) textured_pipeline: Option<PipelineHandle>,
-    /// The road-tile mesh — a flat quad carrying the tiling UVs, imported once from
-    /// `assets/road.gltf` and scaled by each tile's transform.
-    pub(crate) road_mesh: Option<MeshHandle>,
-    /// The asphalt base-color texture uploaded once in `init`; bound
-    /// before the road-tile draws so the textured pipeline samples it.
+    /// The asphalt base-color texture, imported once in `init` from
+    /// `assets/road.gltf`; bound before the road deck draws so the textured
+    /// pipeline samples it.
     pub(crate) asphalt: Option<TextureHandle>,
-    /// The guardrail segment mesh — a procedural rail + posts one
-    /// `spawn_interval` long, built once and streamed along both road edges. Drawn
-    /// on the untextured pipeline (its metal color is baked into the vertices).
-    pub(crate) guardrail_mesh: Option<MeshHandle>,
     /// The streetlight pole-and-arm mesh, built once and streamed along both
     /// road edges ([`crate::scenery::streetlight_geometry`]).
     pub(crate) streetlight_mesh: Option<MeshHandle>,
     /// The streetlight lamp-head mesh, drawn separately so it can glow at night.
     pub(crate) streetlamp_mesh: Option<MeshHandle>,
-    /// The hill-terrain ground mesh — a wide ground surface built once and
-    /// drawn camera-locked: a flat valley floor **under** the road and buildings
-    /// that rises into hills on both flanks, so the buildings sit on ground and the
-    /// sky doesn't show through the mid-ground.
-    pub(crate) hills_mesh: Option<MeshHandle>,
     /// The **player** car model, imported once from the CC0 `assets/sports_car.glb`:
     /// one part per drawable mesh-node, fit to the road, plus where its headlamps
     /// are. Uploaded once and reused every frame.
@@ -116,12 +136,12 @@ pub(crate) struct CarRunner {
     /// The roadside **building** prefabs — the CC0 Kenney City Kit models
     /// ([`crate::config::BUILDING_ASSETS`]), imported once and streamed along both
     /// sides of the elevated road. Each streamed building draws one of these,
-    /// chosen by a weighted per-slot pick
+    /// chosen by a weighted per-lot pick
     /// ([`building_for_slot`](crate::rng::building_for_slot)); shared across all
     /// instances.
     pub(crate) buildings: Vec<Model>,
     /// The chase camera controller that keeps the player framed. It
-    /// trails the box from behind and above along the travel axis, with light
+    /// trails the car from behind and above along its heading, with light
     /// smoothing so the follow eases rather than snapping.
     chase: ChaseController,
     /// Whether the run is live or crashed. `Playing` advances the world and reads
@@ -156,6 +176,61 @@ pub(crate) struct CarRunner {
     pub(crate) day: DayClock,
 }
 
+/// The meshes built for one lot of road: its deck and its guardrails, and,
+/// once the lot has streamed in, the deck entity whose despawn frees them.
+#[derive(Debug, Clone, Copy)]
+struct LotMeshes {
+    /// The lot.
+    lot: i64,
+    /// Its road deck, on the textured layout.
+    deck: MeshHandle,
+    /// Its guardrails, on the vertex-colour layout.
+    rails: MeshHandle,
+    /// Its deck's entity, once it has streamed in.
+    entity: Option<Entity>,
+}
+
+/// One chunk of the ground terrain ([`crate::scenery::terrain_geometry`]): a
+/// stretch of road's worth, bent along it.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct TerrainChunk {
+    /// Which chunk: chunk `n` covers `n · TERRAIN_CHUNK` to the next along the
+    /// road.
+    pub(crate) index: i64,
+    /// Its mesh.
+    pub(crate) mesh: MeshHandle,
+    /// The road plane point its vertices are relative to: where it is drawn
+    /// from, put into the world (and so through any rebase) every frame.
+    pub(crate) anchor: DVec2,
+}
+
+/// How far behind the player the road is kept, along it: past everything
+/// that still asks where the road was there (a traffic car not yet despawned,
+/// the terrain behind the camera).
+const ROAD_KEPT_BEHIND: f64 = 240.0;
+
+/// The engine's streaming slot that lot `lot` streams with: the one its
+/// middle's distance along the world's forward axis falls in, lots and slots
+/// both being `interval` apart (along the road and along the axis). On a
+/// straight road lot and slot coincide.
+fn lot_slot(road: &Road, lot: i64, interval: f64) -> i64 {
+    let d = road.pose(lot as f64 * interval).at.y;
+    (d / interval + 0.5).floor() as i64
+}
+
+/// Upload procedural `geometry` on vertex `layout` through the render seam.
+fn upload(
+    renderer: &mut dyn stickshift_core::Renderer,
+    (vertices, indices): Geometry,
+    layout: stickshift_render_api::VertexLayout,
+) -> MeshHandle {
+    renderer.create_mesh(&MeshData {
+        vertices: &vertices,
+        indices: &indices,
+        layout,
+    })
+}
+
 /// Whether a run that scored `score` is a **new best** against the session's
 /// best before it, `previous_best`.
 ///
@@ -185,12 +260,30 @@ impl CarRunner {
         (lane as f32 - (config::LANES as f32 - 1.0) / 2.0) * config::LANE_WIDTH
     }
 
-    /// The player's current world position (its offset across the road along
-    /// `X`, monotonic travel along `-Z`). A pure function of game state, so it
-    /// matches the ECS transform and is used for the streaming focus, the crash
-    /// test, and (via [`crate::render`]) the camera-locked terrain placement.
+    /// The player's current world position: its offset across the road at how
+    /// far along it the player is. A pure function of game state, so it matches
+    /// the ECS transform and is used for the streaming focus, the camera and the
+    /// night lights.
     pub(crate) fn player_position(&self) -> Vec3 {
-        Vec3::new(self.car.offset, config::PLAYER_Y, -self.travel)
+        let pose = self.road.pose(self.s);
+        self.road
+            .world(pose.beside(f64::from(self.car.offset)), config::PLAYER_Y)
+    }
+
+    /// The player car's heading in the world: the road's where the car is,
+    /// plus the car's own against it.
+    pub(crate) fn player_heading(&self) -> f64 {
+        self.road.heading(self.s) + f64::from(self.car.heading)
+    }
+
+    /// The player car's rotation in the world.
+    pub(crate) fn player_rotation(&self) -> Quat {
+        Road::rotation(self.player_heading())
+    }
+
+    /// The direction the player car points in the world.
+    pub(crate) fn player_forward(&self) -> Vec3 {
+        Road::forward(self.player_heading())
     }
 
     /// Create an unspawned game; [`init`](Game::init) populates the world.
@@ -198,19 +291,22 @@ impl CarRunner {
         Self {
             player: None,
             car: CarState::default(),
-            travel: 0.0,
+            s: 0.0,
+            road: Road::new(config::SEED),
+            next_lot: 0,
+            prepared: VecDeque::new(),
+            live: VecDeque::new(),
+            terrain: VecDeque::new(),
+            session_time: 0.0,
             distance: 0.0,
             best: 0.0,
             new_best: false,
             rng: Rng::new(config::SEED),
             pipeline: None,
             textured_pipeline: None,
-            road_mesh: None,
             asphalt: None,
-            guardrail_mesh: None,
             streetlight_mesh: None,
             streetlamp_mesh: None,
-            hills_mesh: None,
             player_car: Model::default(),
             traffic_cars: Vec::new(),
             buildings: Vec::new(),
@@ -232,6 +328,15 @@ impl CarRunner {
     /// `--time-of-day` flag). A new game cycles.
     pub(crate) fn with_time_of_day(mut self, time_of_day: TimeOfDay) -> Self {
         self.day = DayClock::new(time_of_day);
+        self
+    }
+
+    /// The same game already `seconds` of driving into the session, so the
+    /// road it lays has the curves of that far through their ramp: for the
+    /// tests of the sharpest curves, and the demo recorder.
+    #[allow(dead_code)]
+    pub(crate) fn with_session_seconds(mut self, seconds: f32) -> Self {
+        self.session_time = seconds;
         self
     }
 
@@ -284,34 +389,38 @@ impl CarRunner {
         held(Key::Right) - held(Key::Left)
     }
 
-    /// The player car's footprint on the road this step.
+    /// The player car's footprint on the road this step, in the road's frame
+    /// measured from the player.
     pub(crate) fn player_footprint(&self) -> Footprint {
         Footprint::at(
-            self.player_position(),
+            self.car.offset,
+            0.0,
             self.player_car.footprint,
             self.car.heading,
         )
     }
 
-    /// Whether the player's car touches a traffic car of model `variant` at
-    /// `at`, turned to `heading`: whether their footprints, each the size of its
-    /// model and turned with its car, overlap ([`Footprint::overlaps`]).
+    /// Whether the player's car touches a traffic car of model `variant` that
+    /// stands `s` along the road and `offset` across it, turned to `heading`
+    /// against the road: whether their footprints, each the size of its model
+    /// and turned with its car, overlap ([`Footprint::overlaps`]).
     ///
-    /// This is deliberately a *game* computation over entity transforms: it does
+    /// This is deliberately a *game* computation in the road's frame: it does
     /// **not** query the obstacles' physics bodies for contacts.
-    pub(crate) fn hits(&self, at: Vec3, variant: usize, heading: f32) -> bool {
+    pub(crate) fn hits(&self, s: f64, offset: f32, variant: usize, heading: f32) -> bool {
         let Some(model) = pick_model(&self.traffic_cars, variant) else {
             return false;
         };
-        let traffic = Footprint::at(at, model.footprint, heading);
+        let ahead = (s - self.s) as f32;
+        let traffic = Footprint::at(offset, ahead, model.footprint, heading);
         self.player_footprint().overlaps(&traffic)
     }
 
-    /// The player's car as traffic sees it ([`traffic::Body`]).
+    /// The player's car as traffic sees it ([`traffic::Body`]), in the road's
+    /// frame measured from the player.
     pub(crate) fn player_body(&self) -> traffic::Body {
-        let at = self.player_position();
         traffic::Body {
-            at: Vec2::new(at.x, at.z),
+            at: Vec2::new(self.car.offset, 0.0),
             half: self.player_car.footprint,
             heading: self.car.heading,
             speed: self.current_speed(),
@@ -320,25 +429,33 @@ impl CarRunner {
 
     /// Drive the traffic one step ([`traffic::drive`]), then carry each car's
     /// transform and physics body to where it went.
+    ///
+    /// Traffic drives in the road's frame, measured from the player; each car's
+    /// transform is put back into the world through the road where it stands,
+    /// turned with the road there and its own heading against it.
     fn drive_traffic(&mut self, ctx: &mut EngineCtx, dt: f32) {
         let mut entities = Vec::new();
+        let (road, here) = (&self.road, self.s);
         let mut cars: Vec<Car> = ctx
             .world()
-            .query::<(&TransformComponent, &TrafficVariant, &Driver)>()
+            .query::<(&TrafficVariant, &Driver)>()
             .iter()
-            .filter_map(|(entity, (t, variant, driver))| {
+            .filter_map(|(entity, (variant, driver))| {
                 let half = pick_model(&self.traffic_cars, variant.0)?.footprint;
+                if !road.holds(driver.s) {
+                    return None;
+                }
                 entities.push(entity);
-                let p = t.transform.position;
                 Some(Car {
                     id: entities.len() - 1,
                     driver: driver.clone(),
                     body: traffic::Body {
-                        at: Vec2::new(p.x, p.z),
+                        at: Vec2::new(driver.car.offset, -(driver.s - here) as f32),
                         half,
                         heading: driver.car.heading,
                         speed: driver.speed,
                     },
+                    curvature: road.curvature(driver.s) as f32,
                 })
             })
             .collect();
@@ -347,7 +464,12 @@ impl CarRunner {
         let mut bodies = Vec::new();
         for car in cars {
             let entity = entities[car.id];
-            let position = Vec3::new(car.body.at.x, config::PLAYER_Y, car.body.at.y);
+            let pose = self.road.pose(car.driver.s);
+            let position = self.road.world(
+                pose.beside(f64::from(car.driver.car.offset)),
+                config::PLAYER_Y,
+            );
+            let rotation = Road::rotation(pose.theta + f64::from(car.driver.car.heading));
             let Ok((t, driver, body)) = ctx.world_mut().query_one_mut::<(
                 &mut TransformComponent,
                 &mut Driver,
@@ -356,7 +478,7 @@ impl CarRunner {
                 continue;
             };
             t.transform.position = position;
-            t.transform.rotation = car.driver.car.rotation();
+            t.transform.rotation = rotation;
             *driver = car.driver;
             if let Some(body) = body {
                 bodies.push((body.handle, position));
@@ -432,23 +554,20 @@ impl CarRunner {
 
     /// Start a fresh run (from `GameOver`): recenter the car, zero the score,
     /// clear the obstacles around the player so it doesn't instantly re-collide,
-    /// and go back to `Playing`. The world keeps scrolling — `travel` is monotonic,
+    /// and go back to `Playing`. The world keeps scrolling — `s` is monotonic,
     /// so the scene's (private) spawn frontier stays valid and the road ahead is
-    /// unbroken. Fully deterministic: no PRNG reseed, no wall-clock read.
+    /// unbroken. In a curve the car comes back on the centreline pointing down
+    /// the road, and has to steer from there. Fully deterministic: no PRNG reseed, no wall-clock read.
     fn start_new_run(&mut self, ctx: &mut EngineCtx) {
         // Clear obstacles within a window around the player so the restart lane is
         // safe. Obstacles are the streamed entities with the `Obstacle` marker;
         // despawn removes the ECS entity and its rigid body atomically.
-        let player_along = self.player_position().dot(ctx.scene().config().axis);
-        let window = config::CLEAR_AHEAD;
+        let window = f64::from(config::CLEAR_AHEAD);
         let victims: Vec<Entity> = ctx
             .world()
-            .query::<(&TransformComponent, &Obstacle)>()
+            .query::<(&Driver, &Obstacle)>()
             .iter()
-            .filter(|(_e, (t, _))| {
-                let d = t.transform.position.dot(ctx.scene().config().axis);
-                (d - player_along).abs() <= window
-            })
+            .filter(|(_e, (driver, _))| (driver.s - self.s).abs() <= window)
             .map(|(e, _)| e)
             .collect();
         let scene = ctx.scene_mut();
@@ -457,6 +576,7 @@ impl CarRunner {
         }
 
         self.car = CarState::default();
+        self.place_player(ctx);
         self.distance = 0.0;
         // A fresh run starts at the base speed again, and no traffic car is ever
         // faster than the player.
@@ -473,113 +593,129 @@ impl CarRunner {
         println!("replay — best {}. go!", self.best as u64);
     }
 
-    /// Fill one streaming slot with a road tile and, on the obstacle cadence, an
-    /// obstacle in a deterministically-chosen lane, plus its roadside scenery:
-    /// buildings, guardrails and, on their own cadence, streetlights.
+    /// Fill one lot of road: its deck and guardrails (with the meshes built
+    /// for it), and, on the obstacle cadence, a traffic car in a
+    /// deterministically-chosen lane, plus its roadside scenery: buildings and,
+    /// on their own cadence, streetlights. Everything is placed through the
+    /// road at the lot's middle, `lot · interval` along it. Returns the deck's
+    /// entity, whose despawn frees the lot's meshes.
     ///
     /// Every entity is reported via
     /// [`SpawnCtx::spawned`](stickshift_scene::SpawnCtx::spawned) so the scene despawns
     /// it (and an obstacle's physics body) once it falls behind the player.
-    fn spawn_slot(
+    #[allow(clippy::too_many_arguments)]
+    fn spawn_lot(
+        lot: i64,
+        road: &Road,
+        meshes: &LotMeshes,
         rng: &mut Rng,
-        tile_depth: f32,
+        interval: f32,
         player_speed: f32,
         priming: bool,
         cx: &mut stickshift_scene::SpawnCtx<'_>,
-    ) {
-        // Road tile: a wide, flat, dark box centered across all lanes at this slot.
-        let road_z = cx.position.z;
-        let road_width = config::LANES as f32 * config::LANE_WIDTH + config::LANE_WIDTH;
-        let road = cx.world.spawn((
-            TransformComponent::new(Transform {
-                position: Vec3::new(0.0, -0.5, road_z),
-                scale: Vec3::new(road_width, 0.4, tile_depth),
-                ..Transform::identity()
-            }),
-            RenderComponent::cube([0.16, 0.16, 0.2]),
+    ) -> Entity {
+        let s = lot as f64 * f64::from(interval);
+        let pose = road.pose(s);
+        let middle = road.world(pose.at, 0.0);
+
+        // Road deck and guardrails: this lot's own meshes, bent along the road
+        // and drawn from the centreline at its middle.
+        let deck = cx.world.spawn((
+            TransformComponent::from_position(middle),
+            LotMesh(meshes.deck),
+            RoadTag,
             StaticTag,
         ));
-        cx.spawned(road);
+        cx.spawned(deck);
+        let rails = cx.world.spawn((
+            TransformComponent::from_position(middle),
+            LotMesh(meshes.rails),
+            GuardrailTag,
+            StaticTag,
+        ));
+        cx.spawned(rails);
 
-        // Traffic cadence: not every slot, and never at slot 0 (right on the
+        // Traffic cadence: not every lot, and never at lot 0 (right on the
         // player's start) so the very first frame is always survivable. A traffic
-        // slot always draws its lane from the PRNG, so the lane sequence never
+        // lot always draws its lane from the PRNG, so the lane sequence never
         // changes; then it spawns a car only by chance (moving traffic stays in
         // view long, so few spawn) and only where its lane has room. The road
-        // primed in `init` gets a car at every traffic slot instead: that is
+        // primed in `init` gets a car at every traffic lot instead: that is
         // about as busy as the road settles to, so a session starts busy rather
         // than taking half a minute to fill up.
-        if cx.slot != 0 && cx.slot.rem_euclid(config::OBSTACLE_EVERY) == 0 {
+        if lot != 0 && lot.rem_euclid(config::OBSTACLE_EVERY) == 0 {
             let lane = rng.next_below(config::LANES as u32) as usize;
-            let pos = Vec3::new(Self::lane_x(lane), config::PLAYER_Y, road_z);
-            let room = cx
-                .world
-                .query::<(&TransformComponent, &Obstacle)>()
-                .iter()
-                .all(|(_, (t, _))| {
-                    let p = t.transform.position;
-                    (p.x - pos.x).abs() > config::LANE_WIDTH * 0.75
-                        || (p.z - pos.z).abs() > config::TRAFFIC_SPAWN_GAP
-                });
-            if room && (priming || traffic::spawns_at(cx.slot)) {
+            let offset = Self::lane_x(lane);
+            let room = cx.world.query::<&Driver>().iter().all(|(_, other)| {
+                (other.car.offset - offset).abs() > config::LANE_WIDTH * 0.75
+                    || (other.s - s).abs() > f64::from(config::TRAFFIC_SPAWN_GAP)
+            });
+            if room && (priming || traffic::spawns_at(lot)) {
                 // Pick a traffic car variant for this obstacle deterministically
-                // from its slot — independent of the lane PRNG, so the obstacle
+                // from its lot — independent of the lane PRNG, so the obstacle
                 // world (and the smoke run) is unchanged by adding variety. Its
-                // driver comes from the slot too.
-                let variant = variant_for_slot(cx.slot, config::TRAFFIC_CAR_ASSETS.len());
-                let driver = Driver::for_slot(cx.slot, lane, player_speed);
+                // driver comes from the lot too.
+                let variant = variant_for_slot(lot, config::TRAFFIC_CAR_ASSETS.len());
+                let driver = Driver::for_lot(lot, s, lane, player_speed);
+                let at = road.world(pose.beside(f64::from(offset)), config::PLAYER_Y);
 
                 // A physics body + box collider. The scene removes it with the
                 // entity and shifts it on a rebase, and `drive_traffic` carries it
                 // along with the car. It never drives anything; collision is the
-                // game-side footprint test.
-                let handle = cx.physics.create_static_body(Transform::from_position(pos));
+                // game-side footprint test. The car carries no `DynamicTag`, so
+                // the engine does not copy the body's pose back over the
+                // transform `drive_traffic` writes, turned with the road.
+                let handle = cx.physics.create_static_body(Transform::from_position(at));
                 cx.physics.add_box_collider(handle, config::OBSTACLE_HALF);
 
                 let obstacle = cx.world.spawn((
-                    TransformComponent::from_position(pos),
+                    TransformComponent::new(Transform {
+                        position: at,
+                        rotation: Road::rotation(pose.theta),
+                        ..Transform::identity()
+                    }),
                     Obstacle,
                     PhysicsBodyComponent::new(handle),
                     RenderComponent::cube([0.95, 0.8, 0.1]),
                     TrafficVariant(variant),
                     driver,
-                    DynamicTag,
                 ));
                 cx.spawned(obstacle);
             }
         }
 
-        // Roadside buildings: one on each side of the road at this slot, placed
+        // Roadside buildings: one on each side of the road at this lot, placed
         // by `roadside_building` (which the far city band uses too, so a building
         // drawn there before it streams in is drawn identically once it has).
         // Non-colliding decoration (no `Obstacle` marker, no physics body),
         // independent of the lane PRNG.
         for side in 0..2u64 {
-            let building = roadside_building(cx.slot, side, road_z);
+            let building = roadside_building(lot, side, road, interval);
             let entity = cx.world.spawn((
                 TransformComponent::new(building.transform),
                 RenderComponent::cube([0.5, 0.5, 0.5]),
                 BuildingVariant(building.prefab),
                 WindowLight(building.windows),
-                StreamSlot(cx.slot),
+                StreamSlot(lot),
                 StaticTag,
             ));
             cx.spawned(entity);
         }
 
-        // Streetlights: along each road edge every `STREETLIGHT_EVERY` slots, the
+        // Streetlights: along each road edge every `STREETLIGHT_EVERY` lots, the
         // two sides staggered by half that, standing on the deck outboard of the
-        // guardrails with their arms over the road. The right-hand row stands as
-        // its mesh is built; the left-hand row is turned half a turn so its arm
-        // reaches the other way. Non-colliding decoration, placed by slot alone
-        // (no lane PRNG), so the obstacle world is unchanged by it.
+        // guardrails with their arms over the road, turned with it. The
+        // right-hand row stands as its mesh is built; the left-hand row is turned
+        // half a turn so its arm reaches the other way. Non-colliding decoration,
+        // placed by lot alone (no lane PRNG), so the obstacle world is unchanged
+        // by it.
         for side in 0..2u64 {
             let stagger = if side == 0 {
                 0
             } else {
                 config::STREETLIGHT_EVERY / 2
             };
-            if cx.slot.rem_euclid(config::STREETLIGHT_EVERY) != stagger {
+            if lot.rem_euclid(config::STREETLIGHT_EVERY) != stagger {
                 continue;
             }
             let sign = if side == 0 { -1.0 } else { 1.0 };
@@ -588,14 +724,11 @@ impl CarRunner {
             } else {
                 Quat::IDENTITY
             };
+            let across = f64::from(sign * config::STREETLIGHT_X);
             let streetlight = cx.world.spawn((
                 TransformComponent::new(Transform {
-                    position: Vec3::new(
-                        sign * config::STREETLIGHT_X,
-                        config::GUARDRAIL_DECK_Y,
-                        road_z,
-                    ),
-                    rotation: facing,
+                    position: road.world(pose.beside(across), config::GUARDRAIL_DECK_Y),
+                    rotation: Road::rotation(pose.theta) * facing,
                     ..Transform::identity()
                 }),
                 RenderComponent::cube([0.35, 0.35, 0.37]),
@@ -604,37 +737,161 @@ impl CarRunner {
             ));
             cx.spawned(streetlight);
         }
+        deck
+    }
 
-        // Guardrails: a rail + posts segment along each road edge at this
-        // slot, sitting on the road deck. The shared mesh is one `spawn_interval`
-        // long, so tile-to-tile segments abut seamlessly. Non-colliding decoration.
-        for side in 0..2u64 {
-            let sign = if side == 0 { -1.0 } else { 1.0 };
-            let rail = cx.world.spawn((
-                TransformComponent::from_position(Vec3::new(
-                    sign * config::GUARDRAIL_X,
-                    config::GUARDRAIL_DECK_Y,
-                    road_z,
-                )),
-                RenderComponent::cube([0.6, 0.6, 0.6]),
-                GuardrailTag,
-                StaticTag,
-            ));
-            cx.spawned(rail);
+    /// Get the road ready for this step's stream: lay it far enough ahead,
+    /// drop what has fallen behind, build the meshes of every lot the stream
+    /// can reach this step, and keep the terrain's chunks covering the stretch
+    /// around the player. Meshes are made here, through the render seam,
+    /// because the stream's spawn callback cannot reach the renderer.
+    fn prepare_road(&mut self, ctx: &mut EngineCtx) {
+        let streaming = ctx.scene().config();
+        let interval = f64::from(streaming.spawn_interval);
+        let ahead = f64::from(streaming.spawn_ahead);
+
+        // Lay the road out past everything drawn: the stream's reach (up to
+        // twice as far along the road as along the axis it streams on), the far
+        // city band's and the terrain's.
+        let band = f64::from(config::FAR_CITY_AHEAD * streaming.spawn_ahead / config::SPAWN_AHEAD);
+        let terrain = f64::from(config::TERRAIN_AHEAD + config::TERRAIN_CHUNK);
+        let reach = (2.0 * ahead + 2.0 * interval)
+            .max(band + interval)
+            .max(terrain);
+        self.road
+            .extend_to(self.s + reach, ramp_progress(self.session_time));
+        self.road.trim_before(self.s - ROAD_KEPT_BEHIND);
+
+        // The lots of every slot the stream can reach this step.
+        let focus = self.road.plane(self.player_position()).y;
+        let last_slot = ((focus + ahead) / interval).floor() as i64 + 1;
+        let mut lot = self
+            .prepared
+            .back()
+            .or(self.live.back())
+            .map_or(self.next_lot, |m| m.lot + 1);
+        while lot_slot(&self.road, lot, interval) <= last_slot {
+            let piece = Lot {
+                road: &self.road,
+                centre: lot as f64 * interval,
+                length: interval,
+            };
+            let (deck, rails) = (deck_geometry(piece), rail_geometry(piece));
+            let renderer = ctx.renderer();
+            self.prepared.push_back(LotMeshes {
+                lot,
+                deck: upload(renderer, deck, PipelineKind::Textured.vertex_layout()),
+                rails: upload(renderer, rails, color_layout()),
+                entity: None,
+            });
+            lot += 1;
         }
+
+        // The terrain: chunks from just behind the camera to past the far band.
+        let chunk = f64::from(config::TERRAIN_CHUNK);
+        let first = ((self.s - f64::from(config::TERRAIN_BEHIND)) / chunk).floor() as i64;
+        let last = ((self.s + f64::from(config::TERRAIN_AHEAD)) / chunk).floor() as i64;
+        while self.terrain.front().is_some_and(|c| c.index < first) {
+            if let Some(gone) = self.terrain.pop_front() {
+                ctx.renderer().destroy_mesh(gone.mesh);
+            }
+        }
+        let mut next = self.terrain.back().map_or(first, |c| c.index + 1);
+        while next <= last {
+            let piece = Lot {
+                road: &self.road,
+                centre: (next as f64 + 0.5) * chunk,
+                length: chunk,
+            };
+            let geometry = terrain_geometry(piece);
+            let anchor = self.road.pose(piece.centre).at;
+            let mesh = upload(ctx.renderer(), geometry, color_layout());
+            self.terrain.push_back(TerrainChunk {
+                index: next,
+                mesh,
+                anchor,
+            });
+            next += 1;
+        }
+    }
+
+    /// Stream the road this step: spawn every lot whose slot the scene fills,
+    /// with the meshes [`Self::prepare_road`] built for it, then free the
+    /// meshes of the lots the scene has despawned.
+    fn stream_road(&mut self, ctx: &mut EngineCtx, priming: bool) {
+        self.prepare_road(ctx);
+        let focus = self.player_position();
+        let interval = ctx.scene().config().spawn_interval;
+        let speed = self.current_speed();
+        let (road, rng, prepared, live, next_lot) = (
+            &self.road,
+            &mut self.rng,
+            &mut self.prepared,
+            &mut self.live,
+            &mut self.next_lot,
+        );
+        ctx.scene_mut().stream(focus, |cx| {
+            while lot_slot(road, *next_lot, f64::from(interval)) <= cx.slot {
+                let Some(meshes) = prepared.pop_front() else {
+                    break;
+                };
+                debug_assert_eq!(meshes.lot, *next_lot, "lot meshes are built in order");
+                let deck =
+                    Self::spawn_lot(*next_lot, road, &meshes, rng, interval, speed, priming, cx);
+                live.push_back(LotMeshes {
+                    entity: Some(deck),
+                    ..meshes
+                });
+                *next_lot += 1;
+            }
+        });
+
+        // A lot's deck and guardrails stand at its middle on the centreline,
+        // so they despawn together, front lots first.
+        while let Some(front) = self.live.front().copied() {
+            if front.entity.is_some_and(|e| ctx.world().contains(e)) {
+                break;
+            }
+            let renderer = ctx.renderer();
+            renderer.destroy_mesh(front.deck);
+            renderer.destroy_mesh(front.rails);
+            self.live.pop_front();
+        }
+    }
+
+    /// Put the player's transform where the car is on the road, turned with
+    /// the road and the car's heading against it.
+    fn place_player(&self, ctx: &mut EngineCtx) {
+        let (position, rotation) = (self.player_position(), self.player_rotation());
+        if let Some(p) = self.player {
+            if let Ok(mut t) = ctx.world_mut().get::<&mut TransformComponent>(p) {
+                t.transform.position = position;
+                t.transform.rotation = rotation;
+            }
+        }
+    }
+
+    /// Point the chase camera at the car, trailing it down the road: along the
+    /// road's direction where the car is, not the car's own heading. So a lane
+    /// change turns the car in the frame and leaves the view still, and
+    /// through a curve the view turns with the road.
+    fn follow_camera(&self, ctx: &mut EngineCtx, dt: f32) {
+        let forward = Road::forward(self.road.heading(self.s));
+        let at = self.player_position();
+        self.chase.follow(ctx.camera_mut(), at, forward, dt);
     }
 
     /// Test the player against every streamed obstacle; return `true` on a hit.
     ///
-    /// An obstacle is any entity with the [`Obstacle`] marker (road tiles and
-    /// buildings have none), so this reads their transforms and models and
-    /// runs the game-side footprint test ([`Self::hits`]).
+    /// An obstacle is any entity with the [`Obstacle`] marker (the road and
+    /// buildings have none), so this reads where each stands on the road and
+    /// its model, and runs the game-side footprint test ([`Self::hits`]).
     fn hit_any_obstacle(&self, ctx: &EngineCtx) -> bool {
         ctx.world()
-            .query::<(&TransformComponent, &Obstacle, &TrafficVariant, &Driver)>()
+            .query::<(&Obstacle, &TrafficVariant, &Driver)>()
             .iter()
-            .any(|(_e, (t, _, variant, driver))| {
-                self.hits(t.transform.position, variant.0, driver.car.heading)
+            .any(|(_e, (_, variant, driver))| {
+                self.hits(driver.s, driver.car.offset, variant.0, driver.car.heading)
             })
     }
 }
@@ -642,11 +899,11 @@ impl CarRunner {
 impl Game for CarRunner {
     fn init(&mut self, ctx: &mut EngineCtx) {
         // The scene is owned by the loop and created with the engine-default
-        // `StreamingConfig` — which streams along `-Z`, exactly our travel axis.
-        // Keep its axis, spacing and rebase threshold, and set only the reach:
-        // the demo draws 3× further ahead than the default. We drive `stream` /
-        // `maybe_rebase` against that scene; road tiles are sized to the scene's
-        // own `spawn_interval` so they tile flush.
+        // `StreamingConfig` — which streams along `-Z`, the axis the road wanders
+        // around. Keep its axis, spacing and rebase threshold, and set only the
+        // reach: the demo draws 3× further ahead than the default. We drive
+        // `stream` / `maybe_rebase` against that scene; lots of road are the
+        // scene's own `spawn_interval` long, along the road.
         let streaming = StreamingConfig {
             spawn_ahead: config::SPAWN_AHEAD,
             despawn_behind: config::DESPAWN_BEHIND,
@@ -684,13 +941,8 @@ impl Game for CarRunner {
         // resting height) and uploads its meshes once plus any base-color
         // textures. A car part with a texture draws on the **textured** pipeline;
         // an untextured part draws on the Phong pipeline with its packed
-        // material color. The road tile is likewise a textured quad from
-        // `assets/road.gltf`, drawn on the textured pipeline with the
-        // asphalt texture.
-        //
-        // The guardrail segment mesh is sized to the scene's
-        // `spawn_interval` so streamed segments abut seamlessly.
-        let tile_depth = ctx.scene().config().spawn_interval;
+        // material color. The road deck is drawn on the textured pipeline with
+        // the asphalt texture from `assets/road.gltf`.
         let renderer = ctx.renderer();
 
         // Untextured Phong pipeline (kept for any untextured car part / future use).
@@ -712,13 +964,11 @@ impl Game for CarRunner {
 
         let mut cache = AssetCache::new();
 
-        // Import the road tile once: the imported quad carries the tiling UVs and
-        // is packed on the textured layout (its material has a base-color texture),
-        // so `AssetCache::load` uploads it as a textured mesh. Its decoded asphalt
-        // base-color PNG becomes the bound texture.
-        let (road_mesh, asphalt) =
+        // Import the road tile once for its asphalt: its decoded base-color PNG
+        // becomes the bound texture. The tile's own quad is not drawn: the deck
+        // is built per lot, bent along the road, with the tile's UVs.
+        let (_tile, asphalt) =
             load_textured_mesh(&mut cache, renderer, &asset_path(config::ROAD_ASSET));
-        self.road_mesh = Some(road_mesh);
         self.asphalt = Some(asphalt);
 
         self.player_car = load_model(
@@ -747,46 +997,16 @@ impl Game for CarRunner {
             &asset_path(config::FONT_ASSET),
         ));
 
-        // Guardrail segment mesh: built once (a rail + posts one
-        // `spawn_interval` long) and streamed along both road edges.
-        let (gr_vertices, gr_indices) = guardrail_geometry(tile_depth);
-        self.guardrail_mesh = Some(renderer.create_mesh(&MeshData {
-            vertices: &gr_vertices,
-            indices: &gr_indices,
-            layout: color_layout(),
-        }));
-
         // Streetlight meshes: built once (a pole and arm, and a lamp head that
         // glows at night) and streamed along both road edges.
-        let upload = |renderer: &mut dyn stickshift_core::Renderer,
-                      (vertices, indices): Geometry| {
-            renderer.create_mesh(&MeshData {
-                vertices: &vertices,
-                indices: &indices,
-                layout: color_layout(),
-            })
-        };
         let (pole, lamp) = streetlight_geometry();
-        self.streetlight_mesh = Some(upload(renderer, pole));
-        self.streetlamp_mesh = Some(upload(renderer, lamp));
+        self.streetlight_mesh = Some(upload(renderer, pole, color_layout()));
+        self.streetlamp_mesh = Some(upload(renderer, lamp, color_layout()));
 
-        // Ground terrain sheet: built once, drawn camera-locked — a level
-        // valley floor under the road/buildings that climbs into hills on the flanks.
-        let (terrain_vertices, terrain_indices) = terrain_geometry();
-        self.hills_mesh = Some(renderer.create_mesh(&MeshData {
-            vertices: &terrain_vertices,
-            indices: &terrain_indices,
-            layout: color_layout(),
-        }));
-
-        // Prime the road ahead so the first frame is not empty.
-        let focus = self.player_position();
-        let tile_depth = ctx.scene().config().spawn_interval;
-        let speed = self.current_speed();
-        let rng = &mut self.rng;
-        ctx.scene_mut().stream(focus, |cx| {
-            Self::spawn_slot(rng, tile_depth, speed, true, cx)
-        });
+        // Prime the road ahead so the first frame is not empty: lay it, build
+        // the meshes of its lots and the terrain, and fill it out to the full
+        // reach, with a traffic car on every traffic lot.
+        self.stream_road(ctx, true);
     }
 
     fn update(&mut self, ctx: &mut EngineCtx, dt: f32) {
@@ -803,9 +1023,7 @@ impl Game for CarRunner {
                 // the only place it starts: the title screen stays silent.
                 self.start_music(ctx);
             }
-            let player_pos = self.player_position();
-            self.chase
-                .follow(ctx.camera_mut(), player_pos, config::FORWARD, dt);
+            self.follow_camera(ctx, dt);
             return;
         }
 
@@ -815,9 +1033,7 @@ impl Game for CarRunner {
             if ctx.input().is_key_just_pressed(Key::Space) {
                 self.start_new_run(ctx);
             }
-            let player_pos = self.player_position();
-            self.chase
-                .follow(ctx.camera_mut(), player_pos, config::FORWARD, dt);
+            self.follow_camera(ctx, dt);
             return;
         }
 
@@ -830,30 +1046,33 @@ impl Game for CarRunner {
         // The run's speed ramps with time survived, so advance the run clock
         // first and move at this frame's speed.
         self.run_time += dt;
-        // The time of day moves with driving time only, so it stands still while
-        // the run is frozen and carries on across a crash and a replay.
+        // The time of day and the curves' ramp move with driving time only, so
+        // they stand still while the run is frozen and carry on across a crash
+        // and a replay.
         self.day.advance(dt);
+        self.session_time += dt;
         // Playing: Left/Right steer the car (a kinematic bicycle model, game
-        // code, no physics solver), and it goes as far down the road as its
-        // heading allows. `travel` (world position) and `distance` (score)
-        // advance together; only `distance` rewinds on a crash.
+        // code, no physics solver) on the road's curvature where it is, and it
+        // goes as far down the road as its heading allows. `s` (along the road)
+        // and `distance` (score) advance together; only `distance` rewinds on
+        // a crash.
         let speed = self.current_speed();
         let steer = Self::steering(ctx);
-        let step = self.car.step(steer, speed, self.player_car.footprint, dt);
-        self.travel += step.progress;
+        let curvature = self.road.curvature(self.s) as f32;
+        let step = self
+            .car
+            .step(steer, speed, curvature, self.player_car.footprint, dt);
+        self.s += f64::from(step.progress);
         self.distance += step.progress;
 
         // Streaming cadence: rebase FIRST (between physics steps), against the
         // focus. A rebase shifts every streamed transform back toward the origin;
-        // the player is kinematic and rebuilt from `travel`, so we fold the same
-        // shift into `travel` to stay aligned with the shifted world.
-        let axis = ctx.scene().config().axis;
+        // the player is kinematic and placed through the road, so we carry the
+        // road's world placement through the same shift.
         let offset = ctx.scene_mut().maybe_rebase(self.player_position());
         self.rebased_last_step = offset != Vec3::ZERO;
         if offset != Vec3::ZERO {
-            // `travel` is measured along +axis from the origin; shifting the world
-            // by `offset` moves the player's along-axis coordinate by offset·axis.
-            self.travel += offset.dot(axis);
+            self.road.rebase(offset);
 
             // Carry the camera through the same coordinate change. A rebase moves
             // every transform at once; the camera holds world coordinates too, so
@@ -873,20 +1092,16 @@ impl Game for CarRunner {
         }
 
         // Place the player's transform kinematically where the car is and turn
-        // it with the car's heading, now consistent with any rebase this step.
-        let player_pos = self.player_position();
-        if let Some(p) = self.player {
-            if let Ok(mut t) = ctx.world_mut().get::<&mut TransformComponent>(p) {
-                t.transform.position = player_pos;
-                t.transform.rotation = self.car.rotation();
-            }
-        }
+        // it with the road and the car's heading against it, now consistent with
+        // any rebase this step.
+        self.place_player(ctx);
 
-        // Follow the car with the chase camera: trail it from behind and
-        // above along the travel axis, looking at it. The engine pushes the
-        // camera's view-projection across the render seam before `render`, so the
-        // car stays framed. Done in `update` (post-rebase) so the camera tracks
-        // the same shifted world the draws use.
+        // Follow the car with the chase camera: trail it from behind and above
+        // down the road, turning with the road through a curve, looking at it.
+        // The engine pushes
+        // the camera's view-projection across the render seam before `render`,
+        // so the car stays framed. Done in `update` (post-rebase) so the camera
+        // tracks the same shifted world the draws use.
         //
         // No rebase special case is needed here. A rebase teleports every transform
         // (including the car) by up to a whole `rebase_threshold`, and the smoothed
@@ -894,24 +1109,20 @@ impl Game for CarRunner {
         // that jump would send the camera hurtling through the world for half a
         // second. But the camera was already carried through the same coordinate
         // change above, so the follow sees no jump and ordinary smoothing applies.
-        self.chase
-            .follow(ctx.camera_mut(), player_pos, config::FORWARD, dt);
+        self.follow_camera(ctx, dt);
 
         // Then stream ahead / despawn behind, with the player as the focus.
-        let tile_depth = ctx.scene().config().spawn_interval;
-        let rng = &mut self.rng;
-        ctx.scene_mut().stream(player_pos, |cx| {
-            Self::spawn_slot(rng, tile_depth, speed, false, cx)
-        });
+        self.stream_road(ctx, false);
 
-        // Collision → game over (freeze the run; the player replays with Space).
-        // The test runs after the player moves and before traffic does, so a
-        // crash is always the player driving into traffic: traffic never moves
-        // into the player ([`crate::traffic`]).
+        // Collision → game over (freeze the run; the player replays with Space):
+        // touching a guardrail or a traffic car ends the run. The test runs after
+        // the player moves and before traffic does, so a crash is always the
+        // player driving into traffic: traffic never moves into the player
+        // ([`crate::traffic`]).
         //
         // Nothing follows: the score needs no stdout milestone, because
         // the HUD draws it live on screen every frame.
-        if self.hit_any_obstacle(ctx) {
+        if step.scraping.is_some() || self.hit_any_obstacle(ctx) {
             self.game_over(ctx);
             return;
         }
@@ -944,7 +1155,17 @@ mod tests {
     /// title prompt, so every test that drives the world starts here,
     /// mirroring what a player does.
     fn started() -> (CarRunner, Headless) {
-        let mut game = CarRunner::new();
+        start(CarRunner::new())
+    }
+
+    /// Boot a session already through the curves' ramp, so the road curves
+    /// sharply and often from soon after the start, and tap the start key.
+    fn started_late() -> (CarRunner, Headless) {
+        start(CarRunner::new().with_session_seconds(config::CURVE_RAMP_SECONDS))
+    }
+
+    /// Boot `game` and tap the start key, leaving it [`GameState::Playing`].
+    fn start(mut game: CarRunner) -> (CarRunner, Headless) {
         let mut h = Headless::new();
         h.input_mut().press_key(Key::Space);
         h.run(&mut game, 1);
@@ -1287,14 +1508,34 @@ mod tests {
             .expect("the stream has spawned buildings")
     }
 
+    /// Which side of the road a building of lot `slot` standing at `at` is on:
+    /// `true` for the left. From the road itself: once the road has wandered
+    /// across the world, both of a lot's buildings can stand on either side of
+    /// world `X = 0`.
+    fn left_of_road(game: &CarRunner, h: &Headless, slot: i64, at: Vec3) -> bool {
+        let interval = f64::from(h.scene().config().spawn_interval);
+        let pose = game.road.pose(slot as f64 * interval);
+        (game.road.plane(at) - pose.at).dot(pose.right()) < 0.0
+    }
+
     #[test]
     fn the_far_city_hands_each_building_over_exactly_as_it_streams_in() {
-        // Until a slot streams in, the far band draws its buildings; once it has,
-        // its entities do. They must be the same buildings in the same places, or
-        // the hand-over shows. Driven through a floating-origin rebase, which moves
-        // the world under both: band placements recorded before it are dropped,
-        // and those recorded after it must still line up.
-        let (mut game, mut h) = started();
+        let (game, h) = started();
+        hands_each_building_over_exactly(game, h);
+    }
+
+    #[test]
+    fn the_far_city_hands_each_building_over_exactly_through_curves() {
+        let (game, h) = started_late();
+        hands_each_building_over_exactly(game, h);
+    }
+
+    /// Until a lot streams in, the far band draws its buildings; once it has,
+    /// its entities do. They must be the same buildings in the same places, or
+    /// the hand-over shows. Driven through a floating-origin rebase, which moves
+    /// the world under both: band placements recorded before it are dropped,
+    /// and those recorded after it must still line up.
+    fn hands_each_building_over_exactly(mut game: CarRunner, mut h: Headless) {
         let mut awaiting: Vec<FarBuilding> = Vec::new();
         let (mut handed_over, mut after_rebase, mut rebases) = (0, 0, 0);
         // Drive until well past the first rebase (replaying after each crash).
@@ -1313,11 +1554,11 @@ mod tests {
                 awaiting.clear();
             }
 
-            // Every building awaiting hand-over whose slot has now streamed in.
+            // Every building awaiting hand-over whose lot has now streamed in:
+            // the streamed building of its lot standing nearest it.
             let edge = streamed_edge(&h);
             for far in awaiting.iter().filter(|far| far.slot <= edge) {
                 let b = far.building;
-                let side_left = b.transform.position.x < 0.0;
                 let (t, prefab, windows) = h
                     .world()
                     .query::<(
@@ -1327,14 +1568,16 @@ mod tests {
                         &WindowLight,
                     )>()
                     .iter()
-                    .find(|(_, (t, slot, _, _))| {
-                        slot.0 == far.slot && (t.transform.position.x < 0.0) == side_left
-                    })
+                    .filter(|(_, (_, slot, _, _))| slot.0 == far.slot)
                     .map(|(_, (t, _, prefab, windows))| (t.transform, prefab.0, windows.0))
-                    .expect("the streamed building for a slot the band drew");
+                    .min_by(|a, c| {
+                        let gap = |t: &Transform| (t.position - b.transform.position).length();
+                        gap(&a.0).total_cmp(&gap(&c.0))
+                    })
+                    .expect("the streamed building for a lot the band drew");
                 assert!(
                     (t.position - b.transform.position).length() < 1e-3,
-                    "slot {}: the band drew it at {}, the stream placed it at {}",
+                    "lot {}: the band drew it at {}, the stream placed it at {}",
                     far.slot,
                     b.transform.position,
                     t.position
@@ -1347,8 +1590,8 @@ mod tests {
             }
             awaiting.retain(|far| far.slot > edge);
 
-            // The band's buildings in the next slot to stream, at full height.
-            let band = game.far_city(h.world(), h.scene().config());
+            // The band's buildings in the next lot to stream, at full height.
+            let band = game.far_city(h.scene().config());
             awaiting.extend(band.iter().filter(|far| far.slot == edge + 1));
         }
         assert!(rebases > 0, "the drive crossed a floating-origin rebase");
@@ -1361,25 +1604,35 @@ mod tests {
 
     #[test]
     fn no_building_ever_appears_at_full_height() {
-        // What made tall buildings pop in: one appearing out of nothing. Every
-        // building drawn, streamed or in the far band, must either have been
-        // drawn the frame before or come in barely risen, at the band's far end.
-        let (mut game, mut h) = started();
+        let (game, h) = started();
+        no_building_appears_at_full_height(game, h);
+    }
+
+    #[test]
+    fn no_building_ever_appears_at_full_height_on_a_curving_road() {
+        let (game, h) = started_late();
+        no_building_appears_at_full_height(game, h);
+    }
+
+    /// What made tall buildings pop in: one appearing out of nothing. Every
+    /// building drawn, streamed or in the far band, must either have been drawn
+    /// the frame before or come in barely risen, at the band's far end.
+    fn no_building_appears_at_full_height(mut game: CarRunner, mut h: Headless) {
         let drawn = |game: &CarRunner, h: &Headless| {
             let mut buildings: Vec<((i64, bool), f32)> = h
                 .world()
                 .query::<(&TransformComponent, &StreamSlot, &BuildingVariant)>()
                 .iter()
-                .map(|(_, (t, slot, _))| ((slot.0, t.transform.position.x < 0.0), 1.0))
+                .map(|(_, (t, slot, _))| {
+                    let left = left_of_road(game, h, slot.0, t.transform.position);
+                    ((slot.0, left), 1.0)
+                })
                 .collect();
-            buildings.extend(
-                game.far_city(h.world(), h.scene().config())
-                    .iter()
-                    .map(|far| {
-                        let t = far.building.transform;
-                        ((far.slot, t.position.x < 0.0), t.scale.y)
-                    }),
-            );
+            buildings.extend(game.far_city(h.scene().config()).iter().map(|far| {
+                let t = far.building.transform;
+                let left = left_of_road(game, h, far.slot, t.position);
+                ((far.slot, left), t.scale.y)
+            }));
             buildings
         };
         let mut before = drawn(&game, &h);
@@ -1412,7 +1665,7 @@ mod tests {
         let (mut game, mut h) = started();
         h.run(&mut game, 30);
         let config = h.scene().config();
-        let band = game.far_city(h.world(), config);
+        let band = game.far_city(config);
         let edge = streamed_edge(&h);
         let player = game.player_position();
         let ahead = |far: &FarBuilding| player.z - far.building.transform.position.z;
@@ -1447,7 +1700,7 @@ mod tests {
             spawn_ahead: config.spawn_ahead / 2.0,
             ..config
         };
-        let near = game.far_city(h.world(), half);
+        let near = game.far_city(half);
         assert!(!near.is_empty());
         assert!(near
             .iter()
@@ -1534,7 +1787,14 @@ mod tests {
         let unfaded: Vec<Vec3> = traffic_beams(&game, &h)
             .into_iter()
             .map(|(_, at)| at)
-            .filter(|at| far_fade(player, *at, config::TRAFFIC_BEAM_RANGE) > 0.0)
+            .filter(|at| {
+                far_fade(
+                    player,
+                    game.player_forward(),
+                    *at,
+                    config::TRAFFIC_BEAM_RANGE,
+                ) > 0.0
+            })
             .collect();
         assert_eq!(
             lights.len() - 2 - downward,
@@ -1645,6 +1905,54 @@ mod tests {
     }
 
     /// Every traffic car: its entity, where it stands, its model and its driver.
+    /// A car's footprint in the world, from its transform: centred where it
+    /// stands, turned with its rotation. Independent of the game's own crash
+    /// test, which works in the road's frame; a hair larger, for the road's
+    /// frame bending with a curve (see [`Footprint`]).
+    fn world_footprint(t: &Transform, half: Vec2) -> Footprint {
+        let ahead = t.rotation * Vec3::NEG_Z;
+        Footprint {
+            centre: Vec2::new(t.position.x, t.position.z),
+            half: half + Vec2::splat(0.02),
+            heading: ahead.x.atan2(-ahead.z),
+        }
+    }
+
+    /// Every traffic car's footprint in the world ([`world_footprint`]).
+    fn traffic_footprints(game: &CarRunner, h: &Headless) -> Vec<Footprint> {
+        h.world()
+            .query::<(&TransformComponent, &TrafficVariant)>()
+            .iter()
+            .filter_map(|(_, (t, variant))| {
+                let half = pick_model(&game.traffic_cars, variant.0)?.footprint;
+                Some(world_footprint(&t.transform, half))
+            })
+            .collect()
+    }
+
+    /// The player's footprint in the world, from its transform.
+    fn player_footprint_in_world(game: &CarRunner, h: &Headless) -> Footprint {
+        let player = game.player.expect("the player spawned in init");
+        let t = h
+            .world()
+            .get::<&TransformComponent>(player)
+            .expect("the player has a transform")
+            .transform;
+        // Exactly the car's size here: the margin goes on the traffic's side.
+        let mut footprint = world_footprint(&t, game.player_car.footprint);
+        footprint.half = game.player_car.footprint;
+        footprint
+    }
+
+    /// Whether the player's car is against a guardrail: its body as far
+    /// across the road as the rail lets it reach.
+    fn at_a_rail(game: &CarRunner) -> bool {
+        let half = game.player_car.footprint;
+        let (sin, cos) = game.car.heading.sin_cos();
+        let reach = half.x * cos + half.y * sin.abs();
+        game.car.offset.abs() + reach >= config::GUARDRAIL_X - config::GUARDRAIL_POST_HALF - 1e-3
+    }
+
     fn traffic(h: &Headless) -> Vec<(Entity, Vec3, usize, Driver)> {
         h.world()
             .query::<(&TransformComponent, &TrafficVariant, &Driver)>()
@@ -1693,15 +2001,9 @@ mod tests {
         // player, and none ever touches another.
         let (mut crashes, mut was) = (0, GameState::Playing);
         drive_with(20_000, |game, h| {
-            let footprints: Vec<Footprint> = traffic(h)
-                .iter()
-                .map(|(_, at, variant, driver)| {
-                    let half = game.traffic_cars[*variant].footprint;
-                    Footprint::at(*at, half, driver.car.heading)
-                })
-                .collect();
+            let footprints = traffic_footprints(game, h);
             if game.state == GameState::Playing {
-                let player = game.player_footprint();
+                let player = player_footprint_in_world(game, h);
                 assert!(
                     footprints.iter().all(|car| !car.overlaps(&player)),
                     "a traffic car moved into the player"
@@ -2043,7 +2345,7 @@ mod tests {
         h.run(&mut game, 30);
         assert_eq!(game.state, GameState::Ready, "still frozen without input");
         assert_eq!(game.distance, 0.0, "no score accrues while frozen");
-        assert_eq!(game.travel, 0.0, "the world does not scroll while frozen");
+        assert_eq!(game.s, 0.0, "the world does not scroll while frozen");
 
         // Tapping start begins the run, and the world advances from there.
         h.input_mut().press_key(Key::Space);
@@ -2188,21 +2490,15 @@ mod tests {
             }
             if playing && game.state == GameState::GameOver {
                 crashes += 1;
-                let player = game.player_footprint();
-                let touching = h
-                    .world()
-                    .query::<(&TransformComponent, &Obstacle, &TrafficVariant, &Driver)>()
+                let player = player_footprint_in_world(&game, &h);
+                let touching = traffic_footprints(&game, &h)
                     .iter()
-                    .any(|(_, (t, _, variant, driver))| {
-                        let model = pick_model(&game.traffic_cars, variant.0).expect("a model");
-                        Footprint::at(t.transform.position, model.footprint, driver.car.heading)
-                            .overlaps(&player)
-                    });
+                    .any(|car| car.overlaps(&player));
                 assert!(
-                    touching,
-                    "the run ended at step {step} (travel {:.1}, speed {:.1}, {rebases} rebases \
-                     so far) with no car touching the player",
-                    game.travel,
+                    touching || at_a_rail(&game),
+                    "the run ended at step {step} (at {:.1}, speed {:.1}, {rebases} rebases \
+                     so far) with no car touching the player and the car off the rails",
+                    game.s,
                     game.current_speed(),
                 );
             }
@@ -2314,28 +2610,28 @@ mod tests {
             assert!(half.x > 0.3 && half.x < half.y, "half width {}", half.x);
         }
 
-        game.travel = 10.0;
-        let at = game.player_position();
+        game.s = 10.0;
+        let at = game.s;
         let player = game.player_car.footprint;
         for (variant, traffic) in game.traffic_cars.iter().enumerate() {
             let traffic = traffic.footprint;
             // On the same spot, and nose to tail just touching or just apart.
-            assert!(game.hits(at, variant, 0.0));
-            let nose_to_tail = player.y + traffic.y;
-            assert!(game.hits(at - Vec3::Z * (nose_to_tail - 0.01), variant, 0.0));
-            assert!(!game.hits(at - Vec3::Z * (nose_to_tail + 0.01), variant, 0.0));
+            assert!(game.hits(at, 0.0, variant, 0.0));
+            let nose_to_tail = f64::from(player.y + traffic.y);
+            assert!(game.hits(at + nose_to_tail - 0.01, 0.0, variant, 0.0));
+            assert!(!game.hits(at + nose_to_tail + 0.01, 0.0, variant, 0.0));
             // Side by side: only when the bodies' sides meet, never a lane apart.
             let side_by_side = player.x + traffic.x;
-            assert!(game.hits(at + Vec3::X * (side_by_side - 0.01), variant, 0.0));
-            assert!(!game.hits(at + Vec3::X * (side_by_side + 0.01), variant, 0.0));
-            assert!(!game.hits(at + Vec3::X * config::LANE_WIDTH, variant, 0.0));
+            assert!(game.hits(at, side_by_side - 0.01, variant, 0.0));
+            assert!(!game.hits(at, side_by_side + 0.01, variant, 0.0));
+            assert!(!game.hits(at, config::LANE_WIDTH, variant, 0.0));
         }
 
         // Turned toward a car alongside, the player's front corner reaches it.
-        let beside = at + Vec3::X * (player.x + game.traffic_cars[0].footprint.x + 0.01);
-        assert!(!game.hits(beside, 0, 0.0));
+        let beside = player.x + game.traffic_cars[0].footprint.x + 0.01;
+        assert!(!game.hits(at, beside, 0, 0.0));
         game.car.heading = 0.3;
-        assert!(game.hits(beside, 0, 0.0));
+        assert!(game.hits(at, beside, 0, 0.0));
     }
 
     /// Drive the center runner (no input) until the deterministic stream puts an
@@ -2368,7 +2664,7 @@ mod tests {
         // recentered — but the monotonic world position keeps advancing so the road
         // never breaks.
         let (mut game, mut h) = drive_to_game_over();
-        let travel_before = game.travel;
+        let along_before = game.s;
         let score_at_crash = game.distance;
         assert!(score_at_crash > 0.0);
 
@@ -2379,7 +2675,10 @@ mod tests {
         assert_eq!(game.state, GameState::Playing, "replay resumes play");
         assert!(game.distance < score_at_crash, "score reset on replay");
         assert_eq!(game.car, CarState::default(), "car recentered");
-        assert!(game.travel >= travel_before, "world travel stays monotonic");
+        assert!(
+            game.s >= along_before,
+            "how far along the road stays monotonic"
+        );
     }
 
     /// Drive `game` until the run ends, up to `limit` frames. Returns whether it
@@ -2575,28 +2874,45 @@ mod tests {
         // The count to hold flat is the full window's: at the start nothing is
         // behind the car yet, so drive until the stretch behind it has filled.
         let window_full = config::DESPAWN_BEHIND + 2.0 * h.scene().config().spawn_interval;
-        while game.travel < window_full {
+        while game.s < f64::from(window_full) {
             step(&mut game, &mut h);
         }
         let entities_at_start = h.scene().world().len() as usize;
+        let meshes_at_start = h.renderer().live_mesh_count();
         let (mut rebases, mut max_entities, mut max_obstacles, mut max_bodies) = (0, 0, 0, 0);
+        let (mut widest, mut max_meshes) = (0.0f64, 0);
         for _ in 0..5000 {
             step(&mut game, &mut h);
             rebases += u32::from(game.rebased_last_step);
             max_entities = max_entities.max(h.scene().world().len() as usize);
+            max_meshes = max_meshes.max(h.renderer().live_mesh_count());
+            widest = widest.max(game.road.heading(game.s).abs());
             let obstacles = h.scene().world().query::<&Obstacle>().iter().count();
             max_obstacles = max_obstacles.max(obstacles);
             max_bodies = max_bodies.max(h.scene().physics().rigid_body_set.len());
         }
         println!(
             "start {entities_at_start}, max entities {max_entities}, max obstacles \
-             {max_obstacles}, max bodies {max_bodies}, rebases {rebases}, travel {}",
-            game.travel
+             {max_obstacles}, max bodies {max_bodies}, rebases {rebases}, along {:.0}",
+            game.s
         );
         assert!(rebases > 0, "the run crossed a floating-origin rebase");
+        // The stream holds what lies within its reach along the world's
+        // forward axis, and the road packs 1 / cos(heading) as much road into
+        // that where it runs at an angle: the count may grow by that much, and
+        // no more.
+        let room = 1.1 / widest.cos();
+        let bound = |start: usize| (start as f64 * room).ceil() as usize;
         assert!(
-            max_entities <= entities_at_start + entities_at_start / 10,
-            "entity count stayed flat: {max_entities} (started at {entities_at_start})"
+            max_entities <= bound(entities_at_start),
+            "entity count stayed flat: {max_entities} (started at {entities_at_start}, the \
+             road turning up to {:.0}°)",
+            widest.to_degrees()
+        );
+        // The lots' meshes and the terrain's are freed as they fall behind.
+        assert!(
+            max_meshes <= bound(meshes_at_start),
+            "live meshes stayed flat: {max_meshes} (started at {meshes_at_start})"
         );
         assert!(
             max_obstacles > 0 && max_obstacles <= max_entities,
@@ -2677,6 +2993,187 @@ mod tests {
             layout,
             obstacle_layout(config::SEED ^ 0x9E37_79B9_7F4A_7C15),
             "the seed decides the lanes"
+        );
+    }
+
+    /// A world rotation's heading: from forward (`-Z`) toward `+X`.
+    fn yaw(rotation: Quat) -> f64 {
+        let ahead = rotation * Vec3::NEG_Z;
+        f64::from(ahead.x).atan2(-f64::from(ahead.z))
+    }
+
+    /// The gap between two headings, wrapped to `-π..π`.
+    fn turn_between(a: f64, b: f64) -> f64 {
+        let d = (a - b).rem_euclid(std::f64::consts::TAU);
+        if d > std::f64::consts::PI {
+            d - std::f64::consts::TAU
+        } else {
+            d
+        }
+    }
+
+    #[test]
+    fn on_a_curving_road_everything_stands_on_the_road_turned_with_it() {
+        // Late in a session the road curves sharply and often. Through those
+        // curves, every step: the player, every traffic car and every building
+        // stands where the road puts it and is turned with the road; the lots'
+        // meshes are freed as the road streams past; and nothing is ever drawn
+        // with a mesh already freed.
+        let (mut game, mut h) = started_late();
+        let mut pilot = Autopilot::new();
+        let interval = f64::from(h.scene().config().spawn_interval);
+        let (mut widest, mut curving, mut checked) = (0.0f64, 0u32, 0u32);
+        let meshes_at_start = h.renderer().live_mesh_count();
+        let mut most_meshes = 0;
+        for _ in 0..4000 {
+            take_the_wheel(&game, &mut h, &mut pilot);
+            h.run(&mut game, 1);
+            most_meshes = most_meshes.max(h.renderer().live_mesh_count());
+            if game.state != GameState::Playing {
+                continue;
+            }
+            widest = widest.max(game.road.heading(game.s).abs());
+            curving += u32::from(game.road.curvature(game.s) != 0.0);
+            checked += 1;
+
+            // The player.
+            let player = game.player.expect("the player spawned in init");
+            let t = h
+                .world()
+                .get::<&TransformComponent>(player)
+                .expect("the player has a transform")
+                .transform;
+            assert!((t.position - game.player_position()).length() < 1e-3);
+            assert!(turn_between(yaw(t.rotation), game.player_heading()).abs() < 1e-4);
+
+            // Traffic: on the road where its driver is, turned with the road there
+            // and its own heading against it.
+            for (_, (t, driver)) in h.world().query::<(&TransformComponent, &Driver)>().iter() {
+                let pose = game.road.pose(driver.s);
+                let at = game
+                    .road
+                    .world(pose.beside(f64::from(driver.car.offset)), config::PLAYER_Y);
+                assert!(
+                    (t.transform.position - at).length() < 1e-3,
+                    "a traffic car stands off its place on the road"
+                );
+                let heading = pose.theta + f64::from(driver.car.heading);
+                assert!(
+                    turn_between(yaw(t.transform.rotation), heading).abs() < 1e-4,
+                    "a traffic car is not turned with the road"
+                );
+            }
+
+            // Buildings: square across the road from their lot's middle, out at
+            // the roadside, facing the road.
+            for (_, (t, slot)) in h
+                .world()
+                .query::<(&TransformComponent, &StreamSlot)>()
+                .iter()
+            {
+                let pose = game.road.pose(slot.0 as f64 * interval);
+                let off = game.road.plane(t.transform.position) - pose.at;
+                let along = DVec2::new(pose.theta.sin(), pose.theta.cos());
+                assert!(off.dot(along).abs() < 1e-3, "a building stands off its lot");
+                let across = off.dot(pose.right()).abs();
+                let (near, far) = (
+                    f64::from(config::BUILDING_SIDE_X),
+                    f64::from(config::BUILDING_SIDE_X + config::BUILDING_SIDE_JITTER),
+                );
+                assert!(
+                    (near - 1e-3..=far + 1e-3).contains(&across),
+                    "a building stands {across:.2} from the road"
+                );
+                let facing = turn_between(yaw(t.transform.rotation), pose.theta).abs();
+                assert!((facing - std::f64::consts::FRAC_PI_2).abs() < 1e-4);
+            }
+        }
+        println!(
+            "widest heading {:.1}°, {curving} steps in curves, meshes {meshes_at_start} \
+             at the start and at most {most_meshes}",
+            widest.to_degrees()
+        );
+        assert!(
+            checked > 2000,
+            "the drive kept going: {checked} steps checked"
+        );
+        assert!(widest.to_degrees() > 20.0, "the road turned far: {widest}");
+        assert!(
+            curving > 500,
+            "the drive spent time in curves: {curving} steps"
+        );
+        assert!(
+            h.renderer().protocol_violations().is_empty(),
+            "the render seam saw {:?}",
+            h.renderer().protocol_violations()
+        );
+        // The lots' meshes are freed as they fall behind: the count stays near
+        // what the stream holds at the start.
+        assert!(
+            most_meshes < meshes_at_start * 2,
+            "meshes piled up: {most_meshes} live, from {meshes_at_start} at the start"
+        );
+    }
+
+    #[test]
+    fn the_camera_looks_down_the_road_through_curves_and_lane_changes() {
+        // The chase camera trails the car down the road: it looks along the
+        // road's direction where the car is, never the car's own heading. Through
+        // a curve the view turns with the road; a lane change, or the car running
+        // wide, turns the car in the frame and leaves the view where it was. The
+        // only give is the follow's own easing as the car moves.
+        let (mut game, mut h) = started_late();
+        let mut pilot = Autopilot::new();
+        let (mut worst, mut road_turned, mut car_turned) = (0.0f64, 0.0f64, 0.0f64);
+        for _ in 0..4000 {
+            take_the_wheel(&game, &mut h, &mut pilot);
+            h.run(&mut game, 1);
+            if game.state != GameState::Playing {
+                continue;
+            }
+            let look = h.camera().target() - h.camera().position();
+            let camera = f64::from(look.x).atan2(-f64::from(look.z));
+            let road = game.road.heading(game.s);
+            worst = worst.max(turn_between(camera, road).abs());
+            road_turned = road_turned.max(road.abs());
+            car_turned = car_turned.max(f64::from(game.car.heading).abs());
+        }
+        assert!(
+            road_turned.to_degrees() > 20.0,
+            "the road turned {road_turned}"
+        );
+        assert!(
+            car_turned.to_degrees() > 5.0,
+            "the car turned against the road"
+        );
+        assert!(
+            worst.to_degrees() < 4.0,
+            "the camera looked {:.1}° off down the road",
+            worst.to_degrees()
+        );
+    }
+
+    #[test]
+    fn touching_a_guardrail_ends_the_run() {
+        // Steer hard right from the start: the car reaches the right-hand rail,
+        // and touching it ends the run there, with no traffic involved.
+        let (mut game, mut h) = started();
+        h.input_mut().press_key(Key::Right);
+        for _ in 0..600 {
+            h.run(&mut game, 1);
+            if game.state == GameState::GameOver {
+                break;
+            }
+        }
+        assert_eq!(game.state, GameState::GameOver, "the rail ended the run");
+        assert!(at_a_rail(&game), "at the rail: offset {}", game.car.offset);
+        assert!(game.car.offset > 0.0, "the right-hand one");
+        let player = player_footprint_in_world(&game, &h);
+        assert!(
+            !traffic_footprints(&game, &h)
+                .iter()
+                .any(|car| car.overlaps(&player)),
+            "no traffic car touched"
         );
     }
 }

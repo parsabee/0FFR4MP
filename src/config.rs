@@ -48,14 +48,56 @@ pub(crate) const PLAYER_Y: f32 = 0.1;
 /// crash test does not use it: it tests the cars' footprints (see
 /// [`crate::vehicle::Footprint`]).
 pub(crate) const OBSTACLE_HALF: Vec3 = Vec3::new(0.5, 0.5, 0.5);
-/// Spawn an obstacle on every Nth streaming slot; the rest are clear road.
+/// Spawn an obstacle on every Nth lot of road; the rest are clear road.
 pub(crate) const OBSTACLE_EVERY: i64 = 2;
 /// On a restart, clear obstacles within this many units of the player (both
 /// ahead and behind) so the fresh run has a safe runway.
 pub(crate) const CLEAR_AHEAD: f32 = 10.0;
 /// Fixed seed for the run's PRNG, so a headless run is fully reproducible.
 pub(crate) const SEED: u64 = 0xC0FF_EE00_1234_5678;
-/// How far behind the player the chase camera trails, along travel.
+
+// ---------------------------------------------------------------------------
+// The road's curves
+// ---------------------------------------------------------------------------
+
+/// How far the road runs straight from where a session begins before the
+/// first section (a straight and a curve) is laid.
+pub(crate) const CURVE_START_STRAIGHT: f32 = 300.0;
+/// Seconds of driving over which the curves grow from gentle to their
+/// sharpest. Counted over the session, like the day clock: it carries on across
+/// crashes and replays.
+pub(crate) const CURVE_RAMP_SECONDS: f32 = 600.0;
+/// The largest turn of a curve at the start of a session, in degrees. Each
+/// curve turns between 60% and all of the session's current largest.
+pub(crate) const CURVE_ANGLE_START_DEG: f32 = 10.0;
+/// The largest turn of a curve once the ramp is over, in degrees.
+pub(crate) const CURVE_ANGLE_MAX_DEG: f32 = 60.0;
+/// How far the road's heading may stray from the world's forward axis, in
+/// degrees. Under 90°, so the road always makes headway along the axis the
+/// engine streams on; at 60° it makes at least half a unit per unit of road.
+pub(crate) const CURVE_HEADING_LIMIT_DEG: f32 = 60.0;
+/// The share of the tyres' grip ([`GRIP`]) a curve asks of a car taking it at
+/// top speed. It sets the tightest radius the road ever has (169 units), and
+/// leaves the rest of the grip for steering around traffic in the curve.
+pub(crate) const CURVE_GRIP_SHARE: f32 = 0.5;
+/// How much wider than that tightest radius curves are at the start of a
+/// session, narrowing to it over the ramp. Each curve is up to half as wide
+/// again.
+pub(crate) const CURVE_RADIUS_START_SCALE: f32 = 2.0;
+/// The straight before each curve at the start of a session: its length is
+/// drawn from this range, in world units.
+pub(crate) const CURVE_STRAIGHT_START: [f32; 2] = [600.0, 1000.0];
+/// The same once the ramp is over.
+pub(crate) const CURVE_STRAIGHT_END: [f32; 2] = [180.0, 420.0];
+/// A curve eases in and out over spirals this share of its length, within
+/// [`CURVE_SPIRAL_MIN`] and [`CURVE_SPIRAL_MAX`] (and never more than the
+/// whole curve), so the steering it asks for builds and fades.
+pub(crate) const CURVE_SPIRAL_SHARE: f32 = 0.3;
+/// The shortest spiral, in world units: about a second at top speed.
+pub(crate) const CURVE_SPIRAL_MIN: f32 = 40.0;
+/// The longest spiral, in world units.
+pub(crate) const CURVE_SPIRAL_MAX: f32 = 90.0;
+/// How far behind the player the chase camera trails, back down the road.
 pub(crate) const CHASE_DISTANCE: f32 = 12.0;
 /// How high above the player the chase camera sits.
 pub(crate) const CHASE_HEIGHT: f32 = 6.0;
@@ -65,8 +107,9 @@ pub(crate) const CHASE_LOOK_AT_HEIGHT: f32 = 1.5;
 /// keep the fast-moving car centered. (The same ease as closing 20% of the gap
 /// every 60 Hz step.)
 pub(crate) const CHASE_HALF_LIFE: f32 = 0.052;
-/// The car's travel direction (the streaming axis, `-Z`); the chase camera
-/// trails along it.
+/// The world's forward axis (`-Z`): the engine's streaming axis, the direction
+/// the road wanders around ([`crate::road`]), and the way every model faces in
+/// its own space.
 pub(crate) const FORWARD: Vec3 = Vec3::new(0.0, 0.0, -1.0);
 /// Near clip distance of the chase camera. Raised from the engine default `0.1`,
 /// which keeps the depth buffer precise enough out at the far city band (a few
@@ -75,19 +118,21 @@ pub(crate) const FORWARD: Vec3 = Vec3::new(0.0, 0.0, -1.0);
 pub(crate) const CAMERA_NEAR: f32 = 0.3;
 /// Far clip distance of the chase camera: beyond everything the demo draws — the
 /// far city band ([`FAR_CITY_AHEAD`] plus a building's depth, ~470 from the
-/// camera) and the far edge of the terrain sheet under it ([`TERRAIN_Z_FAR`],
-/// 492).
+/// camera) and the far edge of the terrain under it ([`TERRAIN_AHEAD`], 492).
 pub(crate) const CAMERA_FAR: f32 = 520.0;
 
 // ---------------------------------------------------------------------------
 // Streaming (draw distance)
 // ---------------------------------------------------------------------------
 
-/// How far ahead of the car (along [`FORWARD`]) the streamed world — road tiles,
+/// How far ahead of the car (along [`FORWARD`]) the streamed world — the road,
 /// traffic, roadside buildings, guardrails — is kept filled, in world units.
+/// The engine streams along that axis, so where the road runs at an angle to it
+/// this reaches further along the road (up to twice as far at the road's
+/// heading limit).
 ///
 /// This is the draw distance. It only decides how far out content *exists*;
-/// traffic density per unit of road, lane choice and difficulty are all per-slot
+/// traffic density per unit of road, lane choice and difficulty are all per-lot
 /// and so unaffected by it. Three times the engine default (60). The far end is
 /// never seen being filled. At road level the distance fog hides it (the render
 /// backend's default, which clears to 105 and is ~98% opaque at 165 view depth),
@@ -96,7 +141,7 @@ pub(crate) const CAMERA_FAR: f32 = 520.0;
 pub(crate) const SPAWN_AHEAD: f32 = 180.0;
 /// How far ahead the far city band reaches ([`crate::city`]). Beyond the streaming
 /// edge ([`SPAWN_AHEAD`]) the roadside buildings are drawn, render-only, out to
-/// here, so a tall building never appears from nothing as its slot streams in. At
+/// here, so a tall building never appears from nothing as its lot streams in. At
 /// the full draw distance: like the streaming reach, it scales with the Graphics
 /// menu's draw distance.
 pub(crate) const FAR_CITY_AHEAD: f32 = 450.0;
@@ -115,16 +160,23 @@ pub(crate) const FAR_CITY_RISE: f32 = 70.0;
 /// `nothing_is_despawned_while_its_light_or_shadow_can_still_reach_the_view`
 /// works out that distance from the camera, the day's sun path, the tallest
 /// building and the beam's reach, and holds this to it.
-pub(crate) const DESPAWN_BEHIND: f32 = 40.0;
+///
+/// The engine measures "behind" along [`FORWARD`], from each entity's own
+/// position. Where the road runs at an angle, a building beside it is that much
+/// nearer or further along the axis than the road beside it: up to its distance
+/// from the centreline (about 19 for the furthest building's far corner) times
+/// the sine of the road's heading limit. So this carries that much over the
+/// 40 a straight road needs.
+pub(crate) const DESPAWN_BEHIND: f32 = 57.0;
 
 // The draw-distance layering, checked at compile time: the far city band reaches
 // past the streaming edge, the ground runs on under all of it, and the far plane
 // (measured from the camera, which trails `CHASE_DISTANCE` behind the car) covers
 // all of it.
 const _: () = assert!(FAR_CITY_AHEAD > SPAWN_AHEAD + FAR_CITY_RISE);
-const _: () = assert!(-TERRAIN_Z_FAR > FAR_CITY_AHEAD + BUILDING_FOOTPRINT);
+const _: () = assert!(TERRAIN_AHEAD > FAR_CITY_AHEAD + BUILDING_FOOTPRINT);
 const _: () = assert!(FAR_CITY_AHEAD + BUILDING_FOOTPRINT + CHASE_DISTANCE < CAMERA_FAR);
-const _: () = assert!(-TERRAIN_Z_FAR + CHASE_DISTANCE < CAMERA_FAR);
+const _: () = assert!(TERRAIN_AHEAD + CHASE_DISTANCE < CAMERA_FAR);
 
 // ---------------------------------------------------------------------------
 // Car physics (see `vehicle.rs`)
@@ -159,7 +211,7 @@ pub(crate) const TRAFFIC_SHARE_MIN: f32 = 0.4;
 /// The fastest a traffic car cruises, as a share of the player's current speed.
 /// Below `1`, so the player always gains on traffic.
 pub(crate) const TRAFFIC_SHARE_MAX: f32 = 0.8;
-/// The chance that a traffic slot (every [`OBSTACLE_EVERY`]th) spawns a car.
+/// The chance that a traffic lot (every [`OBSTACLE_EVERY`]th) spawns a car.
 /// Traffic that drives stays in view far longer than traffic that stands
 /// still, so fewer cars spawn, to keep about as many on screen as before.
 pub(crate) const TRAFFIC_SPAWN_CHANCE: f32 = 0.62;
@@ -245,7 +297,7 @@ pub(crate) const CAR_YAW: f32 = std::f32::consts::PI;
 pub(crate) const PLAYER_CAR_ASSET: &str = "sports_car.glb";
 
 /// The committed **traffic** car models (CC0 Quaternius, public domain). Each
-/// obstacle draws one of these, chosen per streaming slot by
+/// obstacle draws one of these, chosen per lot by
 /// [`variant_for_slot`](crate::rng::variant_for_slot).
 pub(crate) const TRAFFIC_CAR_ASSETS: [&str; 3] = ["car.glb", "car2.glb", "police_car.glb"];
 
@@ -292,7 +344,7 @@ pub(crate) const GROUND_Y: f32 = -10.0;
 /// Lateral offset (from center, `x = 0`) of the building row on each side of the
 /// road. Beyond the road's outer edge (`±6`).
 pub(crate) const BUILDING_SIDE_X: f32 = 11.0;
-/// Per-slot lateral jitter added to [`BUILDING_SIDE_X`] so the rows aren't a flat
+/// Per-lot lateral jitter added to [`BUILDING_SIDE_X`] so the rows aren't a flat
 /// wall.
 pub(crate) const BUILDING_SIDE_JITTER: f32 = 4.0;
 
@@ -306,29 +358,42 @@ pub(crate) const GUARDRAIL_X: f32 = 5.7;
 /// Half the thickness of the guardrail's posts across the road. Their inner
 /// face, [`GUARDRAIL_X`] less this, is where a car's body stops.
 pub(crate) const GUARDRAIL_POST_HALF: f32 = 0.06;
-/// World `Y` the guardrail's base sits at — the top of the road deck (the road tile
-/// is centered at `y = -0.5` with half-height `0.2`, so its surface is `y = -0.3`).
+/// World `Y` the road deck's surface is at, and the guardrails' base on it.
 pub(crate) const GUARDRAIL_DECK_Y: f32 = -0.3;
 /// Height of the guardrail (top rail) above its base, in world units.
 pub(crate) const GUARDRAIL_H: f32 = 0.6;
-/// Spacing between guardrail posts, in world units.
+/// Spacing between guardrail posts along the road, in world units.
 pub(crate) const GUARDRAIL_POST_SPACING: f32 = 2.0;
+/// Width of the road deck: every lane, plus half a lane of shoulder each side,
+/// out to just past the guardrails.
+pub(crate) const ROAD_WIDTH: f32 = LANES as f32 * LANE_WIDTH + LANE_WIDTH;
+/// Length of road the asphalt texture's markings repeat over (one dash and its
+/// gap): `road.gltf` repeats them three times over a six-unit tile
+/// (`examples/gen_asphalt.rs`).
+pub(crate) const ROAD_MARKING_PERIOD: f32 = 2.0;
 
 // ---------------------------------------------------------------------------
 // Terrain
 // ---------------------------------------------------------------------------
 
-/// Total width (along `X`) of the ground terrain sheet.
+/// Total width (across the road) of the ground terrain.
 pub(crate) const TERRAIN_W: f32 = 260.0;
-/// How far in front of the (trailing) camera the terrain sheet extends
-/// (camera-locked, relative `Z`).
-pub(crate) const TERRAIN_Z_NEAR: f32 = 30.0;
-/// How far ahead the terrain sheet extends (camera-locked, relative `Z`): past
-/// the far city band ([`FAR_CITY_AHEAD`]) so the ground runs on under every
-/// building drawn, and inside the camera's far plane ([`CAMERA_FAR`]; the edge is
-/// 492 from the trailing camera) so it never clips. Its far edge lies in fog that
-/// is opaque at ground level, and the sky is the fog's colour there.
-pub(crate) const TERRAIN_Z_FAR: f32 = -480.0;
+/// How far behind the car the terrain is kept, along the road: past the
+/// trailing camera and the bottom of its view.
+pub(crate) const TERRAIN_BEHIND: f32 = 30.0;
+/// How far ahead of the car the terrain is kept, along the road: past the far
+/// city band ([`FAR_CITY_AHEAD`]) so the ground runs on under every building
+/// drawn, and inside the camera's far plane ([`CAMERA_FAR`]; the edge is 492 from
+/// the trailing camera) so it never clips. Its far edge lies in fog that is
+/// opaque at ground level, and the sky is the fog's colour there.
+pub(crate) const TERRAIN_AHEAD: f32 = 480.0;
+/// Length of road one terrain mesh covers. The terrain streams with the road in
+/// chunks this long, each bent along it.
+pub(crate) const TERRAIN_CHUNK: f32 = 24.0;
+/// Spacing of the rows a terrain chunk bends at, along the road. The terrain
+/// reaches 130 from the road, where on the road's tightest curve a row this far
+/// apart on the centreline is under 11 apart and strays 5 cm from the arc.
+pub(crate) const TERRAIN_ROW: f32 = 6.0;
 /// Half-width of the flat valley floor the road and buildings sit on — the terrain
 /// stays level at [`GROUND_Y`] out to here, so buildings rest flush, then rises.
 pub(crate) const TERRAIN_FLAT_HALF: f32 = 13.0;
@@ -697,7 +762,7 @@ pub(crate) const WINDOW_GLOW: [f32; 3] = [1.6, 1.15, 0.62];
 /// Share of buildings, in percent, whose windows stay dark all night.
 pub(crate) const DARK_WINDOWS_PERCENT: u64 = 25;
 /// How dim and how bright a lit building's windows get, as multiples of
-/// [`WINDOW_GLOW`]; each building picks its own from its streaming slot. A
+/// [`WINDOW_GLOW`]; each building picks its own from its lot. A
 /// building's windows are one part, so they all light together.
 pub(crate) const WINDOW_LIGHT_RANGE: (f32, f32) = (0.55, 1.3);
 

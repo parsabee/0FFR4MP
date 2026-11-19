@@ -8,7 +8,7 @@
 //! in this order, so each pipeline switch and texture bind happens once per group
 //! rather than once per entity:
 //!
-//! 1. The **road tiles**, then every **textured** model part — car/building
+//! 1. The **road deck**, then every **textured** model part — car/building
 //!    primitives whose material carries a base-color texture (textured
 //!    pipeline).
 //! 2. The **ground terrain**, then the **guardrails** and the **streetlights**,
@@ -16,8 +16,12 @@
 //!    texture, drawn with the material color the importer packed as their vertex
 //!    color (Phong pipeline).
 //!
+//! The deck, the guardrails and the terrain follow the road's curves, so each
+//! lot of road (and each chunk of terrain) draws its own mesh, built when it
+//! streamed in; everything else shares one mesh per kind.
+//!
 //! The model parts include the far city band ([`crate::city`]): the buildings of
-//! the slots beyond the streamed edge, drawn exactly as they will be once they
+//! the lots beyond the streamed edge, drawn exactly as they will be once they
 //! stream in.
 //!
 //! After dark, the parts that glow (a car's lamps, a building's windows, a
@@ -25,20 +29,19 @@
 //! look's night level: light they give off themselves, which lights nothing
 //! around them. By day it is zero and they draw as before.
 //!
-//! All meshes/textures/pipelines are created once in
-//! [`Game::init`](stickshift_core::Game::init) and only referenced here by
-//! handle; this module never allocates a GPU resource.
+//! Every mesh, texture and pipeline is created elsewhere (in
+//! [`Game::init`](stickshift_core::Game::init), or as the road streams in) and
+//! only referenced here by handle; this module never allocates a GPU resource.
 
 use stickshift_core::EngineCtx;
 use stickshift_ecs::{RenderComponent, TransformComponent};
-use stickshift_math::glam::Vec3;
 use stickshift_math::Transform;
-use stickshift_render_api::MaterialParams;
+use stickshift_render_api::{MaterialParams, MeshHandle};
 
 use crate::assets::{pick_model, Glow, ModelPart};
 use crate::components::{
-    BuildingVariant, GuardrailTag, Obstacle, PlacedModel, StreetlightTag, TrafficVariant,
-    WindowLight,
+    BuildingVariant, GuardrailTag, LotMesh, Obstacle, PlacedModel, RoadTag, StreetlightTag,
+    TrafficVariant, WindowLight,
 };
 use crate::config::{
     BLINKER_GLOW, BRAKE_LIGHT_GLOW, HEADLAMP_GLOW, STREETLAMP_GLOW, TAIL_LIGHT_GLOW, WINDOW_GLOW,
@@ -52,14 +55,12 @@ impl CarRunner {
     pub(crate) fn render_frame(&mut self, ctx: &mut EngineCtx) {
         // Pick each entity's mesh(es) by role: the player draws the player car, an
         // obstacle (`Obstacle`) its `TrafficVariant` car, a building its
-        // `BuildingVariant` prefab, a guardrail (`GuardrailTag`) the shared rail
-        // mesh, and a streetlight (`StreetlightTag`) the shared pole and lamp head;
-        // any other renderable is a road tile. An imported model is several
-        // primitives, so one entity expands into one draw per part, at the
-        // entity's transform composed with the part's baked node transform.
+        // `BuildingVariant` prefab, a lot's deck (`RoadTag`) and guardrails
+        // (`GuardrailTag`) their own `LotMesh`, and a streetlight
+        // (`StreetlightTag`) the shared pole and lamp head. An imported model is
+        // several primitives, so one entity expands into one draw per part, at
+        // the entity's transform composed with the part's baked node transform.
         let player_entity = self.player;
-        let road = self.road_mesh.expect("road mesh created in init");
-        let guardrail = self.guardrail_mesh.expect("guardrail mesh created in init");
         let streetlight = self
             .streetlight_mesh
             .expect("streetlight mesh created in init");
@@ -67,29 +68,27 @@ impl CarRunner {
             .streetlamp_mesh
             .expect("streetlamp mesh created in init");
 
-        // Road-tile transforms (textured pass): every renderable that is not a car
-        // (player / obstacle), not a building, not a guardrail and not a
-        // streetlight — i.e. road tiles.
-        let road_draws: Vec<Transform> = ctx
+        let road_draws: Vec<(Transform, MeshHandle)> = ctx
             .world()
-            .query::<(&TransformComponent, &RenderComponent)>()
+            .query::<(&TransformComponent, &LotMesh, &RoadTag)>()
             .iter()
-            .filter(|(e, _)| {
-                Some(*e) != player_entity
-                    && ctx.world().get::<&Obstacle>(*e).is_err()
-                    && ctx.world().get::<&BuildingVariant>(*e).is_err()
-                    && ctx.world().get::<&GuardrailTag>(*e).is_err()
-                    && ctx.world().get::<&StreetlightTag>(*e).is_err()
-            })
-            .map(|(_, (t, _))| t.transform)
+            .map(|(_, (t, mesh, _))| (t.transform, mesh.0))
             .collect();
-
-        // Guardrail segment and streetlight transforms (untextured pass).
-        let guardrail_draws: Vec<Transform> = ctx
+        let guardrail_draws: Vec<(Transform, MeshHandle)> = ctx
             .world()
-            .query::<(&TransformComponent, &GuardrailTag)>()
+            .query::<(&TransformComponent, &LotMesh, &GuardrailTag)>()
             .iter()
-            .map(|(_, (t, _))| t.transform)
+            .map(|(_, (t, mesh, _))| (t.transform, mesh.0))
+            .collect();
+        // The terrain's chunks, each drawn from its anchor on the road, put into
+        // the world now so a rebase moves them with everything else.
+        let terrain_draws: Vec<(Transform, MeshHandle)> = self
+            .terrain
+            .iter()
+            .map(|chunk| {
+                let at = self.road.world(chunk.anchor, 0.0);
+                (Transform::from_position(at), chunk.mesh)
+            })
             .collect();
         let streetlight_draws: Vec<Transform> = ctx
             .world()
@@ -128,14 +127,10 @@ impl CarRunner {
                 }
             })
             .collect();
-        model_draws.extend(
-            self.far_city(ctx.world(), ctx.scene().config())
-                .into_iter()
-                .map(|far| {
-                    let b = far.building;
-                    (b.transform, PlacedModel::Building(b.prefab, b.windows))
-                }),
-        );
+        model_draws.extend(self.far_city(ctx.scene().config()).into_iter().map(|far| {
+            let b = far.building;
+            (b.transform, PlacedModel::Building(b.prefab, b.windows))
+        }));
 
         // The time of day: this frame's sun and sky, how far the night lights are
         // on, and the lights themselves (none by day).
@@ -146,8 +141,6 @@ impl CarRunner {
         let textured_pipeline = self.textured_pipeline.expect("textured pipeline in init");
         let pipeline = self.pipeline.expect("pipeline created in init");
         let asphalt = self.asphalt.expect("asphalt texture created in init");
-        let terrain = self.hills_mesh.expect("terrain mesh created in init");
-        let terrain_transform = self.terrain_transform();
         let renderer = ctx.renderer();
 
         // The sun is sticky, and whatever is in effect at the frame's first draw
@@ -164,8 +157,8 @@ impl CarRunner {
         // Textured pass: the asphalt road, then every textured model part (each
         // binds its own base-color texture).
         renderer.bind_texture(asphalt);
-        for transform in &road_draws {
-            renderer.draw_mesh(road, transform, &MaterialParams::default());
+        for (transform, mesh) in &road_draws {
+            renderer.draw_mesh(*mesh, transform, &MaterialParams::default());
         }
         for (entity_transform, model) in &model_draws {
             for part in self.model_parts(*model) {
@@ -185,9 +178,8 @@ impl CarRunner {
         // any model part with no base-color texture (drawn on the Phong pipeline
         // with its vertex color).
         renderer.set_pipeline(pipeline);
-        renderer.draw_mesh(terrain, &terrain_transform, &MaterialParams::default());
-        for transform in &guardrail_draws {
-            renderer.draw_mesh(guardrail, transform, &MaterialParams::default());
+        for (transform, mesh) in terrain_draws.iter().chain(&guardrail_draws) {
+            renderer.draw_mesh(*mesh, transform, &MaterialParams::default());
         }
         let lamp_head = glows.streetlamp();
         for transform in &streetlight_draws {
@@ -222,14 +214,6 @@ impl CarRunner {
             PlacedModel::Building(i, _) => pick_model(&self.buildings, i),
         };
         model.map_or(&[][..], |m| m.parts.as_slice())
-    }
-
-    /// The world transform for the ground terrain this frame: the sheet is
-    /// baked in player-relative `Z`, so translating it to the player's `Z` keeps it
-    /// camera-locked — the ground always fills the view and a stream/rebase never
-    /// slides it.
-    fn terrain_transform(&self) -> Transform {
-        Transform::from_position(Vec3::new(0.0, 0.0, self.player_position().z))
     }
 }
 

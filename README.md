@@ -6,8 +6,9 @@ An endless freeway runner on [Stick Shift Engine](https://github.com/parsabee/St
 
 ![Offramp](docs/images/offramp.gif)
 
-You drive a car forward down a three-lane elevated freeway through a city. The traffic
-drives too, slower than you, so you keep catching up with it; steer around it. The road, the traffic, the roadside buildings, the
+You drive a car forward down a three-lane elevated freeway through a city. The road
+curves left and right, gently at first and sharper the longer you drive. The traffic drives too, slower than you, so you keep catching up
+with it; steer around it. The road, the traffic, the roadside buildings, the
 guardrails, the streetlights and the terrain are all **streamed** as you go, so the
 run is endless, and the score climbs with distance travelled until you hit something.
 The day moves as you drive, from afternoon through dusk and night to dawn and back.
@@ -69,11 +70,24 @@ WAVs, `font.bin` and its licence `font-OFL.txt`); the baker sources (`asphalt_sr
 
 The car drives forward by itself, speeding up as the run goes on, and the arrow keys
 **steer** it: the front wheels turn while a key is held, and the car goes where they
-point. Let go and it straightens up on its own, wherever it is on the road. The faster
-you go, the less the wheels can turn, so a lane change takes about the same half
-second at any speed. The guardrails stop you: you scrape along them and the run goes
-on. Only touching another car ends it. `Space` is only meaningful in the two frozen
-states — it does nothing mid-run.
+point. Let go and it lines up with the road on its own, wherever it is on it: on a
+straight it straightens up, and in a curve it follows the curve round. The
+faster you go, the less the wheels can turn, so a lane change takes about the same half
+second at any speed. Touching a guardrail ends the run, and so does touching another
+car. `Space` is only meaningful in the two frozen states — it does nothing mid-run.
+
+### Curves
+
+The road runs in straights and curves, each curve turning left or right by an angle of
+its own. A curve eases in and out, its bend building and fading the way real freeway
+curves are laid out, so the steering it asks for does too. A session starts with long
+straights and gentle curves of about 10°, and over its first ten minutes of driving the
+curves come more often and turn further, up to about 60°. That clock runs on driving
+time across the whole session, through crashes and replays, like the time of day.
+Every curve is wide enough to take flat out at top speed, with grip to spare for
+dodging traffic in it: the car has no brake, so there is never a curve you cannot make.
+The road wanders but keeps going forward: it never points more than 60° off its
+original heading.
 
 ### Traffic
 
@@ -127,17 +141,18 @@ One line per module in [`src/`](src), and what it owns:
 | --- | --- |
 | [`main.rs`](src/main.rs) | The binary: CLI parsing, the windowed entry (builds the Metal backend and injects it via a factory), and the `--smoke` oracle. |
 | [`asset_root.rs`](src/asset_root.rs) | Finds the `assets/` directory once at startup (`$OFFRAMP_ASSETS`, an installed `share/offramp/assets`, or the checkout) and joins asset names onto it. |
-| [`config.rs`](src/config.rs) | Every tuning constant, grouped by area — lanes/speed/camera, car physics, car fit, asset file names, buildings, guardrail, terrain, the far city band, HUD, the six times of day, night lights, audio mix. No logic. |
-| [`rng.rs`](src/rng.rs) | Deterministic randomness: the seeded SplitMix64 lane PRNG, and the independent per-slot hash that picks cosmetic variants (and which buildings light their windows) without perturbing it. |
+| [`config.rs`](src/config.rs) | Every tuning constant, grouped by area — lanes/speed/camera, the road's curves, car physics, car fit, asset file names, buildings, guardrail, terrain, the far city band, HUD, the six times of day, night lights, audio mix. No logic. |
+| [`rng.rs`](src/rng.rs) | Deterministic randomness: the seeded SplitMix64 lane PRNG, and the independent per-lot hash that picks cosmetic variants (and which buildings light their windows) without perturbing it. |
+| [`road.rs`](src/road.rs) | The road's centreline: straights and curves that ease in and out (spirals into and out of each arc), laid ahead from the seed as the session goes and growing sharper over its first ten minutes of driving, never tighter than the car can take at top speed. Every position on the road goes through it. |
 | [`assets.rs`](src/assets.rs) | glTF import through `stickshift-assets` (load once, share by handle), the fit transforms that place a model on the road, which parts glow after dark (by material name), the corner lamps a blinker flashes, where a car's headlamps are and how big its footprint is, and the vertex-layout helpers. |
-| [`scenery.rs`](src/scenery.rs) | Procedural geometry built once in `init`: the guardrail segment, the streetlight, and the hill-terrain sheet, packed as raw `[pos,normal,color]` vertex bytes. |
-| [`components.rs`](src/components.rs) | The game-side ECS components (`Obstacle`, `TrafficVariant`, `BuildingVariant`, `WindowLight`, `StreamSlot`, `GuardrailTag`, `StreetlightTag`) and the `PlacedModel` enum (a traffic car's placement carries its blinker and brake lights). These name game concepts, which is why they live here and not in `stickshift-ecs`. |
-| [`city.rs`](src/city.rs) | The roadside city: where each slot's buildings stand (one pure function the stream and the band share), and the **far city band** that draws the buildings of the slots beyond the streaming edge, real models at their real placements, out to 450 ahead, rising out of the ground at its far end, so a building never pops into view. |
+| [`scenery.rs`](src/scenery.rs) | Procedural geometry: the streetlight, built once in `init`, and per stretch of road as it streams in, bent along the road's curve, the road deck, the guardrails and the hill terrain, packed as raw vertex bytes. |
+| [`components.rs`](src/components.rs) | The game-side ECS components (`Obstacle`, `TrafficVariant`, `BuildingVariant`, `WindowLight`, `StreamSlot`, `RoadTag`, `GuardrailTag`, `LotMesh`, `StreetlightTag`) and the `PlacedModel` enum (a traffic car's placement carries its blinker and brake lights). These name game concepts, which is why they live here and not in `stickshift-ecs`. |
+| [`city.rs`](src/city.rs) | The roadside city: where each lot of road has its buildings, along the road's curve (one pure function the stream and the band share), and the **far city band** that draws the buildings of the lots beyond the streaming edge, real models at their real placements, out to 450 along the road, rising out of the ground at its far end, so a building never pops into view. |
 | [`daytime.rs`](src/daytime.rs) | The time of day: the six phases, the blend between two looks (the sun along its arc, or a fade through darkness between sun and moon), and the driving-time clock. |
 | [`traffic.rs`](src/traffic.rs) | Traffic that drives: each car's own cruising speed (a share of the player's), following the car ahead (the intelligent driver model), lane changes to pass and on a whim into safe gaps only, blinkers for three drivers in four, brake lights, and the rule that traffic never moves into the player. |
-| [`vehicle.rs`](src/vehicle.rs) | The car in motion: a kinematic bicycle model in the road's frame (wheels that turn at a limited rate, grip that narrows full lock at speed, an assist that straightens the car), the guardrails, and the car footprints the crash test compares. |
+| [`vehicle.rs`](src/vehicle.rs) | The car in motion: a kinematic bicycle model in the road's frame, with the road's curvature turning it under the car (wheels that turn at a limited rate, grip that narrows full lock at speed, an assist that straightens the car on a straight), the guardrails, and the car footprints the crash test compares. |
 | [`autopilot.rs`](src/autopilot.rs) | Built only for the tests and the demo recorder: a driver that plans a lane clear of the traffic ahead and steers there by holding the arrow keys, through the game's own input. |
-| [`game.rs`](src/game.rs) | `CarRunner`, the `stickshift_core::Game` implementation: steering input, the state machine, the difficulty ramp, scoring, the day clock, streaming (including where traffic spawns), the rebase bookkeeping, collision, the traffic step, and the two sound triggers (music on the start transition, impact on the end of a run). |
+| [`game.rs`](src/game.rs) | `CarRunner`, the `stickshift_core::Game` implementation: steering input, the state machine, the difficulty ramp, scoring, the day clock and the curves' ramp, streaming the road in lots along it (including where traffic spawns, and building and freeing each lot's meshes), the rebase bookkeeping, collision with traffic and the guardrails, the traffic step, the chase camera, and the two sound triggers (music on the start transition, impact on the end of a run). |
 | [`lighting.rs`](src/lighting.rs) | The night lights a frame adds: the player's headlight beams, the streetlights and every traffic car's beam, in priority order, fading in far ahead and inside the renderer's light budget. |
 | [`render.rs`](src/render.rs) | The render pass: pushes the time of day's sun and sky and adds the night lights, gathers this frame's transforms from the ECS world, and records the draws grouped by pipeline and texture, with glowing parts emissive after dark. Allocates no GPU resources. |
 | [`hud.rs`](src/hud.rs) | The on-screen HUD, laid out as freeway signs: loads the SDF font atlas and draws the title screen, the score plate, the game-over plaque and board, their night glow, and the screen washes through the engine's 2D overlay seam. Allocation-free, letter-spaced text via `StackStr` + `FontAtlas::layout`. |
@@ -163,8 +178,9 @@ cargo run -p offramp --example gen_font
 
 One more example records the demo rather than baking an asset.
 [`record_demo`](examples/record_demo.rs) runs the game offscreen through the Metal backend, with
-an autopilot steering around traffic, and writes PNG frames. Traffic is seeded, so it records the
-same clip every time. A second argument records at one time of day
+an autopilot steering around traffic and round the curves, and writes PNG frames. It starts the
+session as far into the curves' ramp as they go and records as the car turns into a curve. Traffic
+and the road are seeded, so it records the same clip every time. A second argument records at one time of day
 (`cargo run --release -p offramp --example record_demo -- <out-dir> night`), and it reports any
 lights the renderer could not draw. [`scripts/record-gif.sh`](scripts/record-gif.sh) runs it and
 assembles the frames into the README's `docs/images/offramp.gif` with

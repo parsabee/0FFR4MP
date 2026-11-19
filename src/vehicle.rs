@@ -21,33 +21,39 @@
 //!   `v² tan δ / L` of sideways acceleration, and they hold only [`GRIP`]. So
 //!   full lock narrows as the car speeds up, to about a degree at top speed,
 //!   and the car takes about as long to move across the road at any speed.
-//! - **An assist straightens the car.** With no key held, the wheels steer the
-//!   car back to pointing down the road over about [`STRAIGHTEN_SECONDS`], as a
-//!   driver would by counter-steering, through the same rate and grip limits.
-//!   It is what keeps keyboard steering forgiving, and it can be turned down
-//!   as the model grows.
+//! - **An assist lines the car up with the road.** With no key held, the
+//!   wheels steer the car back to pointing down the road over about
+//!   [`STRAIGHTEN_SECONDS`], as a driver would by counter-steering, through the
+//!   same rate and grip limits. In a curve the road turns under the car, so the
+//!   assist turns the car with it as well: let go in a curve and the car lines
+//!   up with the curve and follows it round. It is what keeps keyboard
+//!   steering forgiving.
 //!
 //! # The road's frame
 //!
 //! The car's state is relative to the road: its offset across it from the
-//! centreline and its heading against the road's direction. On today's
-//! straight road that frame is the world's (the road runs along
-//! [`FORWARD`], and across it is `+X`), so the game places the car at
-//! `(offset, travel)`. On a curved road (#3) the same state will sit in the
-//! road's local frame at the car.
+//! centreline and its heading against the road's direction where the car is.
+//! The game turns that into a world position and rotation through the road's
+//! centreline ([`crate::road`]). In a curve the road turns under the car, so
+//! the step takes the road's curvature `κ` at the car: driving `ds` along the
+//! road turns the road's direction by `κ ds`, and the car's heading against it
+//! falls by as much. A car off the centreline on the inside of the curve covers
+//! more of the road per unit it drives (`ds = v cos θ / (1 − κ · offset)`), one
+//! on the outside less. On a straight (`κ = 0`) both terms vanish, and the step
+//! is exactly the plain model above.
 //!
 //! # Guardrails
 //!
 //! The guardrails stop the car. When its body would reach past a rail's inner
 //! face, the car is held at the rail, and if it is turned into the rail it
-//! swings along it over [`SCRAPE_ALIGN_SECONDS`]. The run goes on, and
-//! [`Step::scraping`] reports the contact (for the speed it will cost and the
-//! sparks it will throw later in the epic).
+//! swings along it over [`SCRAPE_ALIGN_SECONDS`]. [`Step::scraping`] reports
+//! the contact. For the player that ends the run (the game's rule); traffic
+//! never steers into a rail, so the hold is only ever a backstop for it.
 
-use stickshift_math::glam::{Quat, Vec2, Vec3};
+#[cfg(test)]
+use stickshift_math::glam::Quat;
+use stickshift_math::glam::Vec2;
 
-#[cfg(doc)]
-use crate::config::FORWARD;
 use crate::config::{
     GRIP, GUARDRAIL_POST_HALF, GUARDRAIL_X, MAX_LOCK, SCRAPE_ALIGN_SECONDS, STEER_RAMP_SECONDS,
     STRAIGHTEN_SECONDS, WHEELBASE,
@@ -78,10 +84,10 @@ pub(crate) enum Side {
 /// What a [`CarState::step`] did besides change the state.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct Step {
-    /// How far the car went along the road.
+    /// How far the car went along the road: along its centreline, which is
+    /// the road's own measure of distance.
     pub(crate) progress: f32,
     /// The guardrail the car is against, if any.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) scraping: Option<Side>,
 }
 
@@ -93,7 +99,9 @@ impl CarState {
         grip.min(MAX_LOCK)
     }
 
-    /// The car's rotation in the world, about `+Y`.
+    /// The car's rotation against the road's direction, about `+Y`. The
+    /// world rotation turns this by the road's own heading where the car is.
+    #[cfg(test)]
     pub(crate) fn rotation(&self) -> Quat {
         // A positive rotation about `+Y` turns the forward `-Z` toward `-X`, to
         // the left; the heading is positive to the right.
@@ -101,9 +109,17 @@ impl CarState {
     }
 
     /// Advance the car one step of `dt` seconds at `speed`, with `steer` held:
-    /// `-1` for left, `1` for right, `0` for neither. `half` is the car body's
+    /// `-1` for left, `1` for right, `0` for neither, on road of `curvature`
+    /// (positive turning right, `0` on a straight). `half` is the car body's
     /// half width and half length, which the guardrails stop.
-    pub(crate) fn step(&mut self, steer: f32, speed: f32, half: Vec2, dt: f32) -> Step {
+    pub(crate) fn step(
+        &mut self,
+        steer: f32,
+        speed: f32,
+        curvature: f32,
+        half: Vec2,
+        dt: f32,
+    ) -> Step {
         let lock = Self::lock(speed);
 
         // Turn the wheels toward where the driver wants them: the held key's
@@ -111,24 +127,30 @@ impl CarState {
         let target = if steer != 0.0 {
             steer.clamp(-1.0, 1.0)
         } else {
-            self.straightening(speed, lock)
+            self.straightening(speed, lock, curvature)
         };
         let most = dt / STEER_RAMP_SECONDS;
         self.wheel += (target - self.wheel).clamp(-most, most);
 
-        // Turn the car, then move it along its new heading.
+        // Turn the car, then let the road turn under it as it drives along its
+        // new heading.
         self.heading += speed * (self.wheel * lock).tan() / WHEELBASE * dt;
+        let along = speed * self.heading.cos() / (1.0 - curvature * self.offset);
+        self.heading -= curvature * along * dt;
         self.offset += speed * self.heading.sin() * dt;
-        let progress = speed * self.heading.cos() * dt;
+        let progress = along * dt;
 
         let scraping = self.guardrails(half, dt);
         Step { progress, scraping }
     }
 
     /// The wheel position, as a fraction of `lock`, that turns the car back to
-    /// pointing down the road over [`STRAIGHTEN_SECONDS`] at `speed`.
-    fn straightening(&self, speed: f32, lock: f32) -> f32 {
-        let rate = -self.heading / STRAIGHTEN_SECONDS;
+    /// pointing down the road over [`STRAIGHTEN_SECONDS`] at `speed`, on road of
+    /// `curvature`: the turn that straightens it against the road, plus the
+    /// turn that keeps up with the road turning under it.
+    fn straightening(&self, speed: f32, lock: f32, curvature: f32) -> f32 {
+        let along = speed * self.heading.cos() / (1.0 - curvature * self.offset);
+        let rate = -self.heading / STRAIGHTEN_SECONDS + curvature * along;
         let angle = (rate * WHEELBASE / speed.max(f32::EPSILON)).atan();
         (angle / lock).clamp(-1.0, 1.0)
     }
@@ -162,9 +184,16 @@ fn reach(half: Vec2, heading: f32) -> f32 {
 
 /// A car's footprint on the road: a box around its centre, turned with it.
 /// The crash test asks whether two footprints overlap.
+///
+/// Footprints live in the road's frame, where the cars' states do: `X` across
+/// the road from its centreline and `Y` back down the road (so the car ahead
+/// has the smaller `Y`, as world `Z` does on a straight road toward `-Z`). In a
+/// curve that frame bends with the road, which shifts a car's corners by about
+/// `κ ℓ² / 2` for a car of length `ℓ`: under a centimetre on the road's
+/// tightest curve, far inside the room traffic keeps.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct Footprint {
-    /// The car's centre on the road, as world `(X, Z)`.
+    /// The car's centre in the road's frame: `(offset, back down the road)`.
     pub(crate) centre: Vec2,
     /// Half its width and half its length.
     pub(crate) half: Vec2,
@@ -174,18 +203,19 @@ pub(crate) struct Footprint {
 }
 
 impl Footprint {
-    /// The footprint of a car at world `position`, with body `half`, turned to
-    /// `heading`.
-    pub(crate) fn at(position: Vec3, half: Vec2, heading: f32) -> Self {
+    /// The footprint of a car `offset` across the road and `ahead` along it
+    /// (from wherever the frame is measured), with body `half`, turned to
+    /// `heading` against the road.
+    pub(crate) fn at(offset: f32, ahead: f32, half: Vec2, heading: f32) -> Self {
         Self {
-            centre: Vec2::new(position.x, position.z),
+            centre: Vec2::new(offset, -ahead),
             half,
             heading,
         }
     }
 
-    /// The footprint's own axes in world `(X, Z)`: across it to its right, and
-    /// along it toward its front.
+    /// The footprint's own axes in the road's frame: across it to its right,
+    /// and along it toward its front.
     fn axes(&self) -> (Vec2, Vec2) {
         let (sin, cos) = self.heading.sin_cos();
         (Vec2::new(cos, sin), Vec2::new(sin, -cos))
@@ -226,7 +256,7 @@ mod tests {
     fn drive(car: &mut CarState, steer: f32, speed: f32, seconds: f32) -> Vec<Step> {
         let steps = (seconds / FIXED_DT).round() as usize;
         (0..steps)
-            .map(|_| car.step(steer, speed, HALF, FIXED_DT))
+            .map(|_| car.step(steer, speed, 0.0, HALF, FIXED_DT))
             .collect()
     }
 
@@ -245,7 +275,7 @@ mod tests {
     fn a_held_key_turns_the_wheels_over_a_moment_and_the_car_that_way() {
         for (steer, sign) in [(1.0, 1.0), (-1.0, -1.0)] {
             let mut car = CarState::default();
-            car.step(steer, 14.0, HALF, FIXED_DT);
+            car.step(steer, 14.0, 0.0, HALF, FIXED_DT);
             assert!(
                 car.wheel * sign > 0.0 && car.wheel.abs() < 0.2,
                 "the wheels start to turn, not snap: {}",
@@ -264,8 +294,8 @@ mod tests {
         let (mut left, mut right) = (CarState::default(), CarState::default());
         for frame in 0..90 {
             let steer = if frame < 40 { 1.0 } else { 0.0 };
-            left.step(-steer, 20.0, HALF, FIXED_DT);
-            right.step(steer, 20.0, HALF, FIXED_DT);
+            left.step(-steer, 20.0, 0.0, HALF, FIXED_DT);
+            right.step(steer, 20.0, 0.0, HALF, FIXED_DT);
             assert!((left.offset + right.offset).abs() < 1e-5);
             assert!((left.heading + right.heading).abs() < 1e-6);
         }
@@ -302,7 +332,7 @@ mod tests {
             let mut car = CarState::default();
             let mut t = 0.0;
             while car.offset < 3.0 {
-                car.step(1.0, speed, HALF, FIXED_DT);
+                car.step(1.0, speed, 0.0, HALF, FIXED_DT);
                 t += FIXED_DT;
             }
             times.push(t);
@@ -324,7 +354,7 @@ mod tests {
             assert!(turned > 0.0);
             let mut least = turned;
             for _ in 0..(1.5 / FIXED_DT) as usize {
-                car.step(0.0, speed, HALF, FIXED_DT);
+                car.step(0.0, speed, 0.0, HALF, FIXED_DT);
                 least = least.min(car.heading);
             }
             assert!(
@@ -385,7 +415,7 @@ mod tests {
 
     #[test]
     fn footprints_overlap_only_where_the_bodies_meet() {
-        let car = |x: f32, z: f32, heading: f32| Footprint::at(Vec3::new(x, 0.0, z), HALF, heading);
+        let car = |x: f32, z: f32, heading: f32| Footprint::at(x, -z, HALF, heading);
         let here = car(0.0, 0.0, 0.0);
         assert!(here.overlaps(&car(0.0, 0.0, 0.0)), "the same spot");
         assert!(here.overlaps(&car(1.2, 2.5, 0.0)), "a corner each");
@@ -406,6 +436,104 @@ mod tests {
             (here, car(0.0, -2.9, 0.0)),
         ] {
             assert_eq!(a.overlaps(&b), b.overlaps(&a));
+        }
+    }
+
+    /// The road's tightest curve, turning right.
+    fn tight() -> f32 {
+        crate::road::min_radius().recip() as f32
+    }
+
+    #[test]
+    fn in_a_curve_letting_go_follows_it_round() {
+        // Through the road's tightest curve, either way, a car lined up with the
+        // road and left alone follows the curve round: the assist turns it with
+        // the road, so it keeps its place across it and points along it.
+        for speed in SPEEDS {
+            for k in [tight(), -tight()] {
+                let mut car = CarState::default();
+                drive_curve(&mut car, 0.0, speed, k, 3.0);
+                assert!(
+                    car.offset.abs() < 0.1,
+                    "held its line at {speed}: {}",
+                    car.offset
+                );
+                assert!(
+                    car.heading.abs() < 0.005,
+                    "points along the road at {speed}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn in_a_curve_letting_go_lines_the_car_up_with_it() {
+        // Let go turned against the road in a curve, either way: the car turns
+        // back to point along the curve, as it would on a straight.
+        for speed in SPEEDS {
+            for turned in [-0.08f32, 0.08] {
+                let mut car = CarState {
+                    heading: turned,
+                    ..CarState::default()
+                };
+                drive_curve(&mut car, 0.0, speed, tight(), 2.0);
+                assert!(
+                    car.heading.abs() < 0.005,
+                    "lined up at {speed} from {turned}"
+                );
+                assert!(
+                    car.offset.abs() < 2.0,
+                    "without wandering off: {}",
+                    car.offset
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_wheel_that_matches_the_curve_holds_the_line() {
+        // Turned just enough to follow the road (tan δ = κ L), the car keeps
+        // its place across the road through the curve.
+        for speed in SPEEDS {
+            let k = tight();
+            let wheel = (k * WHEELBASE).atan() / CarState::lock(speed);
+            assert!(wheel <= 1.0, "the curve is within the grip at {speed}");
+            let mut car = CarState {
+                wheel,
+                ..CarState::default()
+            };
+            drive_curve(&mut car, wheel, speed, k, 2.0);
+            assert!(
+                car.offset.abs() < 0.05,
+                "held its line at {speed}: {}",
+                car.offset
+            );
+            assert!(car.heading.abs() < 0.01);
+        }
+    }
+
+    #[test]
+    fn the_inside_of_a_curve_covers_more_road() {
+        let k = tight();
+        let progress = |offset: f32| {
+            let mut car = CarState {
+                offset,
+                wheel: (k * WHEELBASE).atan() / CarState::lock(20.0),
+                ..CarState::default()
+            };
+            car.step(car.wheel, 20.0, k, HALF, FIXED_DT).progress
+        };
+        let (inside, centre, outside) = (progress(3.0), progress(0.0), progress(-3.0));
+        assert!(inside > centre && centre > outside);
+        // By the ratio of the radii.
+        assert!((inside / centre - 1.0 / (1.0 - k * 3.0)).abs() < 1e-3);
+    }
+
+    /// Run `car` for `seconds` at `speed` with `steer` held on road of
+    /// `curvature`.
+    fn drive_curve(car: &mut CarState, steer: f32, speed: f32, curvature: f32, seconds: f32) {
+        for _ in 0..(seconds / FIXED_DT).round() as usize {
+            car.step(steer, speed, curvature, HALF, FIXED_DT);
         }
     }
 }

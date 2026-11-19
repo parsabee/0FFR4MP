@@ -59,6 +59,9 @@
 //! - [`components`] — the game-side ECS components and the model-placement enum.
 //! - [`daytime`] — the time of day: the six looks and the driving-time clock that
 //!   blends between them.
+//! - [`road`] — the road's centreline: straights and curves that ease in and
+//!   out, laid ahead from the seed as the session goes, growing sharper over
+//!   its first ten minutes of driving.
 //! - [`game`] — [`game::CarRunner`], the [`stickshift_core::Game`] implementation:
 //!   steering input, scoring, streaming, collision.
 //! - [`traffic`] — traffic that drives: each car's speed, following, lane
@@ -105,6 +108,7 @@ mod hud;
 mod lighting;
 mod render;
 mod rng;
+mod road;
 mod scenery;
 mod signs;
 mod traffic;

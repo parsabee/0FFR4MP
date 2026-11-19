@@ -39,6 +39,17 @@
 //! A car's tail lights brighten while it brakes, and a signalling driver's
 //! blinker flashes the corner lamps on the side it is moving to
 //! ([`Driver::lamps`]).
+//!
+//! # Curves
+//!
+//! Everything here happens in the road's frame: a car's position is how far
+//! along the road it is and how far across, and its heading is against the
+//! road's direction where it stands, so lanes, gaps and footprints mean the
+//! same on a curve as on a straight. A [`Body`] is measured from a reference
+//! point along the road (the game uses the player's), `X` across and `Y` back
+//! down the road. In a curve a car steers to follow it too: on top of steering
+//! for its lane, it turns its wheels by the angle that holds the curve
+//! (`tan δ = κ L`).
 
 use stickshift_math::glam::Vec2;
 
@@ -48,6 +59,7 @@ use crate::config::{
     TRAFFIC_MIN_GAP, TRAFFIC_PASS_GAIN, TRAFFIC_PASS_MARGIN, TRAFFIC_PLAYER_ROOM,
     TRAFFIC_PLAYER_SECONDS, TRAFFIC_SHARE_MAX, TRAFFIC_SHARE_MIN, TRAFFIC_SIGNALLERS,
     TRAFFIC_SIGNAL_LEAD, TRAFFIC_SIGNAL_PATIENCE, TRAFFIC_SPAWN_CHANCE, TRAFFIC_WHIM_SECONDS,
+    WHEELBASE,
 };
 use crate::game::CarRunner;
 use crate::rng::{hash_u64, Rng};
@@ -83,9 +95,12 @@ const CLEARANCE: f32 = 0.05;
 /// A traffic car's driver: its car's state and what it means to do.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Driver {
-    /// Its car on the road: its offset across the road (its world `X`), its
-    /// heading and its wheels.
+    /// Its car on the road: its offset across the road, its heading against
+    /// the road's direction, and its wheels.
     pub(crate) car: CarState,
+    /// How far along the road it is: the same measure as the player's
+    /// ([`crate::road`]), so the gap between two cars is a difference of these.
+    pub(crate) s: f64,
     /// Its speed along its heading, in world units per second.
     pub(crate) speed: f32,
     /// Its cruising speed, as a share of the player's current speed.
@@ -121,7 +136,9 @@ pub(crate) struct Lamps {
 /// A car on the road as traffic sees it: the player's or another traffic car.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct Body {
-    /// Its centre, as world `(X, Z)`.
+    /// Its centre in the road's frame: `X` across the road from its centreline,
+    /// `Y` back down the road from the reference point (so a car further ahead
+    /// has a smaller `Y`).
     pub(crate) at: Vec2,
     /// Half its width and half its length.
     pub(crate) half: Vec2,
@@ -146,9 +163,9 @@ impl Body {
         self.half.x * self.heading.cos() + self.half.y * self.heading.sin().abs()
     }
 
-    /// How far it is ahead of a body at `z` (the road runs toward `-Z`), bumper
-    /// to bumper, for a body of half length `half_length` there: negative if
-    /// it is behind, or alongside.
+    /// How far it is ahead of a body at `z` back down the road, bumper to
+    /// bumper, for a body of half length `half_length` there: negative if it is
+    /// behind, or alongside.
     fn gap_ahead_of(&self, z: f32, half_length: f32) -> f32 {
         z - self.at.y - self.half.y - half_length
     }
@@ -164,14 +181,17 @@ pub(crate) struct Car {
     pub(crate) driver: Driver,
     /// The body it drives, as it stands.
     pub(crate) body: Body,
+    /// The road's curvature where it stands (positive turning right).
+    pub(crate) curvature: f32,
 }
 
 impl Driver {
-    /// The driver of a traffic car that spawns at streaming `slot` in `lane`
-    /// while the player drives at `player_speed`. Everything about the driver
-    /// comes from the slot, independent of the lane PRNG.
-    pub(crate) fn for_slot(slot: i64, lane: usize, player_speed: f32) -> Self {
-        let mut rng = Rng::new(hash_u64(slot as u64 ^ 0x7AFF_1C00_D21F_E500));
+    /// The driver of a traffic car that spawns at the road's `lot` (at `s`
+    /// along it) in `lane` while the player drives at `player_speed`.
+    /// Everything about the driver comes from the lot, independent of the lane
+    /// PRNG.
+    pub(crate) fn for_lot(lot: i64, s: f64, lane: usize, player_speed: f32) -> Self {
+        let mut rng = Rng::new(hash_u64(lot as u64 ^ 0x7AFF_1C00_D21F_E500));
         let share = TRAFFIC_SHARE_MIN + (TRAFFIC_SHARE_MAX - TRAFFIC_SHARE_MIN) * rng.next_unit();
         let signals = rng.next_unit() < TRAFFIC_SIGNALLERS;
         let whim = whim_wait(&mut rng);
@@ -180,6 +200,7 @@ impl Driver {
                 offset: CarRunner::lane_x(lane),
                 ..CarState::default()
             },
+            s,
             speed: share * player_speed,
             share,
             lane,
@@ -231,10 +252,10 @@ impl Driver {
     }
 }
 
-/// Whether a traffic slot spawns a car at all (see [`TRAFFIC_SPAWN_CHANCE`]).
+/// Whether a traffic lot spawns a car at all (see [`TRAFFIC_SPAWN_CHANCE`]).
 /// Deterministic and independent of the lane PRNG.
-pub(crate) fn spawns_at(slot: i64) -> bool {
-    let roll = (hash_u64(slot as u64 ^ 0x5EED_0F7A_FF1C) >> 40) as f32 / (1u64 << 24) as f32;
+pub(crate) fn spawns_at(lot: i64) -> bool {
+    let roll = (hash_u64(lot as u64 ^ 0x5EED_0F7A_FF1C) >> 40) as f32 / (1u64 << 24) as f32;
     roll < TRAFFIC_SPAWN_CHANCE
 }
 
@@ -467,16 +488,18 @@ fn step(car: &mut Car, others: &[Body], player: &Body, dt: f32) {
     }
 
     // Steer for the lane: a sideways speed that closes on its centre, a heading
-    // that gives it, and the wheel that turns the car to that heading.
+    // that gives it, and the wheel that turns the car to that heading, on top
+    // of the wheel that follows the curve.
     let off = CarRunner::lane_x(driver.lane) - driver.car.offset;
     let most = lane_speed(speed);
     let sideways = (off * LANE_CLOSING).clamp(-most, most);
     let want = (sideways / speed.max(1.0)).clamp(-0.5, 0.5).asin();
-    let wheel = (want - driver.car.heading) * speed / (GRIP * STEER_RESPONSE);
+    let follow = (car.curvature * WHEELBASE).atan() / CarState::lock(speed.max(1.0));
+    let wheel = follow + (want - driver.car.heading) * speed / (GRIP * STEER_RESPONSE);
 
     let mut moved = driver.car;
     let progress = moved
-        .step(wheel.clamp(-1.0, 1.0), speed, me.half, dt)
+        .step(wheel.clamp(-1.0, 1.0), speed, car.curvature, me.half, dt)
         .progress;
     let next = Body {
         at: Vec2::new(moved.offset, me.at.y - progress),
@@ -497,6 +520,7 @@ fn step(car: &mut Car, others: &[Body], player: &Body, dt: f32) {
         return;
     }
     driver.car = moved;
+    driver.s += f64::from(progress);
     driver.speed = speed;
     car.body = next;
 }
@@ -525,15 +549,21 @@ mod tests {
             signals,
             whim: f32::INFINITY,
             speed,
-            ..Driver::for_slot(1, lane, speed)
+            ..Driver::for_lot(1, 0.0, lane, speed)
         }
     }
 
+    /// A car in `lane`, `z` back down the road from the reference point, on a
+    /// straight.
     fn car(lane: usize, z: f32, share: f32, signals: bool, speed: f32) -> Car {
         Car {
             id: 0,
-            driver: driver(lane, share, signals, speed),
+            driver: Driver {
+                s: -f64::from(z),
+                ..driver(lane, share, signals, speed)
+            },
             body: body(CarRunner::lane_x(lane), z, speed),
+            curvature: 0.0,
         }
     }
 
@@ -730,7 +760,7 @@ mod tests {
     #[test]
     fn three_drivers_in_four_signal_and_cruising_speeds_spread_out() {
         let drivers: Vec<Driver> = (0..4000)
-            .map(|slot| Driver::for_slot(slot, 1, 20.0))
+            .map(|lot| Driver::for_lot(lot, 0.0, 1, 20.0))
             .collect();
         let signallers = drivers.iter().filter(|d| d.signals).count() as f32 / 4000.0;
         assert!(
@@ -753,5 +783,31 @@ mod tests {
         let player = player_far_behind(14.0);
         drive(&mut cars, &player, FIXED_DT);
         assert!(cars[0].driver.speed <= 14.0);
+    }
+
+    #[test]
+    fn traffic_follows_a_curve_and_keeps_its_lane() {
+        // Through the road's tightest curve, either way, a car steers round with
+        // the road and stays on its lane's centre.
+        for sign in [1.0f32, -1.0] {
+            let k = sign * crate::road::min_radius().recip() as f32;
+            let mut cars = vec![Car {
+                curvature: k,
+                ..car(2, 0.0, 1.0, false, 30.0)
+            }];
+            let player = player_far_behind(30.0);
+            for _ in 0..(6.0 / FIXED_DT) as usize {
+                drive(&mut cars, &player, FIXED_DT);
+            }
+            let driver = &cars[0].driver;
+            assert!(
+                (driver.car.offset - CarRunner::lane_x(2)).abs() < 0.1,
+                "kept its lane through the curve ({}): {}",
+                sign,
+                driver.car.offset,
+            );
+            assert!(driver.car.heading.abs() < 0.02, "points down the road");
+            assert!(driver.s > 100.0, "drove on round the curve: {}", driver.s);
+        }
     }
 }

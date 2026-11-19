@@ -66,7 +66,8 @@ impl CarRunner {
         let player = self.player_position();
 
         // 1. The player's headlights: a beam from each lamp, turned with the car.
-        let turn = self.car.rotation();
+        let turn = self.player_rotation();
+        let ahead = self.player_forward();
         lights.extend(self.player_car.headlamps.iter().map(|lamp| {
             beam(
                 player + turn * *lamp,
@@ -86,7 +87,7 @@ impl CarRunner {
             .collect();
         streetlights.sort_by(|a, b| a.distance(player).total_cmp(&b.distance(player)));
         for at in streetlights {
-            let fade = far_fade(player, at, STREETLIGHT_RANGE);
+            let fade = far_fade(player, ahead, at, STREETLIGHT_RANGE);
             if fade > 0.0 {
                 lights.push(Light::spot(
                     at,
@@ -118,7 +119,7 @@ impl CarRunner {
             }
             let centre = model.headlamps.iter().sum::<Vec3>() / model.headlamps.len() as f32;
             let from = at + turn * centre;
-            let fade = far_fade(player, from, TRAFFIC_BEAM_RANGE);
+            let fade = far_fade(player, ahead, from, TRAFFIC_BEAM_RANGE);
             if fade > 0.0 {
                 lights.push(beam(
                     from,
@@ -136,10 +137,12 @@ impl CarRunner {
 
 /// How much of a light at `at` reaching `range` is left after the far-ahead fade
 /// (see the module docs): `1` while its reach ends no further than
-/// [`NIGHT_LIGHT_FADE_START`] ahead of the car at `player`, easing to `0` by
-/// [`NIGHT_LIGHT_FADE_END`].
-pub(crate) fn far_fade(player: Vec3, at: Vec3, range: f32) -> f32 {
-    let reach = (at - player).dot(FORWARD) + range;
+/// [`NIGHT_LIGHT_FADE_START`] ahead of the car at `player` pointing along
+/// `ahead`, easing to `0` by [`NIGHT_LIGHT_FADE_END`]. Measured along the car's
+/// own forward, so in a curve it fades what lies far ahead of where the car and
+/// the camera behind it look.
+pub(crate) fn far_fade(player: Vec3, ahead: Vec3, at: Vec3, range: f32) -> f32 {
+    let reach = (at - player).dot(ahead) + range;
     let t = ((reach - NIGHT_LIGHT_FADE_START) / (NIGHT_LIGHT_FADE_END - NIGHT_LIGHT_FADE_START))
         .clamp(0.0, 1.0);
     1.0 - t * t * (3.0 - 2.0 * t)
