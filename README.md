@@ -26,6 +26,8 @@ the night lights, and the HUD.
 cargo run -p offramp                        # windowed, Metal backend (macOS)
 cargo run -p offramp -- --smoke             # headless oracle: 120 frames, exits 0
 cargo run -p offramp -- --time-of-day night # hold one time of day instead of cycling
+cargo run -p offramp -- --level 1           # begin on the two-way road on the ground
+cargo run -p offramp -- --level 1 --one-way # begin on a one-way road on the ground
 ```
 
 The windowed path opens a Metal window. The `--smoke` path boots the same game under
@@ -202,6 +204,27 @@ lights come up through dusk and go out as night turns to dawn.
 `--time-of-day <PHASE>` holds one time of day for the whole session, where `PHASE` is
 `dawn`, `morning`, `noon`, `afternoon`, `dusk` or `night`. It works with `--smoke` too.
 
+## Road levels
+
+The run starts on level 2, the elevated one-way freeway. Every so often a road on the
+other level crosses it square at an interchange, and the edge lane becomes exit-only, then
+leaves as a ramp that turns a right angle onto the crossing road. Stay in it past the
+crash cushion at the gore's nose and you take it, and the run slows by half.
+
+- **Down to level 1.** An exit on the right drops to a two-way road; one on the left (a
+  two-way road there would keep left) to a one-way road. The ramp lands before the gore
+  where it meets the road below, then merges as its outer lane.
+- **Level 1** is a protected expressway on the ground, walled off from the same city: a
+  two-way road has a concrete median with twin lamps and oncoming traffic beyond it.
+  Exits climb to crossing roads above; the road beside the climbing ramp is only as wide
+  as its two lanes, so the ramp never runs under it.
+- **Lanes.** Three lanes lose one to an exit and get it back at an entrance; where an exit
+  has no entrance with it, the road runs on two lanes, walls, buildings and guardrail in
+  by a lane, until the next entrance on that side. Never fewer than two.
+
+`--level 1` begins the run on the ground, on a two-way road, or a one-way one with
+`--one-way`.
+
 ## Code layout
 
 One line per module in [`src/`](src), and what it owns:
@@ -212,9 +235,10 @@ One line per module in [`src/`](src), and what it owns:
 | [`asset_root.rs`](src/asset_root.rs) | Finds the `assets/` directory once at startup (`$OFFRAMP_ASSETS`, an installed `share/offramp/assets`, or the checkout) and joins asset names onto it. |
 | [`config.rs`](src/config.rs) | Every tuning constant, grouped by area — lanes/speed/camera, the road's curves, car physics, car fit, asset file names, buildings, guardrail, terrain, the far city band, HUD, the six times of day, night lights, audio mix. No logic. |
 | [`rng.rs`](src/rng.rs) | Deterministic randomness: the seeded SplitMix64 lane PRNG, and the independent per-lot hash that picks cosmetic variants (and which buildings light their windows) without perturbing it. |
-| [`road.rs`](src/road.rs) | The road's centreline: straights and curves that ease in and out (spirals into and out of each arc), laid ahead from the seed as the session goes and growing sharper over its first ten minutes of driving, never tighter than the car can take at top speed. Every position on the road goes through it. |
+| [`road.rs`](src/road.rs) | The road's centreline: straights and curves that ease in and out (spirals into and out of each arc), laid ahead from the seed as the session goes and growing sharper over its first ten minutes of driving, never tighter than the car can take at top speed. Every position on the road goes through it. It also lays the interchanges (what crosses, on which side), and when the player takes a ramp it re-lays itself along it, onto the other level, two-way or one-way. |
+| [`lanes.rs`](src/lanes.rs) | The lane plan through interchanges: the ramps' shape (a right-angle turn that drops or climbs a level), which lanes are open, exit-only or joinable, the deck's edges, the guardrails and the faces that stop a car, where a ramp's lane carries a car off the road, and taking an exit. |
 | [`assets.rs`](src/assets.rs) | glTF import through `stickshift-assets` (load once, share by handle), the fit transforms that place a model on the road, which parts glow after dark (by material name), the corner lamps a blinker flashes, where a car's headlamps are and how big its footprint is, and the vertex-layout helpers. |
-| [`scenery.rs`](src/scenery.rs) | Procedural geometry: the streetlight, built once in `init`, and per stretch of road as it streams in, bent along the road's curve, the road deck, the guardrails and the hill terrain, packed as raw vertex bytes. |
+| [`scenery.rs`](src/scenery.rs) | Procedural geometry: the streetlight, built once in `init`, and per stretch of road as it streams in, bent along the road's curve, the road deck and its painted lines, the guardrails, a two-way road's median and other carriageway, the hill terrain and the flat ground, and at each interchange the crossing road (on the ground, or on a deck with piers) and the ramps, packed as raw vertex bytes. |
 | [`components.rs`](src/components.rs) | The game-side ECS components (`Obstacle`, `TrafficVariant`, `BuildingVariant`, `WindowLight`, `StreamSlot`, `RoadTag`, `GuardrailTag`, `LotMesh`, `StreetlightTag`) and the `PlacedModel` enum (a traffic car's placement carries its blinker and brake lights). These name game concepts, which is why they live here and not in `stickshift-ecs`. |
 | [`city.rs`](src/city.rs) | The roadside city: where each lot of road has its buildings, along the road's curve (one pure function the stream and the band share), and the **far city band** that draws the buildings of the lots beyond the streaming edge, real models at their real placements, out to 450 along the road, rising out of the ground at its far end, so a building never pops into view. |
 | [`daytime.rs`](src/daytime.rs) | The time of day: the six phases, the blend between two looks (the sun along its arc, or a fade through darkness between sun and moon), and the driving-time clock. |
@@ -280,6 +304,7 @@ font's full licence text is committed alongside it as `assets/font-OFL.txt`.
 | --- | --- | --- |
 | `sports_car.glb` (player), `car.glb`, `car2.glb`, `police_car.glb` (traffic) | **Quaternius** car models | CC0 1.0 — public domain, no attribution required |
 | `skyscraper_a.glb`, `skyscraper_b.glb`, `large_a.glb`, `large_b.glb`, `large_c.glb`, `small_a.glb`, `small_b.glb`, `low_a.glb` | **Kenney** City Kit | CC0 1.0 — public domain, no attribution required |
+| `wall.glb` (the walls along the road on the ground) | **Kenney** City Kit (Suburban) 2.0, its `fence` model, with its colour map turned grey and embedded ([kenney.nl](https://kenney.nl/assets/city-kit-suburban)) | CC0 1.0 — public domain, no attribution required |
 | `asphalt_src.jpg` (baked into `road.gltf`) | **Poly Haven** [`asphalt_02`](https://polyhaven.com/a/asphalt_02) diffuse | CC0 1.0 — public domain, no attribution required |
 | `font.ttf` (baked into `font.bin`) | **Overpass** ExtraBold, © 2021 The Overpass Project Authors ([RedHatOfficial/Overpass](https://github.com/RedHatOfficial/Overpass)) | SIL Open Font License 1.1 — see `assets/font-OFL.txt` |
 | `runner_loop.wav` (music) | Generated for this project with **Claude** (Anthropic) | CC0 1.0 — public domain, no attribution required |

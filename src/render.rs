@@ -85,6 +85,7 @@ impl CarRunner {
         let terrain_draws: Vec<(Transform, MeshHandle)> = self
             .terrain
             .iter()
+            .chain(&self.old_terrain)
             .map(|chunk| {
                 let at = self.road.world(chunk.anchor, 0.0);
                 (Transform::from_position(at), chunk.mesh)
@@ -117,8 +118,15 @@ impl CarRunner {
                         .world()
                         .get::<&Driver>(e)
                         .map(|driver| driver.lamps())
+                        .or_else(|_| {
+                            ctx.world()
+                                .get::<&crate::game::Oncoming>(e)
+                                .map(|oncoming| oncoming.driver.lamps())
+                        })
                         .unwrap_or_default();
                     Some((t.transform, PlacedModel::Traffic(variant, lamps)))
+                } else if ctx.world().get::<&crate::components::WallTag>(e).is_ok() {
+                    Some((t.transform, PlacedModel::Wall))
                 } else if let Ok(b) = ctx.world().get::<&BuildingVariant>(e) {
                     let windows = ctx.world().get::<&WindowLight>(e).map_or(0.0, |w| w.0);
                     Some((t.transform, PlacedModel::Building(b.0, windows)))
@@ -180,6 +188,19 @@ impl CarRunner {
         // any model part with no base-color texture (drawn on the Phong pipeline
         // with its vertex color).
         renderer.set_pipeline(pipeline);
+        // The flat ground under everything, under the player wherever it is,
+        // just below the valley floor: the ground anywhere the terrain does
+        // not reach.
+        if let Some(ground) = self.ground_mesh {
+            let under = self.player_position();
+            let at =
+                stickshift_math::glam::Vec3::new(under.x, crate::config::GROUND_Y - 0.06, under.z);
+            renderer.draw_mesh(
+                ground,
+                &Transform::from_position(at),
+                &MaterialParams::default(),
+            );
+        }
         for (transform, mesh) in terrain_draws.iter().chain(&guardrail_draws) {
             renderer.draw_mesh(*mesh, transform, &MaterialParams::default());
         }
@@ -214,6 +235,7 @@ impl CarRunner {
             PlacedModel::Player => Some(&self.player_car),
             PlacedModel::Traffic(i, _) => pick_model(&self.traffic_cars, i),
             PlacedModel::Building(i, _) => pick_model(&self.buildings, i),
+            PlacedModel::Wall => self.wall.as_ref(),
         };
         model.map_or(&[][..], |m| m.parts.as_slice())
     }
@@ -225,7 +247,7 @@ impl PlacedModel {
     fn windows(self) -> f32 {
         match self {
             PlacedModel::Building(_, windows) => windows,
-            PlacedModel::Player | PlacedModel::Traffic(..) => 0.0,
+            PlacedModel::Player | PlacedModel::Traffic(..) | PlacedModel::Wall => 0.0,
         }
     }
 
@@ -234,7 +256,7 @@ impl PlacedModel {
     fn lamps(self) -> Lamps {
         match self {
             PlacedModel::Traffic(_, lamps) => lamps,
-            PlacedModel::Player | PlacedModel::Building(..) => Lamps::default(),
+            PlacedModel::Player | PlacedModel::Building(..) | PlacedModel::Wall => Lamps::default(),
         }
     }
 }

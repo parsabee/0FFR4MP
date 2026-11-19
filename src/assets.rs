@@ -24,6 +24,7 @@ use stickshift_render_api::{
 
 use crate::config::{
     BUILDING_FOOTPRINT, CAR_BOTTOM, CAR_LEN, CAR_YAW, CORNER_LAMP_SHARE, GLOW_MATERIALS,
+    WALL_LENGTH,
 };
 use crate::vehicle::Side;
 
@@ -308,6 +309,23 @@ pub(crate) fn building_fit(scene: &stickshift_assets::SceneAsset) -> Transform {
     Transform {
         position: -(pivot * scale),
         rotation: Quat::IDENTITY,
+        scale: Vec3::splat(scale),
+    }
+}
+
+/// Compute the transform that fits the wall section: a uniform scale so its
+/// length is [`WALL_LENGTH`], turned a quarter so its length runs along the road
+/// (a placement's `-Z`), centred, with its underside at the model origin so
+/// the spawn transform stands it on the ground.
+pub(crate) fn wall_fit(scene: &stickshift_assets::SceneAsset) -> Transform {
+    let (min, max) = scene_bounds(scene);
+    let length = (max.x - min.x).max(f32::EPSILON);
+    let scale = WALL_LENGTH / length;
+    let rotation = Quat::from_rotation_y(std::f32::consts::FRAC_PI_2);
+    let pivot = Vec3::new((min.x + max.x) * 0.5, min.y, (min.z + max.z) * 0.5);
+    Transform {
+        position: -(rotation * (pivot * scale)),
+        rotation,
         scale: Vec3::splat(scale),
     }
 }

@@ -6,7 +6,7 @@
 //! # Along the road
 //!
 //! Every lot of road (every `spawn_interval` along it, see
-//! `CarRunner::spawn_lot`) has a building on each side, standing on the
+//! `CarRunner::spawn_lot`), but those around an interchange, has a building on each side, standing on the
 //! ground below the elevated road a hashed distance out from the centreline and
 //! turned to face it. Through a curve they follow the road: placed along its
 //! centreline's normal at the lot and turned with its heading there.
@@ -46,7 +46,7 @@ use crate::config::{
 };
 use crate::game::CarRunner;
 use crate::rng::{building_for_slot, hash_u64, window_light_for_slot};
-use crate::road::Road;
+use crate::road::{Road, Side};
 
 /// One roadside building: where it stands, which prefab it is, and how brightly
 /// its windows are lit at night.
@@ -61,7 +61,8 @@ pub(crate) struct RoadsideBuilding {
 }
 
 /// The building on `side` (`0` left, `1` right) of the road's `lot`, lots
-/// being `interval` apart along the road.
+/// being `interval` apart along the road: none where the ground is kept clear
+/// around an interchange ([`Road::kept_clear`]).
 ///
 /// A pure function of its arguments and the road, independent of the lane PRNG:
 /// the same lot and side give the same building whenever they are asked for,
@@ -71,16 +72,35 @@ pub(crate) fn roadside_building(
     side: u64,
     road: &Road,
     interval: f32,
-) -> RoadsideBuilding {
+) -> Option<RoadsideBuilding> {
+    let s = lot as f64 * f64::from(interval);
+    if road.kept_clear(s, if side == 0 { Side::Left } else { Side::Right }) {
+        return None;
+    }
     let sign = if side == 0 { -1.0 } else { 1.0 };
     let jitter = (hash_u64(lot as u64 ^ (side << 40) ^ 0xB57D) % 1000) as f32 / 1000.0;
-    let across = sign * (BUILDING_SIDE_X + jitter * BUILDING_SIDE_JITTER);
+    // Beyond a two-way road's other carriageway, on its median's side.
+    let beyond = match crate::lanes::two_way(road, s) {
+        Some(median) if median == if side == 0 { Side::Left } else { Side::Right } => {
+            crate::lanes::far_centre()
+        }
+        _ => 0.0,
+    };
+    // Along a stretch of two lanes, in by the lane that is gone.
+    let narrowed = crate::lanes::narrow_side(road, s)
+        .is_some_and(|n| n == if side == 0 { Side::Left } else { Side::Right });
+    let nearer = if narrowed {
+        crate::config::LANE_WIDTH
+    } else {
+        0.0
+    };
+    let across = sign * (BUILDING_SIDE_X + beyond - nearer + jitter * BUILDING_SIDE_JITTER);
     let pose = road.pose(lot as f64 * f64::from(interval));
     // Turned 90° to face the freeway: the left row faces right across the road,
     // and the right row left; both turned with the road's heading.
     let facing =
         Road::rotation(pose.theta) * Quat::from_rotation_y(-sign * std::f32::consts::FRAC_PI_2);
-    RoadsideBuilding {
+    Some(RoadsideBuilding {
         transform: Transform {
             position: road.world(pose.beside(f64::from(across)), GROUND_Y),
             rotation: facing,
@@ -88,7 +108,7 @@ pub(crate) fn roadside_building(
         },
         prefab: building_for_slot(lot, side),
         windows: window_light_for_slot(lot, side),
-    }
+    })
 }
 
 /// A building of the far city band, as drawn this frame.
@@ -125,7 +145,11 @@ impl CarRunner {
                 continue;
             }
             for side in 0..2u64 {
-                let mut building = roadside_building(slot, side, &self.road, config.spawn_interval);
+                let Some(mut building) =
+                    roadside_building(slot, side, &self.road, config.spawn_interval)
+                else {
+                    continue;
+                };
                 building.transform.scale.y *= height;
                 band.push(FarBuilding { slot, building });
             }

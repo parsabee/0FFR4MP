@@ -32,6 +32,11 @@
 //! afternoon on. After dark the headlights, streetlights and windows come on.
 //! `--time-of-day <PHASE>` holds one of them instead.
 //!
+//! The run starts on the elevated freeway, level 2. Interchanges cross it with
+//! roads on the ground, level 1, and their ramps take the car down to them (and
+//! from the ground, up to roads above). `--level 1` begins on the ground instead,
+//! on a two-way road, or a one-way one with `--one-way`.
+//!
 //! # Controls
 //!
 //! - **Left** — steer left, for as long as it is held.
@@ -66,7 +71,10 @@
 //!   blends between them.
 //! - [`road`] — the road's centreline: straights and curves that ease in and
 //!   out, laid ahead from the seed as the session goes, growing sharper over
-//!   its first ten minutes of driving.
+//!   its first ten minutes of driving; its interchanges, and the ramp it takes.
+//! - [`lanes`] — the lane plan through interchanges: the ramps' shape, which
+//!   lanes are open, the deck's edges, the guardrails and the faces that stop
+//!   a car, and taking an exit.
 //! - [`game`] — [`game::CarRunner`], the [`stickshift_core::Game`] implementation:
 //!   steering input, scoring, streaming, collision.
 //! - [`crash`] — crashes: how hard a hit is, and the cars in a crash as boxes
@@ -114,6 +122,7 @@ mod crash;
 mod daytime;
 mod game;
 mod hud;
+mod lanes;
 mod lighting;
 mod render;
 mod rng;
@@ -156,6 +165,16 @@ struct Cli {
     /// phase, then a blend into the next.
     #[arg(long, value_enum, value_name = "PHASE")]
     time_of_day: Option<Phase>,
+
+    /// The road level to begin on: 2, the elevated freeway, or 1, the road on
+    /// the ground below it (two-way unless `--one-way`).
+    #[arg(long, default_value_t = 2, value_parser = clap::value_parser!(u8).range(1..=2))]
+    level: u8,
+
+    /// On level 1, begin on a one-way road instead of the two-way one. (The
+    /// freeway on level 2 is always one-way.)
+    #[arg(long)]
+    one_way: bool,
 }
 
 impl Cli {
@@ -183,7 +202,7 @@ fn main() {
     }
 
     if cli.smoke {
-        run_smoke(SMOKE_FRAMES, cli.time_of_day());
+        run_smoke(SMOKE_FRAMES, cli.time_of_day(), cli.level, !cli.one_way);
         return;
     }
 
@@ -191,7 +210,9 @@ fn main() {
     // Metal backend. The backend is constructed below the render seam by
     // `stickshift-render` and injected via a factory, so `stickshift-core` never depends on
     // `metal` (ARCHITECTURE §2).
-    let mut game = CarRunner::new().with_time_of_day(cli.time_of_day());
+    let mut game = CarRunner::new()
+        .with_time_of_day(cli.time_of_day())
+        .with_level(cli.level, !cli.one_way);
     run_windowed(&mut game);
 }
 
@@ -214,13 +235,16 @@ fn run_windowed(game: &mut CarRunner) {
     stickshift_core::run(game);
 }
 
-/// Boot the `offramp` [`Game`](stickshift_core::Game) at `time_of_day` and drive
-/// `frames` frames headlessly, then report success.
-fn run_smoke(frames: u32, time_of_day: TimeOfDay) {
+/// Boot the `offramp` [`Game`](stickshift_core::Game) at `time_of_day` on road
+/// `level` (on the ground, two-way if `two_way`) and drive `frames` frames
+/// headlessly, then report success.
+fn run_smoke(frames: u32, time_of_day: TimeOfDay, level: u8, two_way: bool) {
     use stickshift_core::headless::Headless;
     use stickshift_core::input::Key;
 
-    let mut game = CarRunner::new().with_time_of_day(time_of_day);
+    let mut game = CarRunner::new()
+        .with_time_of_day(time_of_day)
+        .with_level(level, two_way);
     let mut harness = Headless::new();
 
     // The demo opens frozen on its title prompt, so tap the start key on the first
@@ -254,14 +278,16 @@ mod tests {
     #[test]
     fn smoke_runs_without_panicking() {
         // The oracle must complete for the fixed frame count without requiring a GPU.
-        run_smoke(SMOKE_FRAMES, TimeOfDay::Cycle);
+        run_smoke(SMOKE_FRAMES, TimeOfDay::Cycle, 2, true);
     }
 
     #[test]
     fn smoke_runs_at_night_too() {
         // The night path adds lights and glowing parts every frame; it must run
         // headlessly just the same.
-        run_smoke(SMOKE_FRAMES, TimeOfDay::Fixed(Phase::Night));
+        run_smoke(SMOKE_FRAMES, TimeOfDay::Fixed(Phase::Night), 2, true);
+        run_smoke(SMOKE_FRAMES, TimeOfDay::Fixed(Phase::Night), 1, true);
+        run_smoke(SMOKE_FRAMES, TimeOfDay::Fixed(Phase::Night), 1, false);
     }
 
     #[test]

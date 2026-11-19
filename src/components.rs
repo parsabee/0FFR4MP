@@ -111,4 +111,12 @@ pub(crate) enum PlacedModel {
     /// [`crate::game::CarRunner::buildings`]), and how brightly its windows are
     /// lit at night ([`WindowLight`]).
     Building(usize, f32),
+    /// A wall section between a road on the ground and its buildings
+    /// ([`WallTag`]).
+    Wall,
 }
+
+/// A game-side ECS marker for a wall section, so the renderer draws it with
+/// [`crate::game::CarRunner::wall`]. Non-colliding decoration.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct WallTag;

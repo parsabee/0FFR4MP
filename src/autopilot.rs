@@ -33,6 +33,7 @@ use crate::assets::pick_model;
 use crate::components::{Obstacle, TrafficVariant};
 use crate::config::{GRIP, LANES, STEER_RAMP_SECONDS, WHEELBASE};
 use crate::game::CarRunner;
+use crate::lanes;
 use crate::traffic::{lane_speed, Driver};
 use crate::vehicle::CarState;
 
@@ -116,8 +117,13 @@ impl Autopilot {
             let clear = self.clear_for(game, traffic, lane, wait);
             (clear, lane == self.lane, Reverse(wait))
         };
+        // An exit-only lane is no place to be: out of it, and never into it.
+        let joinable = lanes::joinable(&game.road, game.s + 40.0);
         let mut best = (rank(self.lane, 0), self.lane);
-        for lane in 0..LANES {
+        if !joinable[self.lane] {
+            best.0 .0 = 0;
+        }
+        for lane in (0..LANES).filter(|lane| joinable[*lane]) {
             for wait in WAITS {
                 let candidate = (rank(lane, wait), lane);
                 if candidate.0 > best.0 {
@@ -155,6 +161,12 @@ impl Autopilot {
             let sin = (sideways / speed).clamp(-1.0, 1.0);
             let reach = body.x * (1.0 - sin * sin).sqrt() + body.y * sin.abs();
             let t = (step + 1) as f32 * PLAN_STEP;
+            // The rails close in through an interchange: running into them
+            // ends the plan as a car would.
+            let rails = lanes::rails(&game.road, game.s + f64::from(speed * t));
+            if !rails.clears(x, reach) {
+                return step;
+            }
             // Traffic drives on at its speed, and drifts toward its lane.
             let hit = traffic.iter().any(|car| {
                 let ahead = car.ahead - (speed - car.speed) * t;

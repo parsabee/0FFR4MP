@@ -51,6 +51,8 @@ mod daytime;
 mod game;
 #[path = "../src/hud.rs"]
 mod hud;
+#[path = "../src/lanes.rs"]
+mod lanes;
 #[path = "../src/lighting.rs"]
 mod lighting;
 #[path = "../src/render.rs"]
