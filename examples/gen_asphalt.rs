@@ -6,11 +6,11 @@
 //! The asphalt is a real, free **CC0** photographic texture — Poly Haven
 //! `asphalt_02` diffuse (<https://polyhaven.com/a/asphalt_02>, CC0, no attribution
 //! required) — committed as `assets/asphalt_src.jpg`. This
-//! generator loads that photo, tiles it to the road's aspect, composites our own
-//! **dashed white lane dividers** at the interior lane boundaries plus **solid
-//! yellow edge lines** at the outer edges of the drivable lanes, and embeds the
+//! generator loads that photo, tiles it to the road's aspect and embeds the
 //! result into a self-contained glTF 2.0 file (`assets/road.gltf`) whose mesh is a
-//! single **flat road-tile quad** carrying the tiling UVs. The road glTF is loaded
+//! single **flat road-tile quad** carrying the tiling UVs. The texture carries
+//! no lane markings: the game paints those as geometry over it, since lanes come
+//! and go through an interchange. The road glTF is loaded
 //! through `stickshift-assets` at runtime; the importer decodes the embedded PNG to
 //! RGBA8 and packs the quad on the `[pos,normal,uv]` textured layout so the
 //! backend's textured pipeline samples it (with the free mip chain + trilinear
@@ -28,14 +28,9 @@
 //! black road box's top face was, keeping the cars resting on the surface and
 //! collision (a fixed game-side AABB) untouched.
 //!
-//! UVs are baked so tiles seam invisibly under streaming:
-//! - **U = 0..1** across the full road width (the texture spans the road once), so
-//!   the two dashed white lane dividers land at the interior lane boundaries
-//!   (`x = ±1.5` ⇒ `U = 0.375 / 0.625`) and the two solid yellow edge lines at the
-//!   outer lane edges (`x = ±4.5` ⇒ `U = 0.125 / 0.875`).
-//! - **V = 0..3** along the tile's `spawn_interval` (6-unit) length — three integer
-//!   repeats — so every tile-to-tile seam falls on a texture-wrap boundary and, the
-//!   asphalt being seamless in V, is invisible.
+//! UVs tile so seams vanish under streaming: **U = 0..1** across 12 world units
+//! and **V = 0..3** along the tile's 6-unit length. The asphalt is seamless both
+//! ways, so the game can run the texture across a deck of any width.
 //!
 //! The baked texture is **6:1** (wide) so the photographic asphalt keeps a natural,
 //! isotropic scale: `U = 0..1` covers the 12-unit width while each `V` repeat
@@ -69,25 +64,9 @@ const H_TILES: u32 = 6;
 /// over six units ⇒ a 2-unit texture period, a natural asphalt scale.
 const V_REPEATS: f32 = 3.0;
 
-/// Paint colour (sRGB) of the dashed interior lane dividers: a slightly worn white
-/// so the lines aren't a flat, fake pure white.
-const DIVIDER_WHITE: [u8; 3] = [218, 218, 208];
-
-/// Paint colour (sRGB) of the solid outer edge lines: a realistic road-marking
-/// yellow (a warm amber-leaning yellow, like worn traffic paint). Saturated enough
-/// in blue-vs-red/green that it still reads clearly as yellow after the demo's
-/// sun/sky lighting, ACES tonemap and distance fog, without clipping to white.
-const EDGE_YELLOW: [u8; 3] = [230, 180, 30];
-
 /// Bake the asphalt base-color texture as PNG bytes: the committed CC0 asphalt
-/// photo tiled to the road aspect, with our **dashed white lane dividers**
-/// ([`DIVIDER_WHITE`]) composited at the interior lane boundaries (`U ≈ 0.375` and
-/// `0.625`) and **solid yellow edge lines** ([`EDGE_YELLOW`]) at the outer lane
-/// edges (`U ≈ 0.125` and `0.875`). Dashes run along the road (the V/length axis)
-/// so they read as painted lane markings.
-///
-/// The asphalt is *not* generated — it is the real photographic texture; only the
-/// lane lines are added here.
+/// photo tiled to the road aspect. It carries no markings: the game paints the
+/// lines as geometry (`scenery::push_markings`), so lanes can come and go.
 fn asphalt_png(src_path: &Path) -> Vec<u8> {
     // Load the committed CC0 asphalt photo and downscale one seamless tile to
     // TEX_H × TEX_H, so tiling it `H_TILES`× across fills the baked width exactly.
@@ -97,49 +76,12 @@ fn asphalt_png(src_path: &Path) -> Vec<u8> {
         .to_rgba8();
     let tile = image::imageops::resize(&src, tile_px, TEX_H, image::imageops::FilterType::Lanczos3);
 
-    // Lane markings as U columns. Interior lane dividers (U = 0.375, 0.625) are
-    // dashed; the two outer edges of the drivable lanes (x = ±4.5 on the 12-unit
-    // road ⇒ U = 0.125, 0.875) are solid yellow. Line width + dash cadence as texture
-    // fractions.
-    let dashed_u = [0.375f32, 0.625f32];
-    let solid_u = [0.125f32, 0.875f32];
-    let line_half = 0.006f32; // ~0.14 world units wide ⇒ a realistic painted stripe
-                              // Period divides 1.0 evenly (1 per texture height) so dashes tile seamlessly
-                              // across the V wrap boundary; a large period spaces the dashes out, and the
-                              // painted fraction keeps each dash's length (≈ the prior 1/2 × 0.72 dash).
-    let dash_len = 1.0f32; // dash + gap period along V
-    let dash_on = 0.36f32; // fraction of the period that is painted (rest is gap)
-
     let mut rgba: Vec<u8> = Vec::with_capacity((TEX_W * TEX_H * 4) as usize);
     for y in 0..TEX_H {
         for x in 0..TEX_W {
-            let u = x as f32 / TEX_W as f32;
-            let v = y as f32 / TEX_H as f32;
-
             // Asphalt: the seamless photo tiled across the width.
             let px = tile.get_pixel(x % tile_px, y);
-            let (mut r, mut g, mut b) = (px[0], px[1], px[2]);
-
-            let paint = |r: &mut u8, g: &mut u8, b: &mut u8, c: [u8; 3]| {
-                [*r, *g, *b] = c;
-            };
-
-            // Solid outer edge lines: painted continuously, in yellow.
-            for &su in &solid_u {
-                if (u - su).abs() < line_half {
-                    paint(&mut r, &mut g, &mut b, EDGE_YELLOW);
-                }
-            }
-
-            // Dashed interior lane dividers: painted white, only on the dash phase.
-            for &lu in &dashed_u {
-                if (u - lu).abs() < line_half {
-                    let phase = (v / dash_len).fract();
-                    if phase < dash_on {
-                        paint(&mut r, &mut g, &mut b, DIVIDER_WHITE);
-                    }
-                }
-            }
+            let (r, g, b) = (px[0], px[1], px[2]);
 
             rgba.extend_from_slice(&[r, g, b, 255]);
         }

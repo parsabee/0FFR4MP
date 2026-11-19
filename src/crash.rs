@@ -83,9 +83,10 @@ use crate::config::{
     CAR_BOTTOM, CRASH_CONTACT_FRICTION, CRASH_GLANCE_SHARE, CRASH_GRAVITY, CRASH_GROUND_BOUNCE,
     CRASH_LIFT, CRASH_PUNCH, CRASH_RAIL_RESTITUTION, CRASH_RAIL_SHARE, CRASH_RESTITUTION,
     CRASH_ROLL_DECEL, CRASH_SETTLE_SECONDS, CRASH_SLIDE_DECEL, CRASH_SPIN_DECEL, CRASH_SUBSTEPS,
-    CRASH_TUMBLE_DECEL, CRASH_TUMBLE_MAX, GUARDRAIL_H, GUARDRAIL_POST_HALF, GUARDRAIL_X, PLAYER_Y,
-    SPARKS_BUMPER_HEIGHT, SPARKS_MAX, SPARKS_MIN_SPEED, SPARKS_PER_SCRAPE, SPARKS_PER_SPEED,
+    CRASH_TUMBLE_DECEL, CRASH_TUMBLE_MAX, GUARDRAIL_H, PLAYER_Y, SPARKS_BUMPER_HEIGHT, SPARKS_MAX,
+    SPARKS_MIN_SPEED, SPARKS_PER_SCRAPE, SPARKS_PER_SPEED,
 };
+use crate::lanes;
 use crate::road::Road;
 
 /// Every car's mass. The cars are all about one size, so they share one; the
@@ -504,21 +505,26 @@ impl Wrecked {
     /// back on the road's side of it. The player's car's first impact takes
     /// the crash's `punch` too.
     fn rails(&mut self, road: &Road, punch: &mut f64, sparks: &mut Vec<Spark>) {
-        let face = f64::from(GUARDRAIL_X - GUARDRAIL_POST_HALF);
         // No corner reaches further from the centre than the half diagonal:
         // a car that far clear of both rails touches neither.
-        let reach = f64::from(self.half.length());
-        if road.locate(self.at, self.s).1.abs() + reach < face {
+        let reach = self.half.length();
+        let centre = road.locate(self.at, self.s).1 as f32;
+        if lanes::rails(road, self.s).clears(centre, reach) {
             return;
         }
         for corner in self.corners() {
             let (s, offset) = road.locate(corner, self.s);
-            let over = offset.abs() - face;
-            if over <= 0.0 {
+            let rails = lanes::rails(road, s);
+            let (right, left) = (f64::from(rails.right), f64::from(rails.left));
+            let (over, toward) = if offset > right {
+                (offset - right, 1.0)
+            } else if offset < left {
+                (left - offset, -1.0)
+            } else {
                 continue;
-            }
+            };
             // Back toward the road, square to the rail there.
-            let n = -road.pose(s).right() * offset.signum();
+            let n = -road.pose(s).right() * toward;
             let r = corner - self.at;
             let closing = self.velocity_at(r).dot(n);
             self.on_rail = Some(corner);
@@ -588,7 +594,7 @@ impl Wrecked {
     pub(crate) fn transform(&self, road: &Road) -> (Vec3, Quat) {
         let rotation = Road::rotation(self.heading) * self.tilt.as_quat();
         let centre = Vec3::Y * (CAR_BOTTOM + self.half_height);
-        let base = road.world(self.at, PLAYER_Y + self.height as f32);
+        let base = road.world(self.at, PLAYER_Y + road.rise(self.s) + self.height as f32);
         (base + centre - rotation * centre, rotation)
     }
 
@@ -822,6 +828,7 @@ impl Wreck {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::{GUARDRAIL_POST_HALF, GUARDRAIL_X};
 
     use crate::config::{CRASH_MAGNITUDE, CRASH_SECONDS, SEED, SPEED, SPEED_MAX};
     use stickshift_core::FIXED_DT;

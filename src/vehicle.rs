@@ -56,9 +56,9 @@ use stickshift_math::glam::Quat;
 use stickshift_math::glam::Vec2;
 
 use crate::config::{
-    GRIP, GUARDRAIL_POST_HALF, GUARDRAIL_X, MAX_LOCK, SCRAPE_ALIGN_SECONDS, STEER_RAMP_SECONDS,
-    STRAIGHTEN_SECONDS, WHEELBASE,
+    GRIP, MAX_LOCK, SCRAPE_ALIGN_SECONDS, STEER_RAMP_SECONDS, STRAIGHTEN_SECONDS, WHEELBASE,
 };
+use crate::lanes::Rails;
 
 /// The car's state on the road. The default is a car at the centreline,
 /// pointing down the road, with its wheels straight.
@@ -119,13 +119,32 @@ impl CarState {
     /// Advance the car one step of `dt` seconds at `speed`, with `steer` held:
     /// `-1` for left, `1` for right, `0` for neither, on road of `curvature`
     /// (positive turning right, `0` on a straight). `half` is the car body's
-    /// half width and half length, which the guardrails stop.
+    /// half width and half length, which the guardrails' faces `rails` stop.
     pub(crate) fn step(
         &mut self,
         steer: f32,
         speed: f32,
         curvature: f32,
         half: Vec2,
+        rails: Rails,
+        dt: f32,
+    ) -> Step {
+        self.step_aiming(steer, 0.0, speed, curvature, half, rails, dt)
+    }
+
+    /// [`Self::step`], but with no key held the assist straightens the car
+    /// toward `aim` against the road rather than down it: along the lane of a
+    /// ramp leaving the road, so the car follows it off as it follows the
+    /// road's curves.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn step_aiming(
+        &mut self,
+        steer: f32,
+        aim: f32,
+        speed: f32,
+        curvature: f32,
+        half: Vec2,
+        rails: Rails,
         dt: f32,
     ) -> Step {
         let lock = Self::lock(speed);
@@ -135,7 +154,7 @@ impl CarState {
         let target = if steer != 0.0 {
             steer.clamp(-1.0, 1.0)
         } else {
-            self.straightening(speed, lock, curvature)
+            self.straightening(aim, speed, lock, curvature)
         };
         let most = dt / STEER_RAMP_SECONDS;
         self.wheel += (target - self.wheel).clamp(-most, most);
@@ -148,38 +167,37 @@ impl CarState {
         self.offset += speed * self.heading.sin() * dt;
         let progress = along * dt;
 
-        let scraping = self.guardrails(half, dt);
+        let scraping = self.guardrails(half, rails, dt);
         Step { progress, scraping }
     }
 
     /// The wheel position, as a fraction of `lock`, that turns the car back to
-    /// pointing down the road over [`STRAIGHTEN_SECONDS`] at `speed`, on road of
-    /// `curvature`: the turn that straightens it against the road, plus the
-    /// turn that keeps up with the road turning under it.
-    fn straightening(&self, speed: f32, lock: f32, curvature: f32) -> f32 {
+    /// pointing `aim` against the road (`0`, down it) over
+    /// [`STRAIGHTEN_SECONDS`] at `speed`, on road of `curvature`: the turn that
+    /// straightens it against the road, plus the turn that keeps up with the
+    /// road turning under it.
+    fn straightening(&self, aim: f32, speed: f32, lock: f32, curvature: f32) -> f32 {
         let along = speed * self.heading.cos() / (1.0 - curvature * self.offset);
-        let rate = -self.heading / STRAIGHTEN_SECONDS + curvature * along;
+        let rate = (aim - self.heading) / STRAIGHTEN_SECONDS + curvature * along;
         let angle = (rate * WHEELBASE / speed.max(f32::EPSILON)).atan();
         (angle / lock).clamp(-1.0, 1.0)
     }
 
     /// Keep a car with body `half` (half width, half length) off the
-    /// guardrails, swinging it along a rail it is turned into. Returns the rail
-    /// it is against, if any.
-    fn guardrails(&mut self, half: Vec2, dt: f32) -> Option<Side> {
-        let side = match self.offset.total_cmp(&0.0) {
-            std::cmp::Ordering::Less => Side::Left,
-            _ => Side::Right,
-        };
-        let toward = if side == Side::Right { 1.0 } else { -1.0 };
-        let limit = |heading: f32| GUARDRAIL_X - GUARDRAIL_POST_HALF - reach(half, heading);
-        if self.offset * toward <= limit(self.heading) {
+    /// guardrails, whose faces are `rails`, swinging it along a rail it is
+    /// turned into. Returns the rail it is against, if any.
+    fn guardrails(&mut self, half: Vec2, rails: Rails, dt: f32) -> Option<Side> {
+        let (side, toward, face) = if self.offset + reach(half, self.heading) > rails.right {
+            (Side::Right, 1.0, rails.right)
+        } else if self.offset - reach(half, self.heading) < rails.left {
+            (Side::Left, -1.0, rails.left)
+        } else {
             return None;
-        }
+        };
         if self.heading * toward > 0.0 {
             self.heading *= (-dt / SCRAPE_ALIGN_SECONDS).exp();
         }
-        self.offset = toward * limit(self.heading);
+        self.offset = face - toward * reach(half, self.heading);
         Some(side)
     }
 }
@@ -251,6 +269,7 @@ impl Footprint {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::{GUARDRAIL_POST_HALF, GUARDRAIL_X};
     use crate::config::{SPEED, SPEED_MAX};
     use stickshift_core::FIXED_DT;
 
@@ -264,7 +283,7 @@ mod tests {
     fn drive(car: &mut CarState, steer: f32, speed: f32, seconds: f32) -> Vec<Step> {
         let steps = (seconds / FIXED_DT).round() as usize;
         (0..steps)
-            .map(|_| car.step(steer, speed, 0.0, HALF, FIXED_DT))
+            .map(|_| car.step(steer, speed, 0.0, HALF, Rails::default(), FIXED_DT))
             .collect()
     }
 
@@ -283,7 +302,7 @@ mod tests {
     fn a_held_key_turns_the_wheels_over_a_moment_and_the_car_that_way() {
         for (steer, sign) in [(1.0, 1.0), (-1.0, -1.0)] {
             let mut car = CarState::default();
-            car.step(steer, 14.0, 0.0, HALF, FIXED_DT);
+            car.step(steer, 14.0, 0.0, HALF, Rails::default(), FIXED_DT);
             assert!(
                 car.wheel * sign > 0.0 && car.wheel.abs() < 0.2,
                 "the wheels start to turn, not snap: {}",
@@ -302,8 +321,8 @@ mod tests {
         let (mut left, mut right) = (CarState::default(), CarState::default());
         for frame in 0..90 {
             let steer = if frame < 40 { 1.0 } else { 0.0 };
-            left.step(-steer, 20.0, 0.0, HALF, FIXED_DT);
-            right.step(steer, 20.0, 0.0, HALF, FIXED_DT);
+            left.step(-steer, 20.0, 0.0, HALF, Rails::default(), FIXED_DT);
+            right.step(steer, 20.0, 0.0, HALF, Rails::default(), FIXED_DT);
             assert!((left.offset + right.offset).abs() < 1e-5);
             assert!((left.heading + right.heading).abs() < 1e-6);
         }
@@ -340,7 +359,7 @@ mod tests {
             let mut car = CarState::default();
             let mut t = 0.0;
             while car.offset < 3.0 {
-                car.step(1.0, speed, 0.0, HALF, FIXED_DT);
+                car.step(1.0, speed, 0.0, HALF, Rails::default(), FIXED_DT);
                 t += FIXED_DT;
             }
             times.push(t);
@@ -362,7 +381,7 @@ mod tests {
             assert!(turned > 0.0);
             let mut least = turned;
             for _ in 0..(1.5 / FIXED_DT) as usize {
-                car.step(0.0, speed, 0.0, HALF, FIXED_DT);
+                car.step(0.0, speed, 0.0, HALF, Rails::default(), FIXED_DT);
                 least = least.min(car.heading);
             }
             assert!(
@@ -529,7 +548,8 @@ mod tests {
                 wheel: (k * WHEELBASE).atan() / CarState::lock(20.0),
                 ..CarState::default()
             };
-            car.step(car.wheel, 20.0, k, HALF, FIXED_DT).progress
+            car.step(car.wheel, 20.0, k, HALF, Rails::default(), FIXED_DT)
+                .progress
         };
         let (inside, centre, outside) = (progress(3.0), progress(0.0), progress(-3.0));
         assert!(inside > centre && centre > outside);
@@ -541,7 +561,7 @@ mod tests {
     /// `curvature`.
     fn drive_curve(car: &mut CarState, steer: f32, speed: f32, curvature: f32, seconds: f32) {
         for _ in 0..(seconds / FIXED_DT).round() as usize {
-            car.step(steer, speed, curvature, HALF, FIXED_DT);
+            car.step(steer, speed, curvature, HALF, Rails::default(), FIXED_DT);
         }
     }
 }

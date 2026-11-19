@@ -12,14 +12,20 @@
 //! [`push_box`] and [`push_turned_box`] are the shared low-level primitives they
 //! build on.
 
-use stickshift_math::glam::Vec3;
+use stickshift_math::glam::{DVec2, Vec3};
 
 use crate::config::{
-    GROUND_Y, GUARDRAIL_DECK_Y, GUARDRAIL_H, GUARDRAIL_POST_HALF, GUARDRAIL_POST_SPACING,
-    GUARDRAIL_X, HILL_CREST, ROAD_MARKING_PERIOD, ROAD_WIDTH, STREETLIGHT_H, STREETLIGHT_REACH,
-    TERRAIN_COLUMNS, TERRAIN_FLAT_HALF, TERRAIN_ROW, TERRAIN_W,
+    CROSSING_REACH, DECK_THICKNESS, GROUND_Y, GUARDRAIL_DECK_Y, GUARDRAIL_H, GUARDRAIL_POST_HALF,
+    GUARDRAIL_POST_SPACING, GUARDRAIL_X, HILL_CREST, INTERCHANGE_CUT, INTERCHANGE_FLAT_HALF,
+    INTERCHANGE_OPEN, LANES, LANE_WIDTH, PIER_HALF, PIER_SPACING, RAMP_HALF, RAMP_RAIL,
+    ROAD_MARKING_PERIOD, ROAD_WIDTH, STREETLIGHT_H, STREETLIGHT_REACH, TERRAIN_COLUMNS,
+    TERRAIN_FLAT_HALF, TERRAIN_ROW, TERRAIN_W,
 };
-use crate::road::Road;
+use crate::lanes::{self, Ramp};
+use crate::road::{Crossing, Kind, Road, Side};
+
+/// Concrete: the deck's slab, the piers and the crossing road's barriers.
+const CONCRETE: [f32; 3] = [0.52, 0.52, 0.50];
 
 /// Vertex bytes and indices for one procedural mesh.
 pub(crate) type Geometry = (Vec<u8>, Vec<u32>);
@@ -157,9 +163,21 @@ impl Lot<'_> {
         [at.x as f32, y, -at.y as f32]
     }
 
+    /// A plane point at height `y`, relative to the centreline at the lot's
+    /// middle, in world axes.
+    fn relative(&self, at: DVec2, y: f32) -> [f32; 3] {
+        let at = at - self.road.pose(self.centre).at;
+        [at.x as f32, y, -at.y as f32]
+    }
+
     /// The road's heading at `s`.
     fn heading(&self, s: f64) -> f32 {
         self.road.heading(s) as f32
+    }
+
+    /// Whether `s` lies in this lot (its back end in, its front end out).
+    fn holds(&self, s: f64) -> bool {
+        s >= self.back() && s < self.back() + self.length
     }
 
     /// Rows across the lot every [`LOT_ROW`] along it, back to front: where
@@ -168,7 +186,28 @@ impl Lot<'_> {
         let n = (self.length / LOT_ROW).round().max(1.0) as usize;
         (0..=n).map(move |i| self.back() + self.length * i as f64 / n as f64)
     }
+
+    /// Its rows ([`Self::rows`]), and one more at each place within it where
+    /// the road's lanes change at a stroke ([`lanes::breaks`]), in order. A
+    /// mesh bent along them looks up what the road is like a hair
+    /// ([`INSIDE`]) inside each pair of rows, so each pair has one side of a
+    /// break.
+    fn rows_with_breaks(&self) -> Vec<f64> {
+        let mut rows: Vec<f64> = self.rows().collect();
+        rows.extend(lanes::breaks(
+            self.road,
+            self.back(),
+            self.back() + self.length,
+        ));
+        rows.sort_by(f64::total_cmp);
+        rows.dedup_by(|a, b| (*a - *b).abs() < 1e-6);
+        rows
+    }
 }
+
+/// How far inside a pair of rows the road is looked up at its ends
+/// ([`Lot::rows_with_breaks`]).
+const INSIDE: f64 = 1e-6;
 
 /// Spacing of the rows a lot's meshes bend at, along the road. On the road's
 /// tightest curve a straight unit strays under a millimetre from the arc.
@@ -184,92 +223,1225 @@ fn push_textured(bytes: &mut Vec<u8>, pos: [f32; 3], normal: [f32; 3], uv: [f32;
 /// Build one lot's road deck: the asphalt strip across all the lanes and the
 /// shoulders, on the textured `[pos,normal,uv]` layout.
 ///
-/// It is the road tile bent along the road: [`ROAD_WIDTH`] wide at
-/// [`GUARDRAIL_DECK_Y`], with the texture across it once (`U` from the left edge
-/// to the right) and its markings running down it every [`ROAD_MARKING_PERIOD`]
-/// (`V` rising toward the back). A lot is a whole number of periods, so the
-/// dashes run on unbroken from one lot to the next.
+/// It is bent along the road between its edges there ([`lanes::deck_edges`]),
+/// at [`GUARDRAIL_DECK_Y`]: [`ROAD_WIDTH`] wide, but narrower through an
+/// interchange and reaching out to a ramp where one leaves or joins. The
+/// asphalt carries no markings ([`push_markings`] lays them); its texture runs
+/// across the road at a fixed scale (`U` once every [`ROAD_WIDTH`], centred)
+/// and down it every [`ROAD_MARKING_PERIOD`] (`V` rising toward the back).
 pub(crate) fn deck_geometry(lot: Lot<'_>) -> Geometry {
     let mut bytes = Vec::new();
     let mut indices = Vec::new();
-    let half = ROAD_WIDTH * 0.5;
     let front = lot.centre + 0.5 * lot.length;
     let up = [0.0, 1.0, 0.0];
-    for s in lot.rows() {
-        let v = ((front - s) / f64::from(ROAD_MARKING_PERIOD)) as f32;
-        push_textured(
-            &mut bytes,
-            lot.local(s, -half, GUARDRAIL_DECK_Y),
-            up,
-            [0.0, v],
-        );
-        push_textured(
-            &mut bytes,
-            lot.local(s, half, GUARDRAIL_DECK_Y),
-            up,
-            [1.0, v],
-        );
-    }
-    let rows = (bytes.len() / 32 / 2) as u32;
-    for r in 0..rows - 1 {
-        // Back left, back right, front right, front left: the winding of a
-        // box's top face.
-        let (bl, br, fl, fr) = (2 * r, 2 * r + 1, 2 * r + 2, 2 * r + 3);
-        indices.extend_from_slice(&[bl, br, fr, bl, fr, fl]);
-    }
+    let rows = lot.rows_with_breaks();
+    let mut strip = |edges: &dyn Fn(f64) -> Option<(f32, f32)>| {
+        for pair in rows.windows(2) {
+            let (back, front_row) = (pair[0] + INSIDE, pair[1] - INSIDE);
+            let (Some(a), Some(b)) = (edges(back), edges(front_row)) else {
+                continue;
+            };
+            let base = (bytes.len() / 32) as u32;
+            for (s, look, (left, right)) in [(pair[0], back, a), (pair[1], front_row, b)] {
+                let v = ((front - s) / f64::from(ROAD_MARKING_PERIOD)) as f32;
+                let y = deck_y(lot.road, look);
+                for x in [left, right] {
+                    let tex = [x / ROAD_WIDTH + 0.5, v];
+                    push_textured(&mut bytes, lot.local(s, x, y), up, tex);
+                }
+            }
+            // Back left, back right, front right, front left: the winding of
+            // a box's top face.
+            let (bl, br, fl, fr) = (base, base + 1, base + 2, base + 3);
+            indices.extend_from_slice(&[bl, br, fr, bl, fr, fl]);
+        }
+    };
+    strip(&|s| Some(lanes::deck_edges(lot.road, s)));
+    // A two-way road's other carriageway, beyond its median.
+    strip(&|s| lanes::two_way(lot.road, s).map(far_carriageway));
     (bytes, indices)
 }
 
+/// The surface height of the road's deck at `s`: the freeway's, moved by
+/// however far the road has climbed or dropped there, and a hair higher on a
+/// ramp taken, whose start overlaps the deck of the road it left.
+fn deck_y(road: &Road, s: f64) -> f32 {
+    let lift = road.taken().map_or(0.0, |t| {
+        if s >= t.s && s < t.s + t.length {
+            0.012
+        } else {
+            0.0
+        }
+    });
+    GUARDRAIL_DECK_Y + road.rise(s) + lift
+}
+
+/// The edges of a two-way road's other carriageway, whose median is on
+/// `side`: beyond the median, a carriageway's width.
+fn far_carriageway(side: Side) -> (f32, f32) {
+    let sign = side.sign() as f32;
+    let (near, far) = (lanes::median_x(), lanes::far_centre() + 0.5 * ROAD_WIDTH);
+    let (a, b) = (sign * near, sign * far);
+    (a.min(b), a.max(b))
+}
+
 /// Build one lot's guardrails, one along each road edge at ±[`GUARDRAIL_X`] on
-/// the deck: two horizontal metal rails, bent along the road in short straight
-/// pieces, and posts every [`GUARDRAIL_POST_SPACING`] along the road (counted
-/// from the road's start, so they keep their spacing from one lot to the next,
-/// where an end post stands in both). Packed on the `[pos,normal,color]` layout
+/// the deck (where the road has one there, [`lanes::guardrail`]): two
+/// horizontal metal rails, bent along the road in short straight pieces, and
+/// posts every [`GUARDRAIL_POST_SPACING`] along the road (counted from the
+/// road's start, so they keep their spacing from one lot to the next, where an
+/// end post stands in both). Packed on the `[pos,normal,color]` layout
 /// (untextured pipeline).
+///
+/// With them, the deck's concrete slab under its surface, [`DECK_THICKNESS`]
+/// deep, across an interchange the piers that hold it up ([`push_piers`]),
+/// and the markings painted on it ([`push_markings`]).
 pub(crate) fn rail_geometry(lot: Lot<'_>) -> Geometry {
-    let rail_color = [0.62, 0.63, 0.66];
-    let post_color = [0.40, 0.41, 0.44];
     let mut bytes = Vec::new();
     let mut indices = Vec::new();
-    let rows: Vec<f64> = lot.rows().collect();
+    let rows = lot.rows_with_breaks();
     let spacing = f64::from(GUARDRAIL_POST_SPACING);
 
-    for sign in [-1.0f32, 1.0] {
-        let across = sign * GUARDRAIL_X;
+    // The slab: a box under the surface for each straight piece, just below it
+    // so the two never fight, a hair wider than the deck so its edge shows.
+    for pair in rows.windows(2) {
+        let (a, b) = (pair[0], pair[1]);
+        let mid = 0.5 * (a + b);
+        let (left, right) = lanes::deck_edges(lot.road, mid);
+        let across = 0.5 * (left + right);
+        let (pa, pb) = (lot.local(a, across, 0.0), lot.local(b, across, 0.0));
+        let half_len = 0.5 * ((pb[0] - pa[0]).hypot(pb[2] - pa[2]));
+        let centre = lot.local(mid, across, 0.0);
+        push_turned_box(
+            &mut bytes,
+            &mut indices,
+            [
+                centre[0],
+                deck_y(lot.road, a).min(deck_y(lot.road, b)) - 0.03 - 0.5 * DECK_THICKNESS,
+                centre[2],
+            ],
+            [
+                0.5 * (right - left) + 0.05,
+                0.5 * DECK_THICKNESS,
+                half_len + 0.01,
+            ],
+            lot.heading(mid),
+            CONCRETE,
+        );
+    }
+    push_piers(&mut bytes, &mut indices, lot);
+    push_ramp_piers(&mut bytes, &mut indices, lot);
+    push_two_way(&mut bytes, &mut indices, lot);
+
+    for side in [Side::Left, Side::Right] {
         for pair in rows.windows(2) {
             let (a, b) = (pair[0], pair[1]);
-            let mid = 0.5 * (a + b);
-            let (pa, pb) = (lot.local(a, across, 0.0), lot.local(b, across, 0.0));
-            let half_len = 0.5 * ((pb[0] - pa[0]).hypot(pb[2] - pa[2]));
-            let centre = lot.local(mid, across, 0.0);
-            for (y, half_y) in [(GUARDRAIL_H, 0.07), (GUARDRAIL_H * 0.6, 0.055)] {
-                push_turned_box(
-                    &mut bytes,
-                    &mut indices,
-                    [centre[0], GUARDRAIL_DECK_Y + y, centre[2]],
-                    [0.05, half_y, half_len],
-                    lot.heading(mid),
-                    rail_color,
-                );
+            let (Some(xa), Some(xb)) = (
+                lanes::guardrail(lot.road, a + INSIDE, side),
+                lanes::guardrail(lot.road, b - INSIDE, side),
+            ) else {
+                continue;
+            };
+            // A rail moving in or out along the road runs aslant.
+            if (xa - xb).abs() > 1.0 {
+                continue;
             }
+            let mid = 0.5 * (a + b);
+            push_rail_between(
+                &mut bytes,
+                &mut indices,
+                lot.local(a, xa, 0.0),
+                lot.local(b, xb, 0.0),
+                deck_y(lot.road, mid),
+            );
         }
         let first = (lot.back() / spacing).ceil() as i64;
         let last = ((lot.back() + lot.length) / spacing).floor() as i64;
         for post in first..=last {
             let s = post as f64 * spacing;
-            let at = lot.local(s, across, GUARDRAIL_DECK_Y + GUARDRAIL_H * 0.5);
-            push_turned_box(
+            let Some(x) = lanes::guardrail(lot.road, s, side) else {
+                continue;
+            };
+            let at = lot.local(s, x, 0.0);
+            push_post(
                 &mut bytes,
                 &mut indices,
                 at,
-                [GUARDRAIL_POST_HALF, GUARDRAIL_H * 0.5, GUARDRAIL_POST_HALF],
+                deck_y(lot.road, s),
                 lot.heading(s),
-                post_color,
             );
         }
     }
+    push_markings(&mut bytes, &mut indices, lot);
     (bytes, indices)
 }
+
+/// Guardrail metal.
+const RAIL_COLOR: [f32; 3] = [0.62, 0.63, 0.66];
+/// Guardrail posts.
+const POST_COLOR: [f32; 3] = [0.40, 0.41, 0.44];
+/// White paint, linear: the lane lines.
+const PAINT_WHITE: [f32; 3] = [0.70, 0.70, 0.63];
+/// Yellow paint, linear: the edge lines.
+const PAINT_YELLOW: [f32; 3] = [0.79, 0.46, 0.012];
+/// Width of a painted line.
+const LINE_WIDTH: f32 = 0.14;
+/// How far above its surface a road's paint lies, so the two never fight.
+const PAINT_LIFT: f32 = 0.01;
+
+/// A guardrail's two horizontal rails `half_len` either side of `centre`
+/// (its `y` ignored), standing on a deck at `base`, along heading `heading`.
+fn push_rail(
+    bytes: &mut Vec<u8>,
+    indices: &mut Vec<u32>,
+    centre: [f32; 3],
+    base: f32,
+    half_len: f32,
+    heading: f32,
+) {
+    for (y, half_y) in [(GUARDRAIL_H, 0.07), (GUARDRAIL_H * 0.6, 0.055)] {
+        push_turned_box(
+            bytes,
+            indices,
+            [centre[0], base + y, centre[2]],
+            [0.05, half_y, half_len],
+            heading,
+            RAIL_COLOR,
+        );
+    }
+}
+
+/// A run of guardrail from `from` to `to` (their `y` ignored), standing on a
+/// deck at `base`.
+fn push_rail_between(
+    bytes: &mut Vec<u8>,
+    indices: &mut Vec<u32>,
+    from: [f32; 3],
+    to: [f32; 3],
+    base: f32,
+) {
+    let (dx, dz) = (to[0] - from[0], to[2] - from[2]);
+    let centre = [0.5 * (from[0] + to[0]), 0.0, 0.5 * (from[2] + to[2])];
+    // Turned so its length runs from one end to the other.
+    let heading = (-dx).atan2(dz);
+    push_rail(bytes, indices, centre, base, 0.5 * dx.hypot(dz), heading);
+}
+
+/// A guardrail post at `at` (its `y` ignored), standing on a deck at `base`.
+fn push_post(bytes: &mut Vec<u8>, indices: &mut Vec<u32>, at: [f32; 3], base: f32, heading: f32) {
+    push_turned_box(
+        bytes,
+        indices,
+        [at[0], base + GUARDRAIL_H * 0.5, at[2]],
+        [GUARDRAIL_POST_HALF, GUARDRAIL_H * 0.5, GUARDRAIL_POST_HALF],
+        heading,
+        POST_COLOR,
+    );
+}
+
+/// Append one flat quad facing up, its corners back left, back right, front
+/// right, front left, in `color` (`[pos,normal,color]` layout).
+fn push_flat_quad(
+    bytes: &mut Vec<u8>,
+    indices: &mut Vec<u32>,
+    corners: [[f32; 3]; 4],
+    color: [f32; 3],
+) {
+    push_quad(bytes, indices, corners, [0.0, 1.0, 0.0], color);
+}
+
+/// A quad of `color` with the normal `normal`, its corners in order around it.
+fn push_quad(
+    bytes: &mut Vec<u8>,
+    indices: &mut Vec<u32>,
+    corners: [[f32; 3]; 4],
+    normal: [f32; 3],
+    color: [f32; 3],
+) {
+    let base = (bytes.len() / 36) as u32;
+    for corner in corners {
+        for f in corner.into_iter().chain(normal).chain(color) {
+            bytes.extend_from_slice(&f.to_ne_bytes());
+        }
+    }
+    indices.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
+}
+
+/// A flat quad of `color`, its corners in order around it, facing whichever
+/// way of its two is toward `toward`.
+fn push_face(geometry: &mut Geometry, corners: [[f32; 3]; 4], toward: [f32; 3], color: [f32; 3]) {
+    let [a, b, c, _] = corners.map(Vec3::from);
+    let normal = (b - a).cross(c - a).normalize_or_zero();
+    let normal = if normal.dot(Vec3::from(toward)) < 0.0 {
+        -normal
+    } else {
+        normal
+    };
+    push_quad(
+        &mut geometry.0,
+        &mut geometry.1,
+        corners,
+        normal.into(),
+        color,
+    );
+}
+
+/// How a painted line runs: solid, or in dashes.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Paint {
+    /// Unbroken.
+    Solid,
+    /// Dashes `on` long every `period`, counted from the road's start.
+    Dashed { period: f64, on: f64 },
+}
+
+impl Paint {
+    /// The lane lines: a dash every [`ROAD_MARKING_PERIOD`].
+    const LANE: Self = Self::Dashed {
+        period: ROAD_MARKING_PERIOD as f64,
+        on: 0.72,
+    };
+    /// The line beside an exit-only lane: short dashes close together.
+    const EXIT_ONLY: Self = Self::Dashed {
+        period: 1.0,
+        on: 0.45,
+    };
+
+    /// The painted stretches of it from `a` to `b` along whatever it is
+    /// painted along.
+    fn spans(self, a: f64, b: f64) -> Vec<(f64, f64)> {
+        match self {
+            Self::Solid => vec![(a, b)],
+            Self::Dashed { period, on } => {
+                let mut spans = Vec::new();
+                let mut k = (a / period).floor();
+                while k * period < b {
+                    let (from, to) = ((k * period).max(a), (k * period + on).min(b));
+                    if to > from {
+                        spans.push((from, to));
+                    }
+                    k += 1.0;
+                }
+                spans
+            }
+        }
+    }
+}
+
+/// The lines painted on one lot of road: a yellow line along each edge of
+/// its lanes, and a dashed white one between each two, or a line of short
+/// dashes beside an exit-only lane ([`lanes::painted`]).
+fn push_markings(bytes: &mut Vec<u8>, indices: &mut Vec<u32>, lot: Lot<'_>) {
+    let rows = lot.rows_with_breaks();
+    let half = 0.5 * LINE_WIDTH;
+    for pair in rows.windows(2) {
+        let (a, b) = (pair[0], pair[1]);
+        let (painted, exit_only) = lanes::painted(lot.road, 0.5 * (a + b));
+        let Some(first) = painted.iter().position(|p| *p) else {
+            continue;
+        };
+        let last = painted.iter().rposition(|p| *p).unwrap_or(first);
+        let line_x = |boundary: usize| (boundary as f32 - 0.5 * LANES as f32) * LANE_WIDTH;
+        let mut lines = vec![
+            (line_x(first), Paint::Solid, PAINT_YELLOW),
+            (line_x(last + 1), Paint::Solid, PAINT_YELLOW),
+        ];
+        for boundary in first + 1..=last {
+            let paint = if exit_only.is_some_and(|l| l == boundary || l + 1 == boundary) {
+                Paint::EXIT_ONLY
+            } else {
+                Paint::LANE
+            };
+            lines.push((line_x(boundary), paint, PAINT_WHITE));
+        }
+        for (x, paint, color) in lines {
+            for (from, to) in paint.spans(a, b) {
+                push_flat_quad(
+                    bytes,
+                    indices,
+                    [
+                        lot.local(from, x - half, deck_y(lot.road, from) + PAINT_LIFT),
+                        lot.local(from, x + half, deck_y(lot.road, from) + PAINT_LIFT),
+                        lot.local(to, x + half, deck_y(lot.road, to) + PAINT_LIFT),
+                        lot.local(to, x - half, deck_y(lot.road, to) + PAINT_LIFT),
+                    ],
+                    color,
+                );
+            }
+        }
+    }
+}
+
+/// The piers under a ramp taken, in `lot`: one under its lane every
+/// [`RAMP_PIER_SPACING`] while it stands clear of the ground.
+fn push_ramp_piers(bytes: &mut Vec<u8>, indices: &mut Vec<u32>, lot: Lot<'_>) {
+    let Some(t) = lot.road.taken() else {
+        return;
+    };
+    let lane = t.side.sign() as f32 * LANE_WIDTH;
+    let first = ((lot.back() - t.s) / RAMP_PIER_SPACING).ceil().max(1.0) as i64;
+    let last = ((lot.back() + lot.length - t.s) / RAMP_PIER_SPACING).floor() as i64;
+    for n in first..=last {
+        let s = t.s + n as f64 * RAMP_PIER_SPACING;
+        if s - t.s >= t.length || !lot.holds(s) {
+            continue;
+        }
+        let bottom = deck_y(lot.road, s) - 0.02 - DECK_THICKNESS;
+        if bottom - GROUND_Y < 1.5 {
+            continue;
+        }
+        let column = 0.5 * (bottom - GROUND_Y);
+        let at = lot.local(s, lane, GROUND_Y + column);
+        push_turned_box(
+            bytes,
+            indices,
+            at,
+            [0.5, column, 0.5],
+            lot.heading(s),
+            CONCRETE,
+        );
+    }
+}
+
+/// A two-way road's median and other carriageway, in `lot`: the median
+/// barrier, the barrier along the other carriageway's outer edge, and its
+/// paint.
+fn push_two_way(bytes: &mut Vec<u8>, indices: &mut Vec<u32>, lot: Lot<'_>) {
+    let rows: Vec<f64> = lot.rows().collect();
+    let w = 0.5 * LINE_WIDTH;
+    for pair in rows.windows(2) {
+        let (a, b) = (pair[0], pair[1]);
+        let mid = 0.5 * (a + b);
+        let (Some(side), Some(_)) = (lanes::two_way(lot.road, a), lanes::two_way(lot.road, b))
+        else {
+            continue;
+        };
+        let sign = side.sign() as f32;
+        let y = deck_y(lot.road, mid);
+        let (pa, pb) = (lot.local(a, 0.0, 0.0), lot.local(b, 0.0, 0.0));
+        let half_len = 0.5 * ((pb[0] - pa[0]).hypot(pb[2] - pa[2])) + 0.01;
+        // The median barrier, and the other carriageway's guardrail along its
+        // outer edge, as the road's own runs along its.
+        let c = lot.local(mid, sign * lanes::median_x(), 0.0);
+        push_turned_box(
+            bytes,
+            indices,
+            [c[0], y + 0.45, c[2]],
+            [0.3, 0.45, half_len],
+            lot.heading(mid),
+            CONCRETE,
+        );
+        let centre = sign * lanes::far_centre();
+        let rail = centre + sign * GUARDRAIL_X;
+        let c = lot.local(mid, rail, 0.0);
+        push_rail(bytes, indices, c, y, half_len - 0.01, lot.heading(mid));
+        let lines = [
+            (centre - 4.5, Paint::Solid, PAINT_YELLOW),
+            (centre + 4.5, Paint::Solid, PAINT_YELLOW),
+            (centre - 1.5, Paint::LANE, PAINT_WHITE),
+            (centre + 1.5, Paint::LANE, PAINT_WHITE),
+        ];
+        for (x, paint, color) in lines {
+            for (from, to) in paint.spans(a, b) {
+                push_flat_quad(
+                    bytes,
+                    indices,
+                    [
+                        lot.local(from, x - w, y + PAINT_LIFT),
+                        lot.local(from, x + w, y + PAINT_LIFT),
+                        lot.local(to, x + w, y + PAINT_LIFT),
+                        lot.local(to, x - w, y + PAINT_LIFT),
+                    ],
+                    color,
+                );
+            }
+        }
+    }
+    // The other carriageway's guardrail posts.
+    let spacing = f64::from(GUARDRAIL_POST_SPACING);
+    let first = (lot.back() / spacing).ceil() as i64;
+    let last = ((lot.back() + lot.length) / spacing).floor() as i64;
+    for post in first..=last {
+        let s = post as f64 * spacing;
+        let Some(side) = lanes::two_way(lot.road, s) else {
+            continue;
+        };
+        let sign = side.sign() as f32;
+        let x = sign * (lanes::far_centre() + GUARDRAIL_X);
+        let at = lot.local(s, x, 0.0);
+        push_post(bytes, indices, at, deck_y(lot.road, s), lot.heading(s));
+    }
+}
+
+/// The piers across an interchange in `lot`: one under the deck every
+/// [`PIER_SPACING`] along the road within [`INTERCHANGE_OPEN`] of a crossing,
+/// standing on the ground with a cap beam under the slab, but none on the
+/// crossing road but one in its median, right under the road's centreline.
+fn push_piers(bytes: &mut Vec<u8>, indices: &mut Vec<u32>, lot: Lot<'_>) {
+    // Only a deck over a road below stands on piers there.
+    let Some(crossing) = lot
+        .road
+        .crossing_near(lot.centre, f64::from(INTERCHANGE_OPEN) + lot.length)
+        .copied()
+        .filter(|c| !c.kind.above())
+    else {
+        return;
+    };
+    let spacing = f64::from(PIER_SPACING);
+    let road_half = f64::from(lanes::median_x() + 0.5 * ROAD_WIDTH) + 1.0;
+    let open = f64::from(INTERCHANGE_OPEN);
+    let mut at: Vec<f64> = Vec::new();
+    let first = ((crossing.s - open) / spacing).ceil() as i64;
+    let last = ((crossing.s + open) / spacing).floor() as i64;
+    for n in first..=last {
+        let s = n as f64 * spacing;
+        if (s - crossing.s).abs() > road_half {
+            at.push(s);
+        }
+    }
+    at.push(crossing.s);
+    let bottom = GUARDRAIL_DECK_Y - 0.02 - DECK_THICKNESS;
+    for s in at.into_iter().filter(|s| lot.holds(*s)) {
+        let heading = lot.heading(s);
+        let column = 0.5 * (bottom - GROUND_Y);
+        let foot = lot.local(s, 0.0, GROUND_Y + column);
+        push_turned_box(
+            bytes,
+            indices,
+            foot,
+            [PIER_HALF, column, PIER_HALF],
+            heading,
+            CONCRETE,
+        );
+        let cap = lot.local(s, 0.0, bottom - 0.4);
+        push_turned_box(
+            bytes,
+            indices,
+            cap,
+            [0.5 * ROAD_WIDTH - 1.2, 0.4, PIER_HALF + 0.1],
+            heading,
+            CONCRETE,
+        );
+    }
+}
+
+/// The crossing road at `crossing`, square to the road, out to
+/// [`CROSSING_REACH`] each way (on the ramps' side only to `cut`, where a road
+/// taken off the exit carries it on). Under the freeway it is on the ground,
+/// through a cut in the hills: two-way, a carriageway either side of a median
+/// barrier, or one-way, one carriageway beside where a median would stand.
+/// Over a road on the ground it is one carriageway on a deck at the freeway's
+/// level. As textured geometry its asphalt; as vertex-coloured geometry its
+/// paint, the barriers or guardrails along its edges (open where the ramps
+/// merge in and leave), and on a deck its slab and piers. Laid out in the
+/// interchange's frame ([`lanes::frame`]): the crossing road runs across the
+/// road, `x`, its carriageways either side of `u = 0`.
+pub(crate) fn crossing_geometry(
+    lot: Lot<'_>,
+    crossing: &Crossing,
+    cut: Option<f64>,
+) -> (Geometry, Geometry) {
+    let road = lot.road;
+    let at = |u: f64, x: f64, y: f32| lot.relative(lanes::frame(road, crossing, u, x), y);
+    let heading = (road.heading(crossing.s) + std::f64::consts::FRAC_PI_2) as f32;
+    let reach = f64::from(CROSSING_REACH);
+    // A road below runs on the ground; one above on a deck at the freeway's
+    // level.
+    let above = crossing.kind.above();
+    let y = if above {
+        GUARDRAIL_DECK_Y
+    } else {
+        lanes::crossing_y()
+    };
+    let up = [0.0, 1.0, 0.0];
+    let half = f64::from(0.5 * ROAD_WIDTH);
+    let middle = f64::from(lanes::median_x());
+    // A road below is two-way, its carriageways either side of its median;
+    // one above is one-way, the carriageway its ramp joins or leaves.
+    let centres = match crossing.kind {
+        Kind::Below => vec![-middle, middle],
+        Kind::BelowExit | Kind::AboveExit => vec![-middle],
+        Kind::BelowEntrance | Kind::AboveEntrance => vec![middle],
+    };
+
+    // Where along `x` it runs: out to its reach each way, but on the ramps'
+    // side only to `cut`, if it is cut there (where a road taken off the
+    // exit carries it on).
+    let sign = crossing.side.sign();
+    let cut = cut.unwrap_or(reach);
+    let (from_x, to_x) = if sign > 0.0 {
+        (-reach, cut)
+    } else {
+        (-cut, reach)
+    };
+    let clamp = |(lo, hi): (f64, f64)| (lo.max(from_x), hi.min(to_x));
+
+    // Beside its ramp, short of its level, a road above is only as wide as
+    // its two lanes, out to the ramp's deck ([`lanes::BESIDE_RAMP`] at the
+    // nearest), so the ramp never runs under it; from where the ramp joins it
+    // as its outer lane, all three. A road below is two lanes wide, as the
+    // freeway is past an exit, until the nose of the gore where its ramp,
+    // landed, meets it; from there out to the ramp's lane, which it merges
+    // into as the freeway's ramps do, and from where the ramp joins it, all
+    // three. How far out from its centre its outer edge is, `x` along it:
+    let shape = lanes::shape();
+    let joined = shape.at(shape.length).x;
+    let merge = shape.at(shape.landed(false)).x;
+    let narrow = half - f64::from(LANE_WIDTH);
+    let beside = beside_ramp(crossing, centres[0]);
+    let merging = merging_ramp(crossing);
+    let outer_edge = |x: f64| {
+        if above {
+            return deck_edge(&beside, sign * x, joined, half);
+        }
+        let xs = sign * x;
+        if xs >= joined {
+            half
+        } else if xs >= merge {
+            along_polyline(&merging, xs).max(narrow)
+        } else {
+            narrow
+        }
+    };
+    // Above, where its outer guardrail is open, as `x` runs: from where its
+    // ramp's deck comes up to it to where the ramp joins it.
+    let open_from = match beside
+        .iter()
+        .position(|b| b.1 < f64::from(GUARDRAIL_X) + 0.1)
+    {
+        Some(0) => beside[0].0,
+        Some(i) => {
+            let (a, b) = (beside[i - 1], beside[i]);
+            let limit = f64::from(GUARDRAIL_X) + 0.1;
+            a.0 + (b.0 - a.0) * ((a.1 - limit) / (a.1 - b.1).max(1e-9))
+        }
+        None => joined,
+    };
+    let (lo, hi) = if sign > 0.0 {
+        (open_from, joined)
+    } else {
+        (-joined, -open_from)
+    };
+    // Its rows across, every 2 along `x`, and two at each place its width
+    // steps: where its ramp joins it, and below, at its gore's nose.
+    let mut steps = vec![sign * joined];
+    if !above {
+        steps.push(sign * merge);
+    }
+    steps.sort_by(f64::total_cmp);
+    let count = ((to_x - from_x) / 2.0).round().max(1.0) as u32;
+    let mut rows: Vec<(f64, f64)> = Vec::new();
+    for r in 0..=count {
+        let x = from_x + (to_x - from_x) * f64::from(r) / f64::from(count);
+        if let Some(&(last, _)) = rows.last() {
+            for &step in steps.iter().filter(|step| last < **step && x > **step) {
+                rows.push((step, outer_edge(step - 1e-6)));
+                rows.push((step, outer_edge(step + 1e-6)));
+            }
+        }
+        rows.push((x, outer_edge(x)));
+    }
+
+    let mut deck = (Vec::new(), Vec::new());
+    let mut concrete = (Vec::new(), Vec::new());
+    for &centre in &centres {
+        let g = centre.signum();
+        let first = (deck.0.len() / 32) as u32;
+        for &(x, outer) in &rows {
+            let v = (x / f64::from(ROAD_MARKING_PERIOD)) as f32;
+            // Along `+x`, its left is forward (`+u`); its outer edge is away
+            // from `u = 0`.
+            let (plus, minus) = if g > 0.0 {
+                (outer, half)
+            } else {
+                (half, outer)
+            };
+            for edge in [plus, -minus] {
+                let tex = [(edge / f64::from(ROAD_WIDTH)) as f32 + 0.5, v];
+                push_textured(&mut deck.0, at(centre + edge, x, y), up, tex);
+            }
+        }
+        for r in 0..rows.len() as u32 - 1 {
+            let (bl, br, fl, fr) = (
+                first + 2 * r,
+                first + 2 * r + 1,
+                first + 2 * r + 2,
+                first + 2 * r + 3,
+            );
+            deck.1.extend_from_slice(&[bl, br, fr, bl, fr, fl]);
+        }
+        // Its paint: yellow edges, dashed white lane lines, along `x`. Two
+        // lanes near the freeway; past where the exit ramp joins as its
+        // outer lane, on the ramps' side, three.
+        let (two, three) = if sign > 0.0 {
+            ((-reach, joined), (joined, reach))
+        } else {
+            ((-joined, reach), (-reach, -joined))
+        };
+        let lines = [
+            (centre - g * 4.5, Paint::Solid, PAINT_YELLOW, two),
+            (centre + g * 1.5, Paint::Solid, PAINT_YELLOW, two),
+            (centre - g * 1.5, Paint::LANE, PAINT_WHITE, two),
+            (centre - 4.5, Paint::Solid, PAINT_YELLOW, three),
+            (centre + 4.5, Paint::Solid, PAINT_YELLOW, three),
+            (centre - 1.5, Paint::LANE, PAINT_WHITE, three),
+            (centre + 1.5, Paint::LANE, PAINT_WHITE, three),
+        ];
+        let w = f64::from(0.5 * LINE_WIDTH);
+        for (u, paint, color, range) in lines {
+            let (lo, hi) = clamp(range);
+            for (from, to) in paint.spans(lo, hi) {
+                push_flat_quad(
+                    &mut concrete.0,
+                    &mut concrete.1,
+                    [
+                        at(u + w, from, y + PAINT_LIFT),
+                        at(u - w, from, y + PAINT_LIFT),
+                        at(u - w, to, y + PAINT_LIFT),
+                        at(u + w, to, y + PAINT_LIFT),
+                    ],
+                    color,
+                );
+            }
+        }
+    }
+
+    // Along its edges, a guardrail, as along the roads it leads to: each
+    // side of a one-way road, and along a two-way road's outer edges, its
+    // median a concrete barrier. Out along `x` on the ramps' side, the
+    // outer one is open where a ramp runs along the carriageway: above,
+    // from where the ramp's deck comes up to it; below, from the gore's
+    // nose, the rail along the two lanes there meeting the ramp's inner rail
+    // at the crash cushion. Each as `(u, from, to)` along `x`.
+    let span = |a: f64, b: f64| if sign > 0.0 { (a, b) } else { (-b, -a) };
+    let inf = f64::INFINITY;
+    let guardrails: Vec<(f64, f64, f64)> = if crossing.kind.two_way() {
+        let (from, to) = clamp((-reach, reach));
+        push_turned_box(
+            &mut concrete.0,
+            &mut concrete.1,
+            at(0.0, 0.5 * (from + to), y + 0.45),
+            [0.3, 0.45, (0.5 * (to - from)) as f32],
+            heading,
+            CONCRETE,
+        );
+        Vec::new()
+    } else {
+        let centre = centres[0];
+        let g = centre.signum();
+        vec![(centre - g * f64::from(GUARDRAIL_X), -inf, inf)]
+    }
+    .into_iter()
+    .chain(centres.iter().flat_map(|&centre| {
+        let g = centre.signum();
+        let (full, in_by_a_lane) = (
+            centre + g * f64::from(GUARDRAIL_X),
+            centre + g * f64::from(GUARDRAIL_X - LANE_WIDTH),
+        );
+        let ((a, b), (c, d)) = if above {
+            ((-inf, lo), (hi, inf))
+        } else {
+            (span(-inf, merge), span(joined, inf))
+        };
+        let near = if above { full } else { in_by_a_lane };
+        [(near, a, b), (full, c, d)]
+    }))
+    .collect();
+    let mut rail = |u: f64, from: f64, to: f64| {
+        let (from, to) = clamp((from, to));
+        if to <= from {
+            return;
+        }
+        let pieces = ((to - from) / 6.0).ceil().max(1.0);
+        let half_len = (0.5 * (to - from) / pieces) as f32;
+        for i in 0..pieces as u32 {
+            let mid = from + (to - from) * (f64::from(i) + 0.5) / pieces;
+            push_rail(
+                &mut concrete.0,
+                &mut concrete.1,
+                at(u, mid, 0.0),
+                y,
+                half_len,
+                heading,
+            );
+        }
+    };
+    for &(u, from, to) in &guardrails {
+        rail(u, from, to);
+    }
+    // Below, a crash cushion at the nose of each gore where a ramp meets a
+    // carriageway, between the edge of its two lanes and the ramp's deck:
+    // the exit's on the near one, the entrance's on the far.
+    if !above {
+        for &centre in &centres {
+            let g = centre.signum();
+            let (ramp, t) = if g < 0.0 {
+                (Ramp::Exit, shape.landed(false))
+            } else {
+                (Ramp::Entrance, shape.length - shape.landed(false))
+            };
+            let nose = lanes::ramp_point(ramp, crossing.side, false, t);
+            let edge = narrow;
+            let ramp_edge = g * (nose.u - centre) - f64::from(RAMP_HALF) * nose.phi.sin().abs();
+            if !(from_x..=to_x).contains(&nose.x) {
+                continue;
+            }
+            push_turned_box(
+                &mut concrete.0,
+                &mut concrete.1,
+                at(centre + g * 0.5 * (edge + ramp_edge), nose.x, y + 0.4),
+                [(0.5 * (ramp_edge - edge)) as f32, 0.4, 1.0],
+                heading,
+                CUSHION_COLOR,
+            );
+        }
+    }
+    let mut x = (from_x / 2.0).ceil() * 2.0;
+    while x <= to_x {
+        for &(u, from, to) in &guardrails {
+            if (from..=to).contains(&x) {
+                push_post(&mut concrete.0, &mut concrete.1, at(u, x, 0.0), y, heading);
+            }
+        }
+        x += 2.0;
+    }
+    if !above {
+        return (deck, concrete);
+    }
+
+    // On a deck, its slab, under its deck's edges wherever they are, and
+    // piers down to the ground, but none on the road it crosses.
+    let centre = centres[0];
+    let g = centre.signum();
+    let (top, bottom) = (y - 0.005, y - 0.02 - DECK_THICKNESS);
+    let corner = |x: f64, out: f64, h: f32| at(centre + g * out, x, h);
+    let along = |x: f64| {
+        let (a, b) = (at(centre, x, y), at(centre, x + 1.0, y));
+        [b[0] - a[0], 0.0, b[2] - a[2]]
+    };
+    let outward = |x: f64| {
+        let (a, b) = (at(centre, x, y), at(centre + g, x, y));
+        [b[0] - a[0], 0.0, b[2] - a[2]]
+    };
+    let back = |v: [f32; 3]| [-v[0], -v[1], -v[2]];
+    for pair in rows.windows(2) {
+        let ((x0, e0), (x1, e1)) = (pair[0], pair[1]);
+        if x1 - x0 < 1e-9 {
+            // Where its width steps: a face across the step.
+            let toward = if e1 > e0 { along(x0) } else { back(along(x0)) };
+            push_face(
+                &mut concrete,
+                [
+                    corner(x0, e0, top),
+                    corner(x0, e1, top),
+                    corner(x0, e1, bottom),
+                    corner(x0, e0, bottom),
+                ],
+                toward,
+                CONCRETE,
+            );
+            continue;
+        }
+        let faces = [
+            (
+                [
+                    corner(x0, e0, bottom),
+                    corner(x0, -half, bottom),
+                    corner(x1, -half, bottom),
+                    corner(x1, e1, bottom),
+                ],
+                [0.0, -1.0, 0.0],
+            ),
+            (
+                [
+                    corner(x0, e0, top),
+                    corner(x0, e0, bottom),
+                    corner(x1, e1, bottom),
+                    corner(x1, e1, top),
+                ],
+                outward(x0),
+            ),
+            (
+                [
+                    corner(x0, -half, top),
+                    corner(x0, -half, bottom),
+                    corner(x1, -half, bottom),
+                    corner(x1, -half, top),
+                ],
+                back(outward(x0)),
+            ),
+        ];
+        for (corners, toward) in faces {
+            push_face(&mut concrete, corners, toward, CONCRETE);
+        }
+    }
+    // Its ends.
+    for (&(x, e), toward) in [
+        (rows.first(), back(along(from_x))),
+        (rows.last(), along(to_x)),
+    ]
+    .iter()
+    .filter_map(|(row, toward)| row.map(|row| (row, *toward)))
+    {
+        push_face(
+            &mut concrete,
+            [
+                corner(x, e, top),
+                corner(x, -half, top),
+                corner(x, -half, bottom),
+                corner(x, e, bottom),
+            ],
+            toward,
+            CONCRETE,
+        );
+    }
+    let mut x = (from_x / OVERPASS_PIER_SPACING).ceil() * OVERPASS_PIER_SPACING;
+    while x <= to_x {
+        if x.abs() > OVERPASS_CLEAR {
+            let column = 0.5 * (bottom - GROUND_Y);
+            push_turned_box(
+                &mut concrete.0,
+                &mut concrete.1,
+                at(centre, x, GROUND_Y + column),
+                [PIER_HALF, column, PIER_HALF],
+                heading,
+                CONCRETE,
+            );
+        }
+        x += OVERPASS_PIER_SPACING;
+    }
+    (deck, concrete)
+}
+
+/// How far out from its carriageway's centre the outer edge of a crossing
+/// road's deck is, `xs` out along it on its ramps' side: its full `half`
+/// width, but beside its ramp ([`beside_ramp`]), short of where the ramp
+/// joins it (`joined` out), only out to the ramp's deck, and never inside its
+/// two lanes ([`lanes::BESIDE_RAMP`]).
+fn deck_edge(beside: &[(f64, f64)], xs: f64, joined: f64, half: f64) -> f64 {
+    let Some(first) = beside.first() else {
+        return half;
+    };
+    if xs < first.0 || xs >= joined {
+        return half;
+    }
+    let i = beside
+        .partition_point(|b| b.0 <= xs)
+        .clamp(1, beside.len() - 1);
+    let (a, b) = (beside[i - 1], beside[i]);
+    let f = ((xs - a.0) / (b.0 - a.0).max(1e-9)).clamp(0.0, 1.0);
+    (a.1 + (b.1 - a.1) * f).clamp(lanes::BESIDE_RAMP, half)
+}
+
+/// Where the ramp down to a crossing road below merges into its carriageway,
+/// from the nose of the gore where they meet to where it joins as its outer
+/// lane: how far out from the carriageway's centre the ramp's lane's centre
+/// is, every unit along the ramp, by how far out along the crossing road it
+/// is on the ramps' side, in order out. Nothing for a road above.
+fn merging_ramp(crossing: &Crossing) -> Vec<(f64, f64)> {
+    if crossing.kind.above() {
+        return Vec::new();
+    }
+    let shape = lanes::shape();
+    let end = shape.centre(shape.length);
+    let from = shape.landed(false);
+    let steps = (shape.length - from).ceil() as u32;
+    (0..=steps)
+        .map(|i| {
+            let p = shape.at((from + f64::from(i)).min(shape.length));
+            (p.x, end.u - p.u)
+        })
+        .collect()
+}
+
+/// The value `xs` along a polyline of `(along, value)` points in order
+/// along: its ends' values beyond them.
+fn along_polyline(points: &[(f64, f64)], xs: f64) -> f64 {
+    let Some(first) = points.first() else {
+        return 0.0;
+    };
+    if points.len() == 1 || xs <= first.0 {
+        return first.1;
+    }
+    let i = points
+        .partition_point(|p| p.0 <= xs)
+        .clamp(1, points.len() - 1);
+    let (a, b) = (points[i - 1], points[i]);
+    let f = ((xs - a.0) / (b.0 - a.0).max(1e-9)).clamp(0.0, 1.0);
+    a.1 + (b.1 - a.1) * f
+}
+
+/// Where the ramp of a crossing road above runs beside its carriageway,
+/// centred `centre` across from the interchange: how far out from that centre
+/// the ramp's deck's inner edge is, every unit along the ramp, by how far out
+/// along the crossing road it is on the ramps' side, in order out. Nothing for
+/// a road below, whose ramps run above it.
+fn beside_ramp(crossing: &Crossing, centre: f64) -> Vec<(f64, f64)> {
+    let ramp = match crossing.kind {
+        Kind::Below | Kind::BelowExit | Kind::BelowEntrance => return Vec::new(),
+        Kind::AboveExit => Ramp::Exit,
+        Kind::AboveEntrance => Ramp::Entrance,
+    };
+    let shape = lanes::shape();
+    let side = crossing.side;
+    let sign = side.sign();
+    let g = centre.signum();
+    let across = -sign * f64::from(RAMP_HALF);
+    let steps = shape.length.ceil() as u32;
+    let mut beside: Vec<(f64, f64)> = (0..=steps)
+        .map(|i| {
+            let p = lanes::ramp_point(ramp, side, true, f64::from(i).min(shape.length));
+            let right = p.right();
+            (
+                sign * (p.x + right.y * across),
+                g * (p.u + right.x * across - centre),
+            )
+        })
+        .collect();
+    beside.sort_by(|a, b| a.0.total_cmp(&b.0));
+    beside
+}
+
+/// Spacing of the piers under a crossing road above, along it.
+const OVERPASS_PIER_SPACING: f64 = 18.0;
+/// How far either side of the road it crosses a crossing road above has no
+/// piers: past both of a two-way road's carriageways and its walls.
+const OVERPASS_CLEAR: f64 = 21.0;
+
+/// Thickness of a ramp's slab.
+const RAMP_SLAB: f32 = 0.8;
+/// Spacing of a ramp's piers along it.
+const RAMP_PIER_SPACING: f64 = 12.0;
+/// The crash cushion at a gore's nose.
+const CUSHION_COLOR: [f32; 3] = [0.85, 0.62, 0.05];
+
+/// One `ramp` of the interchange at `crossing` ([`lanes::ramp_point`]): its
+/// deck (textured, lifted a hair above the road's where they overlap), and as
+/// vertex-coloured geometry its paint, guardrails, slab and piers, and the
+/// crash cushion at its gore's nose.
+pub(crate) fn ramp_geometry(lot: Lot<'_>, crossing: &Crossing, ramp: Ramp) -> (Geometry, Geometry) {
+    let road = lot.road;
+    let shape = lanes::shape();
+    let side = crossing.side;
+    let sign = side.sign();
+    let above = crossing.kind.above();
+    let theta = road.heading(crossing.s);
+    let at = |u: f64, x: f64, y: f32| lot.relative(lanes::frame(road, crossing, u, x), y);
+    // `te`: how far along the exit's shape a point `t` along this ramp is.
+    let te = |t: f64| match ramp {
+        Ramp::Exit => t,
+        Ramp::Entrance => shape.length - t,
+    };
+    // The inner side faces the road, and at the bottom the crossing road.
+    let inner = -sign;
+    // How far its deck reaches either side of its lane's centre, as `across`
+    // runs (to its right), and where its inner guardrail stands.
+    let edges = |t: f64| {
+        let (inside, _) = lanes::ramp_inside(te(t), above);
+        let (inside, outside) = (f64::from(inside), f64::from(RAMP_HALF));
+        if inner < 0.0 {
+            (-inside, outside)
+        } else {
+            (-outside, inside)
+        }
+    };
+    let inner_rail = |t: f64| f64::from(lanes::ramp_inside(te(t), above).1);
+    let up = [0.0, 1.0, 0.0];
+    let lift = 0.012;
+
+    let mut deck = (Vec::new(), Vec::new());
+    let mut colored = (Vec::new(), Vec::new());
+    let steps = shape.length.ceil() as u32;
+    let ts: Vec<f64> = (0..=steps)
+        .map(|i| (f64::from(i)).min(shape.length))
+        .collect();
+    for &t in &ts {
+        let p = lanes::ramp_point(ramp, side, above, t);
+        let right = p.right();
+        let (left_edge, right_edge) = edges(t);
+        let v = (t / f64::from(ROAD_MARKING_PERIOD)) as f32;
+        for edge in [left_edge, right_edge] {
+            let (u, x) = (p.u + right.x * edge, p.x + right.y * edge);
+            let tex = [(edge / f64::from(ROAD_WIDTH)) as f32 + 0.5, v];
+            push_textured(&mut deck.0, at(u, x, p.y + lift), up, tex);
+        }
+    }
+    for r in 0..steps {
+        let (bl, br, fl, fr) = (2 * r, 2 * r + 1, 2 * r + 2, 2 * r + 3);
+        deck.1.extend_from_slice(&[bl, br, fr, bl, fr, fl]);
+    }
+
+    let heading_at = |p: &lanes::RampPoint| (theta + p.phi) as f32;
+    let point = |t: f64, across: f64, dy: f32| {
+        let p = lanes::ramp_point(ramp, side, above, t);
+        let right = p.right();
+        at(
+            p.u + right.x * across,
+            p.x + right.y * across,
+            p.y + lift + dy,
+        )
+    };
+    let ground = GROUND_Y;
+    let landed = shape.length;
+    // Its inner rail stops beside the crossing road's carriageway: at the
+    // nose of the gore where it meets a road below, landed; beside a road
+    // above, short of where it joins it.
+    let joins = shape.joins(above);
+    // Its lines run on to where it is a lane of a road below, as they do
+    // from where it left the road; beside a road above, they stop with its
+    // inner rail.
+    let painted = if above { joins } else { shape.length - 3.0 };
+    for pair in ts.windows(2) {
+        let (a, b) = (pair[0], pair[1]);
+        let mid = 0.5 * (a + b);
+        let p = lanes::ramp_point(ramp, side, above, mid);
+        let (ea, eb, em) = (te(a), te(b), te(mid));
+        let half_len = (0.5 * (b - a)) as f32 + 0.01;
+        // Paint: yellow along both edges of its lane.
+        if (3.0..painted).contains(&em) {
+            for across in [-1.5, 1.5] {
+                let w = f64::from(0.5 * LINE_WIDTH);
+                push_flat_quad(
+                    &mut colored.0,
+                    &mut colored.1,
+                    [
+                        point(a, across - w, PAINT_LIFT),
+                        point(a, across + w, PAINT_LIFT),
+                        point(b, across + w, PAINT_LIFT),
+                        point(b, across - w, PAINT_LIFT),
+                    ],
+                    PAINT_YELLOW,
+                );
+            }
+        }
+        // Rails: the outer from the start down to where it merges; the inner
+        // from the gore's nose to where it lands beside the crossing road.
+        let rail_at = |rail_side: f64, t: f64| {
+            if rail_side == inner {
+                inner * inner_rail(t)
+            } else {
+                rail_side * f64::from(RAMP_RAIL)
+            }
+        };
+        for (rail_side, from, to) in [(-inner, 0.0, landed), (inner, shape.nose, joins)] {
+            if ea.min(eb) >= from && ea.max(eb) <= to {
+                push_rail_between(
+                    &mut colored.0,
+                    &mut colored.1,
+                    point(a, rail_at(rail_side, a), 0.0),
+                    point(b, rail_at(rail_side, b), 0.0),
+                    p.y + lift,
+                );
+            }
+        }
+        // Under its deck: its slab, where it stands clear of the ground, and
+        // lower down, solid to the road under it.
+        let fall = (lanes::ramp_point(ramp, side, above, a).y
+            - lanes::ramp_point(ramp, side, above, b).y)
+            .abs();
+        let top = -0.03 - 0.5 * fall;
+        let (left_edge, right_edge) = edges(mid);
+        let (across, half_w) = (
+            0.5 * (left_edge + right_edge),
+            (0.5 * (right_edge - left_edge)) as f32 + 0.05,
+        );
+        let depth = if p.y - RAMP_SLAB > ground + 0.2 {
+            RAMP_SLAB
+        } else {
+            p.y + lift + top - (lanes::crossing_y() - 0.02)
+        };
+        if em < shape.length && depth > 0.05 {
+            push_turned_box(
+                &mut colored.0,
+                &mut colored.1,
+                point(mid, across, top - 0.5 * depth),
+                [half_w, 0.5 * depth, half_len],
+                heading_at(&p),
+                CONCRETE,
+            );
+        }
+    }
+    // Posts along the rails, and piers.
+    let mut t = 0.0;
+    while t <= shape.length {
+        let p = lanes::ramp_point(ramp, side, above, t);
+        let e = te(t);
+        for (rail_side, from, to) in [(-inner, 0.0, landed), (inner, shape.nose, joins)] {
+            if (from..=to).contains(&e) {
+                let across = if rail_side == inner {
+                    inner * inner_rail(t)
+                } else {
+                    rail_side * f64::from(RAMP_RAIL)
+                };
+                let c = point(t, across, 0.0);
+                push_post(
+                    &mut colored.0,
+                    &mut colored.1,
+                    c,
+                    p.y + lift,
+                    heading_at(&p),
+                );
+            }
+        }
+        let bottom = p.y - 0.02 - RAMP_SLAB;
+        if bottom - ground > 1.5 && (t / RAMP_PIER_SPACING).fract() < 1e-9 && t > 0.0 {
+            let column = 0.5 * (bottom - ground);
+            let c = point(t, 0.0, 0.0);
+            push_turned_box(
+                &mut colored.0,
+                &mut colored.1,
+                [c[0], ground + column, c[2]],
+                [0.5, column, 0.5],
+                heading_at(&p),
+                CONCRETE,
+            );
+        }
+        t += f64::from(GUARDRAIL_POST_SPACING);
+    }
+
+    // The crash cushion at the gore's nose, between the road's two-lane edge
+    // and the ramp's deck.
+    let nose = lanes::ramp_point(ramp, side, above, te(shape.nose));
+    let (edge, ramp_edge) = (
+        f64::from(LANE_WIDTH),
+        nose.x.abs() - f64::from(RAMP_HALF) * nose.phi.cos(),
+    );
+    push_turned_box(
+        &mut colored.0,
+        &mut colored.1,
+        at(nose.u, sign * 0.5 * (edge + ramp_edge), nose.y + 0.4),
+        [(0.5 * (ramp_edge - edge)) as f32, 0.4, 1.0],
+        theta as f32,
+        CUSHION_COLOR,
+    );
+    (deck, colored)
+}
+
+/// The flat ground under everything: one square [`GROUND_SPAN`] across,
+/// level, the valley's green, drawn under the player wherever it is. It is the
+/// ground wherever the terrain does not reach.
+pub(crate) fn ground_geometry() -> Geometry {
+    let half = 0.5 * GROUND_SPAN;
+    let mut ground = (Vec::new(), Vec::new());
+    push_flat_quad(
+        &mut ground.0,
+        &mut ground.1,
+        [
+            [-half, 0.0, half],
+            [half, 0.0, half],
+            [half, 0.0, -half],
+            [-half, 0.0, -half],
+        ],
+        VALLEY_COLOR,
+    );
+    ground
+}
+
+/// How far across the flat ground reaches: past the far plane every way.
+const GROUND_SPAN: f32 = 1200.0;
+
+/// The valley floor's green.
+const VALLEY_COLOR: [f32; 3] = [0.20, 0.28, 0.17];
 
 /// Where a streetlight's light shines down from, in the streetlight's local
 /// space: just under the middle of its lamp head.
@@ -337,6 +1509,15 @@ pub(crate) fn terrain_height(x: f32) -> f32 {
     GROUND_Y + climb + t * roll
 }
 
+/// Ground height at lateral position `x` around an interchange: level at
+/// [`GROUND_Y`] out to [`INTERCHANGE_FLAT_HALF`], then climbing back up to the
+/// hills ([`terrain_height`]) over [`INTERCHANGE_CUT`].
+pub(crate) fn interchange_floor(x: f32) -> f32 {
+    let t = ((x.abs() - INTERCHANGE_FLAT_HALF) / INTERCHANGE_CUT).clamp(0.0, 1.0);
+    let rise = t * t * (3.0 - 2.0 * t);
+    GROUND_Y + rise * (terrain_height(x) - GROUND_Y)
+}
+
 /// Build one chunk of the ground terrain: the stretch `lot.length` long
 /// along the road centred `lot.centre`, bent along it in rows every
 /// [`TERRAIN_ROW`], each row [`TERRAIN_W`] across with every column's height from
@@ -347,7 +1528,7 @@ pub(crate) fn terrain_height(x: f32) -> f32 {
 /// The sheet is [`TERRAIN_W`] / 2 = 130 to each side, inside the road's tightest
 /// radius, so its rows never cross on the inside of a curve.
 pub(crate) fn terrain_geometry(lot: Lot<'_>) -> (Vec<u8>, Vec<u32>) {
-    let valley_color = [0.20, 0.28, 0.17];
+    let valley_color = VALLEY_COLOR;
     let hill_color = [0.36, 0.42, 0.33];
 
     let mut bytes: Vec<u8> = Vec::new();
@@ -372,7 +1553,20 @@ pub(crate) fn terrain_geometry(lot: Lot<'_>) -> (Vec<u8>, Vec<u32>) {
         for i in 0..=TERRAIN_COLUMNS {
             let u = i as f32 / TERRAIN_COLUMNS as f32;
             let x = (u - 0.5) * TERRAIN_W;
-            let y = terrain_height(x);
+            let side = if x < 0.0 { Side::Left } else { Side::Right };
+            let open = lot.road.openness(s, side);
+            // On a two-way road's median side the valley floor reaches on past
+            // its other carriageway.
+            let shift = if lanes::two_way(lot.road, s) == Some(side) {
+                lanes::far_centre()
+            } else {
+                0.0
+            };
+            let from_valley = x.signum() * (x.abs() - shift).max(0.0);
+            let y = terrain_height(from_valley)
+                + open * (interchange_floor(from_valley) - terrain_height(from_valley));
+            // Along a crossing road, level right out to the edge.
+            let y = y + lot.road.corridor(s) * (GROUND_Y - y);
             // Blend the color with how high this column climbed.
             let t = ((y - GROUND_Y) / (HILL_CREST - GROUND_Y)).clamp(0.0, 1.0);
             let color = [
@@ -395,4 +1589,137 @@ pub(crate) fn terrain_geometry(lot: Lot<'_>) -> (Vec<u8>, Vec<u32>) {
     }
 
     (bytes, indices)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use crate::config::SEED;
+
+    #[test]
+    fn a_ramp_down_lands_before_the_gore_where_it_meets_the_road_below() {
+        let shape = lanes::shape();
+        let at = shape.landed(false);
+        for (side, ramp, kind) in [
+            (Side::Right, Ramp::Exit, Kind::BelowExit),
+            (Side::Left, Ramp::Exit, Kind::BelowExit),
+            (Side::Right, Ramp::Entrance, Kind::BelowEntrance),
+        ] {
+            let t = if ramp == Ramp::Exit {
+                at
+            } else {
+                shape.length - at
+            };
+            let nose = lanes::ramp_point(ramp, side, false, t);
+            // Down at the road's level there, and from there on.
+            assert!((nose.y - lanes::crossing_y()).abs() < 0.01, "{}", nose.y);
+            // Its deck a gore's gap clear of the edge of the road's two
+            // lanes, as at the gore where it left the freeway.
+            let centre = f64::from(lanes::median_x()) * if ramp == Ramp::Exit { -1.0 } else { 1.0 };
+            let out = centre.signum() * (nose.u - centre);
+            let ramp_edge = out - f64::from(RAMP_HALF) * nose.phi.sin().abs();
+            let gap = ramp_edge - f64::from(0.5 * ROAD_WIDTH - LANE_WIDTH);
+            assert!(
+                (gap - f64::from(crate::config::GORE_GAP)).abs() < 0.3,
+                "{gap}"
+            );
+            // The road paved out to the ramp's lane from there to where it
+            // joins as the road's outer lane.
+            let crossing = Crossing {
+                index: 0,
+                s: 0.0,
+                side,
+                kind,
+            };
+            let merging = merging_ramp(&crossing);
+            let (merge, joined) = (shape.at(at).x, shape.at(shape.length).x);
+            assert!((along_polyline(&merging, merge) - out).abs() < 0.1);
+            let lane = along_polyline(&merging, joined);
+            assert!((lane - f64::from(LANE_WIDTH)).abs() < 0.05, "{lane}");
+        }
+    }
+
+    #[test]
+    fn a_crossing_road_above_never_overhangs_its_ramp_short_of_its_level() {
+        // Wherever a ramp runs beside the carriageway of the crossing road
+        // above it joins or leaves, any lower than that road's deck, a car in
+        // its lane is clear of that deck's edge.
+        let half = f64::from(0.5 * ROAD_WIDTH);
+        let shape = lanes::shape();
+        let joined = shape.at(shape.length).x;
+        let car = 1.0;
+        for side in [Side::Left, Side::Right] {
+            for (kind, ramp) in [
+                (Kind::AboveExit, Ramp::Exit),
+                (Kind::AboveEntrance, Ramp::Entrance),
+            ] {
+                let crossing = Crossing {
+                    index: 0,
+                    s: 0.0,
+                    side,
+                    kind,
+                };
+                let centre =
+                    f64::from(lanes::median_x()) * if kind == Kind::AboveExit { -1.0 } else { 1.0 };
+                let beside = beside_ramp(&crossing, centre);
+                let mut checked = 0;
+                let mut t = 0.0;
+                while t <= shape.length {
+                    let p = lanes::ramp_point(ramp, side, true, t);
+                    if p.y < GUARDRAIL_DECK_Y - 0.2 {
+                        let out = centre.signum() * (p.u - centre);
+                        let edge = deck_edge(&beside, side.sign() * p.x, joined, half);
+                        assert!(
+                            out - car >= edge,
+                            "{side:?} {kind:?}: the deck reaches {edge} out over a car {out} out, \
+                             {t} along its ramp"
+                        );
+                        checked += usize::from(out < half + car);
+                    }
+                    t += 0.5;
+                }
+                assert!(
+                    checked > 20,
+                    "the ramp ran beside the deck only {checked} times"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn on_a_two_way_road_the_ground_stays_under_both_carriageways() {
+        let mut road = Road::new(SEED).on_ground(true);
+        road.extend_to(2000.0, 0.5);
+        for centre in [300.0, 900.0, 1500.0] {
+            let lot = Lot {
+                road: &road,
+                centre,
+                length: f64::from(TERRAIN_ROW) * 4.0,
+            };
+            let (bytes, _) = terrain_geometry(lot);
+            let anchor = road.pose(centre).at;
+            let floats: Vec<f32> = bytes
+                .chunks_exact(4)
+                .map(|b| f32::from_ne_bytes([b[0], b[1], b[2], b[3]]))
+                .collect();
+            let (far_lo, far_hi) = far_carriageway(Side::Left);
+            let mut checked = 0;
+            for vertex in floats.chunks_exact(9) {
+                let plane = anchor + DVec2::new(f64::from(vertex[0]), -f64::from(vertex[2]));
+                let (_, across) = road.locate(plane, centre);
+                let across = across as f32;
+                if (far_lo - 1.0..0.5 * ROAD_WIDTH + 1.0).contains(&across) {
+                    checked += 1;
+                    assert!(
+                        vertex[1] <= GROUND_Y + 1e-4,
+                        "ground at {} above the valley floor {across} across",
+                        vertex[1]
+                    );
+                }
+            }
+            assert!(checked > 10, "only {checked} vertices under the road");
+            assert!(far_hi < 0.0);
+        }
+    }
 }

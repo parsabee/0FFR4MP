@@ -363,6 +363,83 @@ pub(crate) const CURVE_SPIRAL_SHARE: f32 = 0.3;
 pub(crate) const CURVE_SPIRAL_MIN: f32 = 40.0;
 /// The longest spiral, in world units.
 pub(crate) const CURVE_SPIRAL_MAX: f32 = 90.0;
+
+// ---------------------------------------------------------------------------
+// Interchanges (see `road.rs`)
+// ---------------------------------------------------------------------------
+//
+// Every so often a road on the level below crosses under the freeway, square
+// to it, with ramps between them. The freeway lines up for one first: it bends
+// to [`INTERCHANGE_HEADING_DEG`] off the world's forward axis, to the side its
+// ramps turn away from, so the crossing road (square to it) heads as far off
+// the axis the other way: within the heading limit both, whichever the player
+// drives on.
+
+/// Where along the road the first interchange may begin: just past the opening
+/// straight, so one comes within the first minute.
+pub(crate) const INTERCHANGE_FIRST: f32 = 300.0;
+/// Road laid between the end of one interchange and the start of the next, in
+/// world units: drawn from this range.
+pub(crate) const INTERCHANGE_SPACING: [f32; 2] = [900.0, 1500.0];
+/// How far off the world's forward axis the road heads through an
+/// interchange, in degrees: half of the right angle the road and the crossing
+/// road make, so both lie within [`CURVE_HEADING_LIMIT_DEG`].
+pub(crate) const INTERCHANGE_HEADING_DEG: f32 = 45.0;
+/// The straight before an interchange's bend, so it never follows a curve at
+/// once.
+pub(crate) const INTERCHANGE_LEAD: f32 = 80.0;
+/// The straight from the end of the bend to the crossing, and from the
+/// crossing on.
+pub(crate) const INTERCHANGE_BEFORE: f32 = 260.0;
+/// See [`INTERCHANGE_BEFORE`].
+pub(crate) const INTERCHANGE_AFTER: f32 = 260.0;
+/// Half the length of road around a crossing kept open on its ramps' side: no
+/// buildings, and the ground levelled.
+pub(crate) const INTERCHANGE_OPEN: f32 = 150.0;
+/// How far past [`INTERCHANGE_OPEN`] the ground takes to rise back to the
+/// hills.
+pub(crate) const INTERCHANGE_OPEN_BLEND: f32 = 60.0;
+/// Half the width of the levelled ground across the road; past it the hills
+/// rise again (in [`INTERCHANGE_CUT`]), so they still hide the horizon.
+pub(crate) const INTERCHANGE_FLAT_HALF: f32 = 118.0;
+/// How far the ground takes to climb from the levelled floor back to the hills.
+pub(crate) const INTERCHANGE_CUT: f32 = 12.0;
+/// Half the width, along the road, of the cut the crossing road runs through
+/// on the side away from the ramps, where the buildings and hills stay:
+/// the crossing road's own half width and a margin.
+pub(crate) const CROSSING_CUT_HALF: f32 = 20.0;
+/// How far past [`CROSSING_CUT_HALF`] that cut's sides take to rise.
+pub(crate) const CROSSING_CUT_BLEND: f32 = 16.0;
+/// How far the crossing road runs from the freeway each way, along it: to the
+/// edge of the ground, through a cut in the hills levelled along it.
+pub(crate) const CROSSING_REACH: f32 = 130.0;
+/// The radius of a ramp's lane's turn onto or off the crossing road (it turns
+/// a right angle).
+pub(crate) const RAMP_RADIUS: f32 = 60.0;
+/// The spirals a ramp's turn eases in and out over.
+pub(crate) const RAMP_SPIRAL: f32 = 25.0;
+/// Half the width of a ramp's deck: its lane and a shoulder each side.
+pub(crate) const RAMP_HALF: f32 = 3.0;
+/// Where a ramp's guardrails stand from its centreline.
+pub(crate) const RAMP_RAIL: f32 = 2.7;
+/// The gap at a gore's nose between the road's deck edge and its ramp's.
+pub(crate) const GORE_GAP: f32 = 1.0;
+/// How far before an exit's ramp leaves the road its lane is exit-only:
+/// traffic moves into it no more, and the cars in it take the ramp.
+pub(crate) const EXIT_ONLY: f32 = 160.0;
+/// Seconds a ramp taken takes to halve the run's speed.
+pub(crate) const RAMP_SLOW_SECONDS: f32 = 3.0;
+/// The speed traffic slows to down an exit ramp, at the least.
+pub(crate) const RAMP_SPEED: f32 = 14.0;
+/// Height of the crossing road's surface above the ground.
+pub(crate) const CROSSING_LIFT: f32 = 0.04;
+/// Spacing of the piers that hold the freeway's deck up across an
+/// interchange, along the road.
+pub(crate) const PIER_SPACING: f32 = 24.0;
+/// Half the width of a pier's column.
+pub(crate) const PIER_HALF: f32 = 0.7;
+/// How thick the freeway's deck is, under its surface.
+pub(crate) const DECK_THICKNESS: f32 = 1.1;
 /// How far behind the player the chase camera trails, back down the road.
 pub(crate) const CHASE_DISTANCE: f32 = 12.0;
 /// How high above the player the chase camera sits.
@@ -482,6 +559,9 @@ pub(crate) const TRAFFIC_SHARE_MAX: f32 = 0.8;
 /// it keeps two cars hugging the same line from either side out of each
 /// other's way.
 pub(crate) const TRAFFIC_LINE_ROOM: f32 = 0.15;
+/// The chance that a lot of a two-way road spawns a car on its other
+/// carriageway, driving the other way. They pass quickly, so a lot of them.
+pub(crate) const ONCOMING_CHANCE: f32 = 0.35;
 /// The chance that a traffic lot (every [`OBSTACLE_EVERY`]th) spawns a car.
 /// Traffic that drives stays in view far longer than traffic that stands
 /// still, so fewer cars spawn, to keep about as many on screen as before.
@@ -641,6 +721,20 @@ pub(crate) const BUILDING_SIDE_X: f32 = 11.0;
 /// Per-lot lateral jitter added to [`BUILDING_SIDE_X`] so the rows aren't a flat
 /// wall.
 pub(crate) const BUILDING_SIDE_JITTER: f32 = 4.0;
+
+// ---------------------------------------------------------------------------
+// Walls (the road on the ground)
+// ---------------------------------------------------------------------------
+
+/// The committed wall model: a wall section with a pillar each end (Kenney
+/// City Kit Suburban's `fence`, its colour map turned grey and embedded).
+pub(crate) const WALL_ASSET: &str = "wall.glb";
+/// How long each wall section is fitted to, along the road: a lot's length,
+/// so one stands per lot.
+pub(crate) const WALL_LENGTH: f32 = 6.0;
+/// How far out from its carriageway's centre a wall stands, between the road
+/// and the buildings: just past the deck's edge.
+pub(crate) const WALL_X: f32 = 6.55;
 
 // ---------------------------------------------------------------------------
 // Guardrail

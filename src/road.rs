@@ -40,21 +40,35 @@
 //! road itself never needs rebasing and why `s` is a plain number for the whole
 //! session.
 //!
+//! # Interchanges
+//!
+//! Every so often ([`INTERCHANGE_SPACING`]) a road on the level below crosses
+//! under this one, square to it: a [`Crossing`]. The road lines up for each
+//! first. It bends to [`INTERCHANGE_HEADING_DEG`] off the forward axis, toward
+//! the side it already leans, and runs straight through the crossing. The
+//! crossing road is square to it, so it heads as far off the axis the other way:
+//! both stay within the heading limit, so either could be the road the engine
+//! streams along. The interchange's ramps turn away on the [`Side`] the road
+//! leans toward, onto the crossing road headed back across the axis.
+//!
 //! # Determinism
 //!
-//! Each section (a straight and the curve after it) draws from its own
-//! generator, seeded from the road's seed and the section's index, so the same
-//! seed and the same progress lay the same road.
+//! Each section (a straight and the curve after it, or an interchange) draws
+//! from its own generator, seeded from the road's seed and the section's
+//! index, so the same seed and the same progress lay the same road.
 
 use std::collections::VecDeque;
 
 use stickshift_math::glam::{DVec2, DVec3, Quat, Vec3};
 
 use crate::config::{
-    CURVE_ANGLE_MAX_DEG, CURVE_ANGLE_START_DEG, CURVE_GRIP_SHARE, CURVE_HEADING_LIMIT_DEG,
-    CURVE_RADIUS_START_SCALE, CURVE_RAMP_SECONDS, CURVE_SPIRAL_MAX, CURVE_SPIRAL_MIN,
-    CURVE_SPIRAL_SHARE, CURVE_START_STRAIGHT, CURVE_STRAIGHT_END, CURVE_STRAIGHT_START, GRIP,
-    SPEED_MAX,
+    CROSSING_CUT_BLEND, CROSSING_CUT_HALF, CROSSING_LIFT, CURVE_ANGLE_MAX_DEG,
+    CURVE_ANGLE_START_DEG, CURVE_GRIP_SHARE, CURVE_HEADING_LIMIT_DEG, CURVE_RADIUS_START_SCALE,
+    CURVE_RAMP_SECONDS, CURVE_SPIRAL_MAX, CURVE_SPIRAL_MIN, CURVE_SPIRAL_SHARE,
+    CURVE_START_STRAIGHT, CURVE_STRAIGHT_END, CURVE_STRAIGHT_START, GRIP, GROUND_Y,
+    GUARDRAIL_DECK_Y, INTERCHANGE_AFTER, INTERCHANGE_BEFORE, INTERCHANGE_FIRST,
+    INTERCHANGE_HEADING_DEG, INTERCHANGE_LEAD, INTERCHANGE_OPEN, INTERCHANGE_OPEN_BLEND,
+    INTERCHANGE_SPACING, SPEED_MAX,
 };
 use crate::rng::{hash_u64, Rng};
 
@@ -145,6 +159,140 @@ impl Pose {
     }
 }
 
+/// A side of the road.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Side {
+    /// The left, toward `-X` on a road heading forward.
+    Left,
+    /// The right.
+    Right,
+}
+
+impl Side {
+    /// The other side.
+    pub(crate) fn other(self) -> Self {
+        match self {
+            Self::Left => Self::Right,
+            Self::Right => Self::Left,
+        }
+    }
+
+    /// `-1` on the left, `+1` on the right: which way across the road it is.
+    pub(crate) fn sign(self) -> f64 {
+        match self {
+            Self::Left => -1.0,
+            Self::Right => 1.0,
+        }
+    }
+}
+
+/// What crosses the road at an interchange, and which ramps join them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Kind {
+    /// A two-way road on the level below: an exit down to it before the
+    /// crossing, and an entrance up from it after. Its ramps are on the
+    /// right, so its traffic keeps right.
+    Below,
+    /// A one-way road on the level below, headed the way the ramps turn: an
+    /// exit down onto it before the crossing, and no way back. An exit on the
+    /// left leads down to one: a two-way road there would keep left.
+    BelowExit,
+    /// A one-way road on the level below, headed back the other way: an
+    /// entrance up from it after the crossing.
+    BelowEntrance,
+    /// A one-way road on the level above, headed the way the ramps turn: an
+    /// exit up onto it before the crossing, and no way back.
+    AboveExit,
+    /// A one-way road on the level above, headed back the other way: an
+    /// entrance down from it after the crossing.
+    AboveEntrance,
+}
+
+impl Kind {
+    /// Whether the road can leave by a ramp here.
+    pub(crate) fn has_exit(self) -> bool {
+        matches!(self, Self::Below | Self::BelowExit | Self::AboveExit)
+    }
+
+    /// Whether a ramp joins the road here.
+    pub(crate) fn has_entrance(self) -> bool {
+        matches!(
+            self,
+            Self::Below | Self::BelowEntrance | Self::AboveEntrance
+        )
+    }
+
+    /// Whether the crossing road is on the level above.
+    pub(crate) fn above(self) -> bool {
+        matches!(self, Self::AboveExit | Self::AboveEntrance)
+    }
+
+    /// Whether the crossing road is two-way.
+    pub(crate) fn two_way(self) -> bool {
+        self == Self::Below
+    }
+}
+
+/// Where a road on another level crosses this one, square to it, at an
+/// interchange. The crossing road runs straight through the point on this
+/// road's centreline at [`s`](Self::s), along its normal there.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Crossing {
+    /// Which interchange it is, counted from the session's first.
+    pub(crate) index: u64,
+    /// Where it crosses, along this road.
+    pub(crate) s: f64,
+    /// The side its ramps are on: the side the road leans toward through the
+    /// interchange, and turns to onto the crossing road.
+    pub(crate) side: Side,
+    /// What crosses, and which ramps it has.
+    pub(crate) kind: Kind,
+}
+
+/// Where the road changes level: from `from` to `to` along it its surface
+/// moves `by` (from where it was), easing in and out ([`crate::lanes::ease`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Rise {
+    /// Where it starts along the road.
+    pub(crate) from: f64,
+    /// Where it ends.
+    pub(crate) to: f64,
+    /// How far the surface moves over it (negative down).
+    pub(crate) by: f32,
+}
+
+/// A ramp the road took off the road it came along: from `s` it is the ramp
+/// (the edge lane on `side` of the road it is the centreline of, see
+/// [`crate::lanes::RampShape`]), and past it the crossing road's near
+/// carriageway, two-way, its median on the other side.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Taken {
+    /// Where the ramp leaves, along this road.
+    pub(crate) s: f64,
+    /// The side its lane is on, and its turn turns to.
+    pub(crate) side: Side,
+    /// How long its turn is.
+    pub(crate) length: f64,
+    /// Where along it its gore's nose is.
+    pub(crate) nose: f64,
+    /// How far along it the road is still within the interchange it left,
+    /// its ground already laid by the road it came off: no ground of its
+    /// own, and no buildings until a building's depth past it.
+    pub(crate) clear: f64,
+    /// Whether it climbs, to a crossing road above: it runs beside that
+    /// road's deck, short of its level, before it joins it.
+    pub(crate) up: bool,
+}
+
+/// How open the ground is `along` the road from a crossing: `1` within
+/// [`INTERCHANGE_OPEN`] of it, easing to `0` over [`INTERCHANGE_OPEN_BLEND`]
+/// past that.
+pub(crate) fn openness(along: f64) -> f32 {
+    let past = (along.abs() - f64::from(INTERCHANGE_OPEN)) / f64::from(INTERCHANGE_OPEN_BLEND);
+    let t = past.clamp(0.0, 1.0) as f32;
+    1.0 - t * t * (3.0 - 2.0 * t)
+}
+
 /// The plane direction a heading points.
 fn direction(theta: f64) -> DVec2 {
     DVec2::new(theta.sin(), theta.cos())
@@ -166,6 +314,32 @@ pub(crate) struct Road {
     sections: u64,
     /// The floating-origin rebase's running shift: world = plane + shift.
     shift: DVec3,
+    /// The crossings laid and still held, in order along the road.
+    crossings: VecDeque<Crossing>,
+    /// Interchanges laid so far.
+    interchanges: u64,
+    /// Where the next interchange begins: the first section laid at or past
+    /// here is one.
+    next_interchange: f64,
+    /// Where the road has changed level, in order along it.
+    rises: Vec<Rise>,
+    /// The ramp it last took, if it has taken one.
+    taken: Option<Taken>,
+    /// Where the road is two-way, from and to, and the side its median is on:
+    /// past a ramp taken down until one taken up, or all along a road begun
+    /// on the ground.
+    two_way: Option<(f64, f64, Side)>,
+    /// The level the road is on where it is being laid: `2`, the freeway, or
+    /// `1`, the ground. It decides what its interchanges cross.
+    level: u8,
+    /// The stretches of road between an exit with no way back (three lanes
+    /// lose one to it) and the entrance after it that gives it back, by those
+    /// two crossings, and the side whose lane is gone; the last still open
+    /// (to infinity) until that entrance is laid.
+    narrows: VecDeque<(f64, f64, Side)>,
+    /// How far the whole road's surface is moved from the freeway deck's
+    /// level: down a level for a road begun on the ground.
+    base: f32,
 }
 
 impl Road {
@@ -189,6 +363,15 @@ impl Road {
             samples_from: (-START_BEHIND / STEP).round() as i64,
             sections: 0,
             shift: DVec3::ZERO,
+            crossings: VecDeque::new(),
+            interchanges: 0,
+            next_interchange: f64::from(INTERCHANGE_FIRST),
+            rises: Vec::new(),
+            taken: None,
+            two_way: None,
+            level: 2,
+            narrows: VecDeque::new(),
+            base: 0.0,
         }
         .sampled()
     }
@@ -228,6 +411,19 @@ impl Road {
         while self.pieces.len() > 1 && self.pieces[0].end() < s {
             self.pieces.pop_front();
         }
+        // A stretch of two lanes goes once it is wholly behind `s`.
+        let reach = f64::from(INTERCHANGE_OPEN + INTERCHANGE_OPEN_BLEND);
+        while self
+            .narrows
+            .front()
+            .is_some_and(|(_, to, _)| to + reach < s)
+        {
+            self.narrows.pop_front();
+        }
+        // A crossing goes once its open ground is wholly behind `s`.
+        while self.crossings.front().is_some_and(|c| c.s + reach < s) {
+            self.crossings.pop_front();
+        }
         let keep_from = ((s / STEP).floor() as i64).max(self.samples_from);
         while self.samples_from < keep_from && self.samples.len() > 2 {
             self.samples.pop_front();
@@ -259,8 +455,294 @@ impl Road {
         });
     }
 
-    /// Lay a straight and the curve after it.
+    /// How far the road's surface at `s` is above the freeway deck's level
+    /// (negative below): `0` on the freeway, down a level past a ramp taken
+    /// down.
+    pub(crate) fn rise(&self, s: f64) -> f32 {
+        let mut y = self.base;
+        for r in &self.rises {
+            if s <= r.from {
+                break;
+            }
+            let q = (s - r.from) / (r.to - r.from).max(1e-9);
+            y += r.by * crate::lanes::ease(q) as f32;
+        }
+        y
+    }
+
+    /// The same road, begun on the ground instead: a level down, and if
+    /// `two_way`, two-way all along, its median on the left.
+    pub(crate) fn on_ground(mut self, two_way: bool) -> Self {
+        self.base = GROUND_Y + CROSSING_LIFT - GUARDRAIL_DECK_Y;
+        self.two_way = two_way.then_some((f64::NEG_INFINITY, f64::INFINITY, Side::Left));
+        self.level = 1;
+        self
+    }
+
+    /// The side of the road its median is on at `s`, if it is two-way there.
+    pub(crate) fn two_way(&self, s: f64) -> Option<Side> {
+        self.two_way
+            .filter(|(from, to, _)| s >= *from && s < *to)
+            .map(|(_, _, median)| median)
+    }
+
+    /// The side whose lane is gone, if the road at `s` is in a stretch of
+    /// two lanes: from `after` past an exit with no way back to `before`
+    /// short of the entrance that gives the lane back.
+    pub(crate) fn narrowed(&self, s: f64, after: f64, before: f64) -> Option<Side> {
+        self.narrows
+            .iter()
+            .find(|(from, to, _)| s >= from + after && s <= to - before)
+            .map(|(_, _, side)| *side)
+    }
+
+    /// The ramp the road last took, if any.
+    pub(crate) fn taken(&self) -> Option<Taken> {
+        self.taken
+    }
+
+    /// Take a ramp: from `s` on, the road is the ramp's road instead of
+    /// what was laid ahead. Its centreline leaves along the centreline here,
+    /// turns `angle` (a right angle, positive right) on `radius` easing in
+    /// and out over `spiral`, `length` long in all, and climbs or drops a
+    /// level between `nose` and the end of the turn, onto the road crossing
+    /// at an interchange of `kind`: two-way only past a ramp down to a
+    /// two-way road. Past it the road goes on as before, laid as it is
+    /// reached.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn take_ramp(
+        &mut self,
+        s: f64,
+        side: Side,
+        radius: f64,
+        spiral: f64,
+        length: f64,
+        nose: f64,
+        kind: Kind,
+        clear: f64,
+    ) {
+        let level = GROUND_Y + CROSSING_LIFT - GUARDRAIL_DECK_Y;
+        let by = if kind.above() { -level } else { level };
+        // Drop what was laid past `s`.
+        while self.pieces.len() > 1 && self.pieces.back().is_some_and(|p| p.s0 >= s) {
+            self.pieces.pop_back();
+        }
+        if let Some(last) = self.pieces.back_mut() {
+            if last.end() > s {
+                let len = s - last.s0;
+                last.k1 = last.curvature(len);
+                last.len = len;
+            }
+        }
+        let keep = ((s / STEP).floor() as i64 - self.samples_from + 1).max(1) as usize;
+        self.samples.truncate(keep);
+        self.crossings.retain(|c| c.s < s);
+        // The turn.
+        let k = side.sign() / radius;
+        self.push(0.0, k, spiral);
+        self.push(k, k, length - 2.0 * spiral);
+        self.push(k, 0.0, spiral);
+        // Down to a road below, landed by the nose of the gore where it
+        // meets it, as far from the end as the one it left by is from the
+        // start; up to a road above, by the end.
+        self.rises.push(Rise {
+            from: s + nose,
+            to: s + if kind.above() { length } else { length - nose },
+            by,
+        });
+        if kind.above() {
+            // Up onto the freeway: one-way from the ramp on.
+            self.two_way = self.two_way.map(|(from, _, median)| (from, s, median));
+            self.level = 2;
+        } else {
+            // Down onto the ground, three lanes with the ramp's: a two-way
+            // road past the ramp, its median on the side it turned away from;
+            // or a one-way one.
+            if kind.two_way() {
+                self.two_way = Some((s + length, f64::INFINITY, side.other()));
+            } else {
+                self.two_way = self
+                    .two_way
+                    .map(|(from, to, median)| (from, to.min(s), median));
+            }
+            self.level = 1;
+        }
+        self.narrows.retain(|(from, _, _)| *from < s);
+        self.taken = Some(Taken {
+            s,
+            side,
+            length,
+            nose,
+            clear,
+            up: kind.above(),
+        });
+        let [lo, hi] = INTERCHANGE_SPACING.map(f64::from);
+        self.next_interchange = self.end() + 0.5 * (lo + hi);
+        self.sample_to(self.end());
+    }
+
+    /// The crossings held, in order along the road.
+    pub(crate) fn crossings(&self) -> impl Iterator<Item = &Crossing> {
+        self.crossings.iter()
+    }
+
+    /// The crossing nearest `s` along the road, if one is within `reach` of it.
+    pub(crate) fn crossing_near(&self, s: f64, reach: f64) -> Option<&Crossing> {
+        self.crossings
+            .iter()
+            .filter(|c| (c.s - s).abs() <= reach)
+            .min_by(|a, b| (a.s - s).abs().total_cmp(&(b.s - s).abs()))
+    }
+
+    /// How open the ground is at `s` on `side` of the road: `1` where it is
+    /// levelled for an interchange, `0` away from every one. On the side of a
+    /// crossing's ramps that is the wide open ground around it ([`openness`]);
+    /// on the other only the cut the crossing road runs through
+    /// ([`CROSSING_CUT_HALF`]).
+    pub(crate) fn openness(&self, s: f64, side: Side) -> f32 {
+        let reach = f64::from(INTERCHANGE_OPEN + INTERCHANGE_OPEN_BLEND);
+        self.crossing_near(s, reach).map_or(0.0, |c| {
+            if c.side == side {
+                openness(s - c.s)
+            } else {
+                let past = ((s - c.s).abs() - f64::from(CROSSING_CUT_HALF))
+                    / f64::from(CROSSING_CUT_BLEND);
+                let t = past.clamp(0.0, 1.0) as f32;
+                1.0 - t * t * (3.0 - 2.0 * t)
+            }
+        })
+    }
+
+    /// How much of the ground at `s` lies in a crossing road's corridor, levelled
+    /// across the whole width of the ground: `1` within [`CROSSING_CUT_HALF`]
+    /// of a crossing, easing to `0` over [`CROSSING_CUT_BLEND`].
+    pub(crate) fn corridor(&self, s: f64) -> f32 {
+        let reach = f64::from(CROSSING_CUT_HALF + CROSSING_CUT_BLEND);
+        self.crossing_near(s, reach).map_or(0.0, |c| {
+            let past =
+                ((s - c.s).abs() - f64::from(CROSSING_CUT_HALF)) / f64::from(CROSSING_CUT_BLEND);
+            let t = past.clamp(0.0, 1.0) as f32;
+            1.0 - t * t * (3.0 - 2.0 * t)
+        })
+    }
+
+    /// Whether the ground at `s` on `side` is kept clear of buildings for an
+    /// interchange: within [`INTERCHANGE_OPEN`] of a crossing on its ramps'
+    /// side, and on the other within the crossing road's cut.
+    pub(crate) fn kept_clear(&self, s: f64, side: Side) -> bool {
+        let interchange = self
+            .crossing_near(s, f64::from(INTERCHANGE_OPEN))
+            .is_some_and(|c| c.side == side || (s - c.s).abs() < f64::from(CROSSING_CUT_HALF));
+        let depth = f64::from(crate::config::BUILDING_FOOTPRINT);
+        let left = self
+            .taken
+            .is_some_and(|t| s >= t.s && s < t.s + t.clear + depth);
+        interchange || left
+    }
+
+    /// Where along the road its ground begins, past the interchange a ramp
+    /// taken left (whose ground the road it came off laid).
+    pub(crate) fn ground_from(&self) -> f64 {
+        self.taken.map_or(f64::NEG_INFINITY, |t| t.s + t.clear)
+    }
+
+    /// Append a curve turning `angle` (positive right) at `radius`: spirals in
+    /// and out, and the arc between them. The turn is `k · (arc + spiral)`:
+    /// each spiral turns half of what an arc of its length would.
+    fn push_curve(&mut self, angle: f64, radius: f64) {
+        if angle.abs() < 1e-6 {
+            return;
+        }
+        let k = angle.signum() / radius;
+        let length = angle.abs() * radius;
+        let spiral = (f64::from(CURVE_SPIRAL_SHARE) * length)
+            .clamp(f64::from(CURVE_SPIRAL_MIN), f64::from(CURVE_SPIRAL_MAX))
+            .min(length);
+        self.push(0.0, k, spiral);
+        self.push(k, k, length - spiral);
+        self.push(k, 0.0, spiral);
+    }
+
+    /// The radius of a curve laid at `u` through the session's ramp, `wide`
+    /// (`0` to `1`) of the way from the narrowest it may be then to half as
+    /// wide again: never under the top-speed minimum, wider early on.
+    fn curve_radius(u: f64, wide: f64) -> f64 {
+        let lerp = |a: f64, b: f64, t: f64| a + (b - a) * t;
+        min_radius() * lerp(f64::from(CURVE_RADIUS_START_SCALE), 1.0, u) * lerp(1.0, 1.5, wide)
+    }
+
+    /// Lay an interchange: a straight lead-in, a bend to
+    /// [`INTERCHANGE_HEADING_DEG`] toward the side the road leans (its ramps'
+    /// side), and the straight through the crossing.
+    fn lay_interchange(&mut self, progress: f32) {
+        let u = f64::from(progress.clamp(0.0, 1.0));
+        let mut rng = Rng::new(hash_u64(self.seed ^ hash_u64(self.sections)));
+        self.sections += 1;
+
+        let heading = self.pieces.back().map_or(0.0, |p| p.heading(p.len));
+        let two_way = self.two_way.is_some_and(|(_, to, _)| to == f64::INFINITY);
+        let open = self
+            .narrows
+            .back()
+            .filter(|(_, to, _)| *to == f64::INFINITY)
+            .map(|(_, _, side)| *side);
+        let (side, kind) = match open {
+            // Two lanes since an exit with no way back: the entrance that
+            // gives the lane back, on its side.
+            Some(side) if self.level == 2 => (side, Kind::BelowEntrance),
+            Some(side) => (side, Kind::AboveEntrance),
+            None => {
+                // Leaning right, the road heads left of the axis and its
+                // ramps turn right onto a crossing road headed right of it;
+                // and the mirror. A two-way road's ramps are on the right.
+                let side = if !two_way && heading >= 0.0 {
+                    Side::Left
+                } else {
+                    Side::Right
+                };
+                // On the freeway, an exit down: to a two-way road on the
+                // right, a one-way one on the left. On the ground, an exit up.
+                let kind = match (self.level, side) {
+                    (2, Side::Right) => Kind::Below,
+                    (2, Side::Left) => Kind::BelowExit,
+                    _ => Kind::AboveExit,
+                };
+                (side, kind)
+            }
+        };
+        let target = -side.sign() * f64::from(INTERCHANGE_HEADING_DEG).to_radians();
+        self.push(0.0, 0.0, f64::from(INTERCHANGE_LEAD));
+        self.push_curve(
+            target - heading,
+            Self::curve_radius(u, f64::from(rng.next_unit())),
+        );
+        self.push(0.0, 0.0, f64::from(INTERCHANGE_BEFORE + INTERCHANGE_AFTER));
+        let at = self.end() - f64::from(INTERCHANGE_AFTER);
+        self.crossings.push_back(Crossing {
+            index: self.interchanges,
+            s: at,
+            side,
+            kind,
+        });
+        if !kind.has_entrance() {
+            self.narrows.push_back((at, f64::INFINITY, side));
+        } else if !kind.has_exit() {
+            if let Some(open) = self.narrows.back_mut() {
+                open.1 = at;
+            }
+        }
+        self.interchanges += 1;
+        let [lo, hi] = INTERCHANGE_SPACING.map(f64::from);
+        self.next_interchange = self.end() + lo + (hi - lo) * f64::from(rng.next_unit());
+    }
+
+    /// Lay a straight and the curve after it, or an interchange when one is
+    /// due.
     fn lay_section(&mut self, progress: f32) {
+        if self.end() >= self.next_interchange {
+            self.lay_interchange(progress);
+            return;
+        }
         let u = f64::from(progress.clamp(0.0, 1.0));
         let mut rng = Rng::new(hash_u64(self.seed ^ hash_u64(self.sections)));
         self.sections += 1;
@@ -301,20 +783,8 @@ impl Road {
         let sign = if right { 1.0 } else { -1.0 };
 
         // Its radius: never under the top-speed minimum, wider early on.
-        let radius = min_radius()
-            * lerp(f64::from(CURVE_RADIUS_START_SCALE), 1.0, u)
-            * lerp(1.0, 1.5, unit());
-        let k = sign / radius;
-        // Spirals in and out, then the arc between them. The turn is
-        // `k · (arc + spiral)`: each spiral turns half of what an arc of its
-        // length would.
-        let length = angle * radius;
-        let spiral = (f64::from(CURVE_SPIRAL_SHARE) * length)
-            .clamp(f64::from(CURVE_SPIRAL_MIN), f64::from(CURVE_SPIRAL_MAX))
-            .min(length);
-        self.push(0.0, k, spiral);
-        self.push(k, k, length - spiral);
-        self.push(k, 0.0, spiral);
+        let radius = Self::curve_radius(u, unit());
+        self.push_curve(sign * angle, radius);
     }
 
     /// Extend the samples to cover `s`, integrating each step from the last
@@ -490,13 +960,18 @@ mod tests {
     }
 
     /// Every curve's turn, in degrees: the heading change over each run of
-    /// curved pieces between straights.
+    /// curved pieces between straights. Not the bends that line the road up
+    /// for an interchange, which turn as far as the interchange needs.
     fn turns(road: &Road) -> Vec<f64> {
         let mut turns = Vec::new();
         let mut turn = 0.0;
+        let into_interchange = |s: f64| {
+            road.crossings()
+                .any(|c| (c.s - f64::from(INTERCHANGE_BEFORE) - s).abs() < 1e-6)
+        };
         for p in &road.pieces {
             if p.k0 == 0.0 && p.k1 == 0.0 {
-                if turn != 0.0 {
+                if turn != 0.0 && !into_interchange(p.s0) {
                     turns.push(f64::to_degrees(turn));
                 }
                 turn = 0.0;
@@ -505,6 +980,75 @@ mod tests {
             }
         }
         turns
+    }
+
+    #[test]
+    fn interchanges_line_up_at_45_degrees_and_cross_on_a_straight() {
+        let road = road_to(30_000.0, 1.0);
+        let crossings: Vec<Crossing> = road.crossings().copied().collect();
+        assert!(crossings.len() >= 10, "{} interchanges", crossings.len());
+        let first = crossings[0].s;
+        assert!(first < 1500.0, "the first comes early on: {first}");
+        let limit = f64::from(CURVE_HEADING_LIMIT_DEG).to_radians() + 1e-9;
+        for pair in crossings.windows(2) {
+            let gap = pair[1].s - pair[0].s;
+            let spacing = f64::from(INTERCHANGE_SPACING[0] + INTERCHANGE_AFTER);
+            assert!(gap > spacing, "interchanges {gap} apart");
+        }
+        for c in &crossings {
+            // Straight from the end of the bend to well past the crossing.
+            let from = c.s - f64::from(INTERCHANGE_BEFORE) + 1e-6;
+            let to = c.s + f64::from(INTERCHANGE_AFTER) - 1e-6;
+            let mut s = from;
+            while s < to {
+                assert_eq!(road.curvature(s), 0.0, "straight through {} at {s}", c.s);
+                s += 5.0;
+            }
+            // Leaning toward its ramps' side, 45° off the axis...
+            let heading = road.heading(c.s);
+            let lean = -c.side.sign() * f64::from(INTERCHANGE_HEADING_DEG).to_radians();
+            assert!(
+                (heading - lean).abs() < 1e-9,
+                "heading {}",
+                heading.to_degrees()
+            );
+            // ...so the crossing road its ramps turn onto heads as far off it
+            // the other way, within the limit too.
+            let crossing_road = heading + c.side.sign() * std::f64::consts::FRAC_PI_2;
+            assert!(crossing_road.abs() <= limit);
+            assert!((crossing_road + heading).abs() < 1e-9);
+        }
+    }
+
+    #[test]
+    fn the_ground_opens_on_the_ramps_side_and_only_for_the_cut_on_the_other() {
+        let road = road_to(4000.0, 0.5);
+        let c = *road.crossings().next().expect("an interchange");
+        let other = if c.side == Side::Left {
+            Side::Right
+        } else {
+            Side::Left
+        };
+        assert_eq!(road.openness(c.s + 100.0, c.side), 1.0);
+        assert!(road.kept_clear(c.s + 100.0, c.side));
+        assert_eq!(road.openness(c.s + 100.0, other), 0.0);
+        assert!(!road.kept_clear(c.s + 100.0, other));
+        assert_eq!(road.openness(c.s + 5.0, other), 1.0);
+        assert!(road.kept_clear(c.s + 5.0, other));
+        let far = f64::from(INTERCHANGE_OPEN + INTERCHANGE_OPEN_BLEND) + 1.0;
+        assert_eq!(road.openness(c.s - far, c.side), 0.0);
+        assert!(!road.kept_clear(c.s - far, c.side));
+    }
+
+    #[test]
+    fn a_crossing_is_dropped_once_its_open_ground_is_behind() {
+        let mut road = road_to(4000.0, 0.5);
+        let c = *road.crossings().next().expect("an interchange");
+        let reach = f64::from(INTERCHANGE_OPEN + INTERCHANGE_OPEN_BLEND);
+        road.trim_before(c.s + reach - 1.0);
+        assert_eq!(road.crossings().next().map(|k| k.s), Some(c.s));
+        road.trim_before(c.s + reach + 1.0);
+        assert_ne!(road.crossings().next().map(|k| k.s), Some(c.s));
     }
 
     #[test]

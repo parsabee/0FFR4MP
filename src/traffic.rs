@@ -75,6 +75,7 @@ use crate::config::{
     WHEELBASE,
 };
 use crate::game::CarRunner;
+use crate::lanes::{Rails, Shift};
 use crate::rng::{hash_u64, Rng};
 use crate::vehicle::{CarState, Footprint, Side};
 
@@ -209,6 +210,14 @@ pub(crate) struct Car {
     pub(crate) body: Body,
     /// The road's curvature where it stands (positive turning right).
     pub(crate) curvature: f32,
+    /// The guardrails' faces where it stands.
+    pub(crate) rails: Rails,
+    /// The lanes it may move into where it stands: not an exit-only lane, nor
+    /// an entrance's lane until it has joined ([`crate::lanes::joinable`]).
+    pub(crate) joinable: [bool; LANES],
+    /// How far each lane's line is moved across where it stands: an exit
+    /// lane's, out along its ramp leaving the road ([`crate::lanes::shift`]).
+    pub(crate) shift: [Shift; LANES],
 }
 
 impl Driver {
@@ -251,6 +260,13 @@ impl Driver {
             braking: 0.0,
             rng,
         }
+    }
+
+    /// Put it in `lane`, settled: not moving over, nor waiting to.
+    pub(crate) fn settle_in(&mut self, lane: usize) {
+        self.lane = lane;
+        self.from = lane;
+        self.pending = None;
     }
 
     /// What its lamps show this frame.
@@ -493,14 +509,31 @@ pub(crate) fn drive(cars: &mut [Car], player: &Body, obstacles: &[Body], pace: f
             .chain(obstacles.iter().copied())
             .collect();
         let car = &mut cars[i];
-        decide(&mut car.driver, &car.body, &others, player, pace, dt);
+        decide(
+            &mut car.driver,
+            &car.body,
+            car.joinable,
+            &others,
+            player,
+            pace,
+            dt,
+        );
         step(car, &others, player, pace, dt);
     }
 }
 
 /// Decide whether `driver`, driving `me`, starts, waits on, goes on with or
-/// gives up a lane change this step, on a run going at `pace`.
-fn decide(driver: &mut Driver, me: &Body, others: &[Body], player: &Body, pace: f32, dt: f32) {
+/// gives up a lane change this step, on a run going at `pace`, into only the
+/// lanes that are `joinable` there.
+fn decide(
+    driver: &mut Driver,
+    me: &Body,
+    joinable: [bool; LANES],
+    others: &[Body],
+    player: &Body,
+    pace: f32,
+    dt: f32,
+) {
     let cruise = driver.cruise(pace);
     driver.whim -= dt;
 
@@ -521,7 +554,9 @@ fn decide(driver: &mut Driver, me: &Body, others: &[Body], player: &Body, pace: 
     // no gap comes.
     if let Some((lane, wait)) = driver.pending {
         let wait = wait - dt;
-        if wait <= 0.0 && safe(me, cruise, lane, driver.line(lane), others, player) {
+        if !joinable[lane] {
+            driver.pending = None;
+        } else if wait <= 0.0 && safe(me, cruise, lane, driver.line(lane), others, player) {
             driver.from = driver.lane;
             driver.lane = lane;
             driver.pending = None;
@@ -546,6 +581,7 @@ fn decide(driver: &mut Driver, me: &Body, others: &[Body], player: &Body, pace: 
     if stuck {
         let now = idm(me.speed, cruise, here);
         choice = beside(driver.lane)
+            .filter(|&lane| joinable[lane])
             .filter(|&lane| safe(me, cruise, lane, driver.line(lane), others, player))
             .map(|lane| {
                 let ahead = ahead_in(me, lane, driver.line(lane), &everyone);
@@ -556,9 +592,13 @@ fn decide(driver: &mut Driver, me: &Body, others: &[Body], player: &Body, pace: 
             .map(|(lane, _)| lane);
     }
     if choice.is_none() && driver.whim <= 0.0 {
-        let lanes: Vec<usize> = beside(driver.lane).collect();
-        let lane = lanes[driver.rng.next_below(lanes.len() as u32) as usize];
-        if safe(me, cruise, lane, driver.line(lane), others, player) {
+        let lanes: Vec<usize> = beside(driver.lane).filter(|&lane| joinable[lane]).collect();
+        let lane = lanes
+            .get(driver.rng.next_below(lanes.len().max(1) as u32) as usize)
+            .copied();
+        if let Some(lane) =
+            lane.filter(|&lane| safe(me, cruise, lane, driver.line(lane), others, player))
+        {
             choice = Some(lane);
             driver.whim = whim_wait(&mut driver.rng);
         } else {
@@ -590,7 +630,7 @@ fn step(car: &mut Car, others: &[Body], player: &Body, pace: f32, dt: f32) {
     let ahead = [driver.from, driver.lane]
         .into_iter()
         .filter(|&lane| lane == driver.lane || driver.moving())
-        .filter_map(|lane| ahead_in(&me, lane, driver.line(lane), &everyone))
+        .filter_map(|lane| ahead_in(&me, lane, driver.line(lane) + car.shift[lane].by, &everyone))
         .min_by(|a, b| a.0.total_cmp(&b.0));
     let accel = idm(me.speed, cruise, ahead);
     let speed = (me.speed + accel * dt).clamp(0.0, player.speed);
@@ -608,16 +648,26 @@ fn step(car: &mut Car, others: &[Body], player: &Body, pace: f32, dt: f32) {
     // Steer for its place in the lane: a sideways speed that closes on it, a
     // heading that gives it, and the wheel that turns the car to that heading,
     // on top of the wheel that follows the curve.
-    let off = driver.line(driver.lane) - driver.car.offset;
+    // A lane turning off the road (an exit's, along its ramp) turns the car
+    // with it.
+    let shift = car.shift[driver.lane];
+    let off = driver.line(driver.lane) + shift.by - driver.car.offset;
     let most = lane_speed(speed);
     let sideways = (off * LANE_CLOSING).clamp(-most, most);
-    let want = (sideways / speed.max(1.0)).clamp(-0.5, 0.5).asin();
+    let want = (sideways / speed.max(1.0)).clamp(-0.5, 0.5).asin() + shift.slope.atan();
     let follow = (car.curvature * WHEELBASE).atan() / CarState::lock(speed.max(1.0));
     let wheel = follow + (want - driver.car.heading) * speed / (GRIP * STEER_RESPONSE);
 
     let mut moved = driver.car;
     let progress = moved
-        .step(wheel.clamp(-1.0, 1.0), speed, car.curvature, me.half, dt)
+        .step(
+            wheel.clamp(-1.0, 1.0),
+            speed,
+            car.curvature,
+            me.half,
+            car.rails,
+            dt,
+        )
         .progress;
     let next = Body {
         at: Vec2::new(moved.offset, me.at.y - progress),
@@ -695,6 +745,9 @@ mod tests {
                 ..body(CarRunner::lane_x(lane), z, speed)
             },
             curvature: 0.0,
+            rails: Rails::default(),
+            joinable: [true; LANES],
+            shift: [Shift::default(); LANES],
         }
     }
 
@@ -904,6 +957,36 @@ mod tests {
         let player = player_far_behind(14.0);
         drive(&mut cars, &player, &[], player.speed, FIXED_DT);
         assert!(cars[0].driver.speed <= 14.0);
+    }
+
+    #[test]
+    fn traffic_follows_its_lane_out_along_a_ramp_leaving_the_road() {
+        // An exit lane running out along its ramp as an exit's does to its
+        // gore's nose: the car in it keeps to it, turning with it.
+        let mut cars = vec![car(2, 0.0, 1.0, false, 20.0)];
+        cars[0].rails = Rails {
+            left: -5.64,
+            right: 12.0,
+        };
+        let player = player_far_behind(20.0);
+        let (length, out) = (32.0f32, 3.9f32);
+        let (start, line) = (cars[0].driver.s, cars[0].driver.line(2));
+        let mut worst = 0.0f32;
+        loop {
+            let along = (cars[0].driver.s - start) as f32;
+            if along >= length {
+                break;
+            }
+            let q = along / length;
+            let by = out * q * q;
+            cars[0].shift[2] = Shift {
+                by,
+                slope: 2.0 * out * q / length,
+            };
+            worst = worst.max((cars[0].driver.car.offset - (line + by)).abs());
+            drive(&mut cars, &player, &[], player.speed, FIXED_DT);
+        }
+        assert!(worst < 0.5, "{worst} off its lane");
     }
 
     #[test]
