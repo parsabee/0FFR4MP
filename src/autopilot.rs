@@ -97,7 +97,7 @@ impl Autopilot {
                 let model = pick_model(&game.traffic_cars, variant.0)?;
                 Some(Traffic {
                     x: driver.car.offset,
-                    lane_x: CarRunner::lane_x(driver.lane),
+                    lane_x: driver.line(driver.lane),
                     ahead: (driver.s - game.s) as f32,
                     speed: driver.speed,
                     half: model.footprint,

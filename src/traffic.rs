@@ -16,6 +16,18 @@
 //! ahead shrinks below a safe time headway, the harder the faster it is
 //! closing.
 //!
+//! # Places in the lane
+//!
+//! Drivers do not all keep to the middle of their lane: each has a place of
+//! its own across it ([`Driver::bias`]), from hugging its left edge to hugging
+//! its right, and keeps that place in whichever lane it is in. Toward a lane
+//! line a car comes no nearer than [`TRAFFIC_LINE_ROOM`], which leaves two
+//! cars hugging the same line from either side clear of each other. In an
+//! outer lane the room outward runs right up to the yellow edge line, which a
+//! car's body reaches but never crosses. So there is no place across the
+//! road, the rails and the lane lines included, that traffic never drives
+//! through.
+//!
 //! # Lane changes
 //!
 //! A car stuck behind a slower one moves over to pass it when a lane beside it
@@ -53,6 +65,7 @@
 
 use stickshift_math::glam::Vec2;
 
+use crate::config::TRAFFIC_LINE_ROOM;
 use crate::config::{
     BLINK_PERIOD, BRAKE_LIGHT_DECEL, BRAKE_LIGHT_HOLD, GRIP, LANES, LANE_WIDTH, TRAFFIC_ACCEL,
     TRAFFIC_BRAKE, TRAFFIC_BRAKE_MAX, TRAFFIC_HEADWAY, TRAFFIC_LANE_SPEED, TRAFFIC_LANE_TURN_DEG,
@@ -109,6 +122,11 @@ pub(crate) struct Driver {
     pub(crate) lane: usize,
     /// The lane it last left.
     from: usize,
+    /// Its place across a lane: from `-1`, hugging the lane's left edge, to
+    /// `1`, hugging its right ([`lane_line`]).
+    pub(crate) bias: f32,
+    /// Half its car's width, which sets how near an edge its place can be.
+    pub(crate) half_width: f32,
     /// Whether it signals before changing lanes (three drivers in four).
     pub(crate) signals: bool,
     /// A lane change it is signalling for: the lane, and the seconds until it
@@ -146,6 +164,11 @@ pub(crate) struct Body {
     pub(crate) heading: f32,
     /// Its speed, in world units per second.
     pub(crate) speed: f32,
+    /// The lanes a traffic car is in: its lane, and while it moves over, the
+    /// lane it is leaving too. A car follows any car in its lane, wherever
+    /// each keeps across it, so two never pass inside one lane. The player has
+    /// none: it is wherever it drives ([`in_way`]).
+    pub(crate) lanes: [Option<usize>; 2],
 }
 
 impl Body {
@@ -186,18 +209,28 @@ pub(crate) struct Car {
 }
 
 impl Driver {
-    /// The driver of a traffic car that spawns at the road's `lot` (at `s`
-    /// along it) in `lane` while the player drives at `player_speed`.
-    /// Everything about the driver comes from the lot, independent of the lane
-    /// PRNG.
-    pub(crate) fn for_lot(lot: i64, s: f64, lane: usize, player_speed: f32) -> Self {
+    /// The driver of a traffic car `half_width` wide each side that spawns at
+    /// the road's `lot` (at `s` along it) in `lane` while the player drives at
+    /// `player_speed`, at its place in the lane. Everything about the driver
+    /// comes from the lot, independent of the lane PRNG.
+    pub(crate) fn for_lot(
+        lot: i64,
+        s: f64,
+        lane: usize,
+        half_width: f32,
+        player_speed: f32,
+    ) -> Self {
         let mut rng = Rng::new(hash_u64(lot as u64 ^ 0x7AFF_1C00_D21F_E500));
         let share = TRAFFIC_SHARE_MIN + (TRAFFIC_SHARE_MAX - TRAFFIC_SHARE_MIN) * rng.next_unit();
         let signals = rng.next_unit() < TRAFFIC_SIGNALLERS;
         let whim = whim_wait(&mut rng);
+        // Its place in the lane, from a hash of its own so the random sequence
+        // above (and every driver's whims) is unchanged by it.
+        let roll = (hash_u64(lot as u64 ^ 0x00B1_A50F_1A4E) >> 40) as f32 / (1u64 << 24) as f32;
+        let bias = 2.0 * roll - 1.0;
         Self {
             car: CarState {
-                offset: CarRunner::lane_x(lane),
+                offset: lane_line(lane, bias, half_width),
                 ..CarState::default()
             },
             s,
@@ -205,6 +238,8 @@ impl Driver {
             share,
             lane,
             from: lane,
+            bias,
+            half_width,
             signals,
             pending: None,
             blinking: 0.0,
@@ -234,7 +269,7 @@ impl Driver {
             None if self.moving() => self.lane,
             None => return None,
         };
-        Some(if CarRunner::lane_x(toward) > self.car.offset {
+        Some(if self.line(toward) > self.car.offset {
             Side::Right
         } else {
             Side::Left
@@ -243,12 +278,50 @@ impl Driver {
 
     /// Whether it is moving over into its lane.
     pub(crate) fn moving(&self) -> bool {
-        (CarRunner::lane_x(self.lane) - self.car.offset).abs() > SETTLED
+        (self.line(self.lane) - self.car.offset).abs() > SETTLED
+    }
+
+    /// Where across the road it drives in `lane`: its place there.
+    pub(crate) fn line(&self, lane: usize) -> f32 {
+        lane_line(lane, self.bias, self.half_width)
+    }
+
+    /// The lanes it is in ([`Body::lanes`]).
+    pub(crate) fn lanes(&self) -> [Option<usize>; 2] {
+        [
+            Some(self.lane),
+            (self.moving() && self.from != self.lane).then_some(self.from),
+        ]
     }
 
     /// Its cruising speed, with the player driving at `player_speed`.
     fn cruise(&self, player_speed: f32) -> f32 {
         self.share * player_speed
+    }
+}
+
+/// Where across the road a car `half_width` wide each side drives in `lane`
+/// with place `bias` (`-1` to `1`): the lane's centre, moved that share of the
+/// way toward the edge on that side. Toward a lane line the edge is the line
+/// less [`TRAFFIC_LINE_ROOM`]; outward from an outer lane, the yellow edge
+/// line itself (the road's lanes end there).
+pub(crate) fn lane_line(lane: usize, bias: f32, half_width: f32) -> f32 {
+    let centre = CarRunner::lane_x(lane);
+    let to_line = LANE_WIDTH / 2.0 - half_width - TRAFFIC_LINE_ROOM;
+    let edge = LANES as f32 * LANE_WIDTH / 2.0;
+    let to_edge = edge - centre.abs() - half_width;
+    let outward = |right: bool| {
+        if right {
+            lane + 1 == LANES
+        } else {
+            lane == 0
+        }
+    };
+    let room = |right: bool| if outward(right) { to_edge } else { to_line }.max(0.0);
+    if bias >= 0.0 {
+        centre + bias * room(true)
+    } else {
+        centre + bias * room(false)
     }
 }
 
@@ -286,35 +359,51 @@ pub(crate) fn idm(speed: f32, cruise: f32, ahead: Option<(f32, f32)>) -> f32 {
 }
 
 /// Whether `other` is in the way of a body of half width `half_width` driving
-/// down the middle of `lane`, with `room` to spare beside it.
-fn in_lane(other: &Body, lane: usize, half_width: f32, room: f32) -> bool {
-    (other.at.x - CarRunner::lane_x(lane)).abs() < half_width + other.reach() + room
+/// down the road `line` across it, with `room` to spare beside it.
+fn in_way(other: &Body, line: f32, half_width: f32, room: f32) -> bool {
+    in_path(other, line, line, half_width, room)
 }
 
-/// The nearest of `others` ahead of `me` and in the way down `lane`: its gap
-/// bumper to bumper, and its speed.
-fn ahead_in(me: &Body, lane: usize, others: &[Body]) -> Option<(f32, f32)> {
+/// Whether `other` is in the way of a body of half width `half_width` moving
+/// across the road from `from` to `to`, with `room` to spare beside it: whether
+/// it is anywhere in the band the body sweeps.
+fn in_path(other: &Body, from: f32, to: f32, half_width: f32, room: f32) -> bool {
+    let reach = half_width + other.reach() + room;
+    other.at.x > from.min(to) - reach && other.at.x < from.max(to) + reach
+}
+
+/// Whether `other` is in `lane`, or in the way down `line` there: what a car
+/// driving `line` in `lane` follows.
+fn in_lane(other: &Body, lane: usize, line: f32, half_width: f32) -> bool {
+    other.lanes.contains(&Some(lane)) || in_way(other, line, half_width, SIDE_ROOM)
+}
+
+/// The nearest of `others` ahead of `me` and in its way down `line` in
+/// `lane`: its gap bumper to bumper, and its speed.
+fn ahead_in(me: &Body, lane: usize, line: f32, others: &[Body]) -> Option<(f32, f32)> {
     others
         .iter()
-        .filter(|other| other.at.y < me.at.y && in_lane(other, lane, me.half.x, SIDE_ROOM))
+        .filter(|other| other.at.y < me.at.y && in_lane(other, lane, line, me.half.x))
         .map(|other| (other.gap_ahead_of(me.at.y, me.half.y), other.speed))
         .min_by(|a, b| a.0.total_cmp(&b.0))
 }
 
-/// The nearest of `others` behind `me` and in the way down `lane`: its gap
-/// bumper to bumper, and its speed.
-fn behind_in(me: &Body, lane: usize, others: &[Body]) -> Option<(f32, f32)> {
+/// The nearest of `others` behind `me` and in its way down `line` in `lane`:
+/// its gap bumper to bumper, and its speed.
+fn behind_in(me: &Body, lane: usize, line: f32, others: &[Body]) -> Option<(f32, f32)> {
     others
         .iter()
-        .filter(|other| other.at.y >= me.at.y && in_lane(other, lane, me.half.x, SIDE_ROOM))
+        .filter(|other| other.at.y >= me.at.y && in_lane(other, lane, line, me.half.x))
         .map(|other| (me.gap_ahead_of(other.at.y, other.half.y), other.speed))
         .min_by(|a, b| a.0.total_cmp(&b.0))
 }
 
-/// Whether the player leaves `lane` free for a car with body `me` to move into:
-/// the player is not in it or steering into it, near enough to come up on the
-/// car while it moves over.
-fn player_leaves(me: &Body, lane: usize, player: &Body) -> bool {
+/// Whether the player leaves the way to `line` free for a car with body `me` to
+/// move over to it: the player is not in the band the car sweeps across on its
+/// way there, or steering into it, near enough to come up on the car while it
+/// moves over. The player can drive beside a car in the same lane, so the way
+/// over matters as much as where it ends.
+fn player_leaves(me: &Body, line: f32, player: &Body) -> bool {
     let soon = Body {
         at: Vec2::new(
             player.at.x + player.speed * player.heading.sin() * PLAYER_LOOK_SECONDS,
@@ -322,8 +411,8 @@ fn player_leaves(me: &Body, lane: usize, player: &Body) -> bool {
         ),
         ..*player
     };
-    if !in_lane(player, lane, me.half.x, PLAYER_SIDE_ROOM)
-        && !in_lane(&soon, lane, me.half.x, PLAYER_SIDE_ROOM)
+    if !in_path(player, me.at.x, line, me.half.x, PLAYER_SIDE_ROOM)
+        && !in_path(&soon, me.at.x, line, me.half.x, PLAYER_SIDE_ROOM)
     {
         return true;
     }
@@ -336,21 +425,21 @@ fn player_leaves(me: &Body, lane: usize, player: &Body) -> bool {
     behind > TRAFFIC_PLAYER_ROOM + closing * TRAFFIC_PLAYER_SECONDS
 }
 
-/// Whether a car with body `me`, cruising at `cruise`, can move into `lane`
-/// safely among the traffic `others` and the `player`.
-fn safe(me: &Body, cruise: f32, lane: usize, others: &[Body], player: &Body) -> bool {
-    if !player_leaves(me, lane, player) {
+/// Whether a car with body `me`, cruising at `cruise`, can move over to `line`
+/// in `lane` safely among the traffic `others` and the `player`.
+fn safe(me: &Body, cruise: f32, lane: usize, line: f32, others: &[Body], player: &Body) -> bool {
+    if !player_leaves(me, line, player) {
         return false;
     }
     let everyone: Vec<Body> = others.iter().copied().chain([*player]).collect();
-    if let Some(ahead) = ahead_in(me, lane, &everyone) {
+    if let Some(ahead) = ahead_in(me, lane, line, &everyone) {
         if ahead.0 < TRAFFIC_MIN_GAP + me.speed * 0.3
             || idm(me.speed, cruise, Some(ahead)) < -TRAFFIC_BRAKE
         {
             return false;
         }
     }
-    if let Some((gap, speed)) = behind_in(me, lane, others) {
+    if let Some((gap, speed)) = behind_in(me, lane, line, others) {
         // The car behind there must not have to brake hard for this one.
         if gap < TRAFFIC_MIN_GAP + 1.0 || idm(speed, speed, Some((gap, me.speed))) < -TRAFFIC_BRAKE
         {
@@ -393,11 +482,13 @@ fn decide(driver: &mut Driver, me: &Body, others: &[Body], player: &Body, dt: f3
     driver.whim -= dt;
 
     // Moving over: go back if the player comes up, while the car is still on the
-    // side of the lane it left. (Back in its lane, it has nothing to go back to.)
+    // side of the lane line it left. (Back in its lane, it has nothing to go
+    // back to.)
     if driver.moving() && driver.lane != driver.from {
-        let still_back =
-            (driver.car.offset - CarRunner::lane_x(driver.from)).abs() < LANE_WIDTH / 2.0;
-        if still_back && !player_leaves(me, driver.lane, player) {
+        let between = 0.5 * (CarRunner::lane_x(driver.from) + CarRunner::lane_x(driver.lane));
+        let still_back = (driver.car.offset - between).signum()
+            == (CarRunner::lane_x(driver.from) - between).signum();
+        if still_back && !player_leaves(me, driver.line(driver.lane), player) {
             driver.lane = driver.from;
         }
         return;
@@ -407,7 +498,7 @@ fn decide(driver: &mut Driver, me: &Body, others: &[Body], player: &Body, dt: f3
     // no gap comes.
     if let Some((lane, wait)) = driver.pending {
         let wait = wait - dt;
-        if wait <= 0.0 && safe(me, cruise, lane, others, player) {
+        if wait <= 0.0 && safe(me, cruise, lane, driver.line(lane), others, player) {
             driver.from = driver.lane;
             driver.lane = lane;
             driver.pending = None;
@@ -423,7 +514,7 @@ fn decide(driver: &mut Driver, me: &Body, others: &[Body], player: &Body, dt: f3
     }
 
     let everyone: Vec<Body> = others.iter().copied().chain([*player]).collect();
-    let here = ahead_in(me, driver.lane, &everyone);
+    let here = ahead_in(me, driver.lane, driver.line(driver.lane), &everyone);
     let stuck = here.is_some_and(|(gap, speed)| {
         speed < cruise * (1.0 - TRAFFIC_PASS_MARGIN)
             && gap < me.speed * PASS_LOOK_SECONDS + PASS_LOOK_ROOM
@@ -432,8 +523,11 @@ fn decide(driver: &mut Driver, me: &Body, others: &[Body], player: &Body, dt: f3
     if stuck {
         let now = idm(me.speed, cruise, here);
         choice = beside(driver.lane)
-            .filter(|&lane| safe(me, cruise, lane, others, player))
-            .map(|lane| (lane, idm(me.speed, cruise, ahead_in(me, lane, &everyone))))
+            .filter(|&lane| safe(me, cruise, lane, driver.line(lane), others, player))
+            .map(|lane| {
+                let ahead = ahead_in(me, lane, driver.line(lane), &everyone);
+                (lane, idm(me.speed, cruise, ahead))
+            })
             .filter(|&(_, then)| then > now + TRAFFIC_PASS_GAIN)
             .max_by(|a, b| a.1.total_cmp(&b.1))
             .map(|(lane, _)| lane);
@@ -441,7 +535,7 @@ fn decide(driver: &mut Driver, me: &Body, others: &[Body], player: &Body, dt: f3
     if choice.is_none() && driver.whim <= 0.0 {
         let lanes: Vec<usize> = beside(driver.lane).collect();
         let lane = lanes[driver.rng.next_below(lanes.len() as u32) as usize];
-        if safe(me, cruise, lane, others, player) {
+        if safe(me, cruise, lane, driver.line(lane), others, player) {
             choice = Some(lane);
             driver.whim = whim_wait(&mut driver.rng);
         } else {
@@ -472,7 +566,7 @@ fn step(car: &mut Car, others: &[Body], player: &Body, dt: f32) {
     let ahead = [driver.from, driver.lane]
         .into_iter()
         .filter(|&lane| lane == driver.lane || driver.moving())
-        .filter_map(|lane| ahead_in(&me, lane, &everyone))
+        .filter_map(|lane| ahead_in(&me, lane, driver.line(lane), &everyone))
         .min_by(|a, b| a.0.total_cmp(&b.0));
     let accel = idm(me.speed, cruise, ahead);
     let speed = (me.speed + accel * dt).clamp(0.0, player.speed);
@@ -487,10 +581,10 @@ fn step(car: &mut Car, others: &[Body], player: &Body, dt: f32) {
         driver.blinking = 0.0;
     }
 
-    // Steer for the lane: a sideways speed that closes on its centre, a heading
-    // that gives it, and the wheel that turns the car to that heading, on top
-    // of the wheel that follows the curve.
-    let off = CarRunner::lane_x(driver.lane) - driver.car.offset;
+    // Steer for its place in the lane: a sideways speed that closes on it, a
+    // heading that gives it, and the wheel that turns the car to that heading,
+    // on top of the wheel that follows the curve.
+    let off = driver.line(driver.lane) - driver.car.offset;
     let most = lane_speed(speed);
     let sideways = (off * LANE_CLOSING).clamp(-most, most);
     let want = (sideways / speed.max(1.0)).clamp(-0.5, 0.5).asin();
@@ -505,6 +599,7 @@ fn step(car: &mut Car, others: &[Body], player: &Body, dt: f32) {
         at: Vec2::new(moved.offset, me.at.y - progress),
         heading: moved.heading,
         speed,
+        lanes: driver.lanes(),
         ..me
     };
     let mut clear = next.footprint();
@@ -528,16 +623,20 @@ fn step(car: &mut Car, others: &[Body], player: &Body, dt: f32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::{GUARDRAIL_POST_HALF, GUARDRAIL_X};
     use stickshift_core::FIXED_DT;
 
     const HALF: Vec2 = Vec2::new(0.6, 1.425);
 
+    /// A body `x` across the road and `z` back down it, in no lane (as the
+    /// player is).
     fn body(x: f32, z: f32, speed: f32) -> Body {
         Body {
             at: Vec2::new(x, z),
             half: HALF,
             heading: 0.0,
             speed,
+            lanes: [None, None],
         }
     }
 
@@ -549,7 +648,12 @@ mod tests {
             signals,
             whim: f32::INFINITY,
             speed,
-            ..Driver::for_lot(1, 0.0, lane, speed)
+            bias: 0.0,
+            car: CarState {
+                offset: CarRunner::lane_x(lane),
+                ..CarState::default()
+            },
+            ..Driver::for_lot(1, 0.0, lane, HALF.x, speed)
         }
     }
 
@@ -562,7 +666,10 @@ mod tests {
                 s: -f64::from(z),
                 ..driver(lane, share, signals, speed)
             },
-            body: body(CarRunner::lane_x(lane), z, speed),
+            body: Body {
+                lanes: [Some(lane), None],
+                ..body(CarRunner::lane_x(lane), z, speed)
+            },
             curvature: 0.0,
         }
     }
@@ -645,12 +752,7 @@ mod tests {
             car(1, 0.0, 0.8, false, 24.0),
         ];
         // The player straddles the middle and right lanes' edge, coming up fast.
-        let mut player = Body {
-            at: Vec2::new(1.5, 20.0),
-            half: HALF,
-            heading: 0.0,
-            speed: 40.0,
-        };
+        let mut player = body(1.5, 20.0, 40.0);
         for _ in 0..(1.0 / FIXED_DT) as usize {
             drive(&mut cars, &player, FIXED_DT);
             player.at.y -= player.speed * FIXED_DT;
@@ -667,12 +769,7 @@ mod tests {
             let mut cars = vec![car(1, 0.0, 0.8, false, 10.0)];
             cars[0].driver.whim = 0.0;
             for _ in 0..240 {
-                let player = Body {
-                    at: Vec2::new(x, cars[0].body.at.y),
-                    half: HALF,
-                    heading: 0.0,
-                    speed: 10.0,
-                };
+                let player = body(x, cars[0].body.at.y, 10.0);
                 drive(&mut cars, &player, FIXED_DT);
                 assert!(
                     !cars[0].body.footprint().overlaps(&player.footprint()),
@@ -760,7 +857,7 @@ mod tests {
     #[test]
     fn three_drivers_in_four_signal_and_cruising_speeds_spread_out() {
         let drivers: Vec<Driver> = (0..4000)
-            .map(|lot| Driver::for_lot(lot, 0.0, 1, 20.0))
+            .map(|lot| Driver::for_lot(lot, 0.0, 1, HALF.x, 20.0))
             .collect();
         let signallers = drivers.iter().filter(|d| d.signals).count() as f32 / 4000.0;
         assert!(
@@ -808,6 +905,135 @@ mod tests {
             );
             assert!(driver.car.heading.abs() < 0.02, "points down the road");
             assert!(driver.s > 100.0, "drove on round the curve: {}", driver.s);
+        }
+    }
+
+    #[test]
+    fn drivers_keep_to_places_of_their_own_across_the_lane() {
+        // Places spread over the whole lane, either side of its middle.
+        let biases: Vec<f32> = (0..4000)
+            .map(|lot| Driver::for_lot(lot, 0.0, 1, HALF.x, 20.0).bias)
+            .collect();
+        let mean = biases.iter().sum::<f32>() / biases.len() as f32;
+        assert!(biases.iter().all(|b| (-1.0..=1.0).contains(b)));
+        assert!(biases.iter().any(|b| *b < -0.95) && biases.iter().any(|b| *b > 0.95));
+        assert!(mean.abs() < 0.05, "centred on the middle: {mean}");
+
+        // Every place, for the widest car, stays inside its lane's lines, with
+        // the room each asks, and inside the yellow edge lines: at most on them.
+        let half = 0.75;
+        for lane in 0..LANES {
+            for bias in [-1.0f32, -0.5, 0.0, 0.5, 1.0] {
+                let x = lane_line(lane, bias, half);
+                let centre = CarRunner::lane_x(lane);
+                let (left, right) = (x - half, x + half);
+                let edge = LANES as f32 * LANE_WIDTH / 2.0 + 1e-4;
+                let line = LANE_WIDTH / 2.0 - TRAFFIC_LINE_ROOM + 1e-4;
+                assert!(
+                    left >= -edge && right <= edge,
+                    "lane {lane} at {bias}: inside the edge lines"
+                );
+                if lane > 0 {
+                    assert!(
+                        left >= centre - line,
+                        "lane {lane} at {bias}: inside its left line"
+                    );
+                }
+                if lane + 1 < LANES {
+                    assert!(
+                        right <= centre + line,
+                        "lane {lane} at {bias}: inside its right line"
+                    );
+                }
+            }
+        }
+
+        // The outermost places run over the spot a player hugging the rail holds.
+        let hug = GUARDRAIL_X - GUARDRAIL_POST_HALF - HALF.x;
+        assert!(lane_line(LANES - 1, 1.0, HALF.x) + HALF.x > hug - HALF.x);
+        assert!(lane_line(0, -1.0, HALF.x) - HALF.x < -(hug - HALF.x));
+    }
+
+    #[test]
+    fn a_car_keeps_its_place_in_its_lane_and_in_the_next() {
+        // A car whose place is near its lane's right edge settles there, and
+        // after changing lanes, settles at the same place in the new one.
+        let mut cars = vec![car(1, 0.0, 1.0, false, 20.0)];
+        cars[0].driver.bias = 0.8;
+        let player = player_far_behind(20.0);
+        for _ in 0..(3.0 / FIXED_DT) as usize {
+            drive(&mut cars, &player, FIXED_DT);
+        }
+        let driver = &cars[0].driver;
+        assert!(
+            (driver.car.offset - driver.line(1)).abs() < 0.05,
+            "settled at its place"
+        );
+        assert!(
+            driver.line(1) > CarRunner::lane_x(1) + 0.5,
+            "near the lane's right edge"
+        );
+
+        cars[0].driver.lane = 0;
+        for _ in 0..(4.0 / FIXED_DT) as usize {
+            drive(&mut cars, &player, FIXED_DT);
+        }
+        let driver = &cars[0].driver;
+        assert!(
+            (driver.car.offset - driver.line(0)).abs() < 0.05,
+            "at its place in lane 0"
+        );
+        assert!(driver.line(0) > CarRunner::lane_x(0) + 0.5);
+    }
+
+    #[test]
+    fn cars_in_one_lane_never_pass_side_by_side() {
+        // A fast car comes up behind a slow one in the same lane, the two keeping
+        // to opposite edges of it. Their bodies would clear each other, but the
+        // fast car follows the slow one rather than squeezing past inside the
+        // lane: while both are in it, it never draws level.
+        let mut slow = car(1, 0.0, 0.4, false, 20.0);
+        slow.driver.bias = -1.0;
+        let mut fast = car(1, 30.0, 1.0, false, 20.0);
+        fast.driver.bias = 1.0;
+        fast.id = 1;
+        for car in [&mut slow, &mut fast] {
+            car.driver.car.offset = car.driver.line(1);
+            car.body.at.x = car.driver.car.offset;
+        }
+        let mut cars = vec![slow, fast];
+        let player = player_far_behind(30.0);
+        for _ in 0..(10.0 / FIXED_DT) as usize {
+            drive(&mut cars, &player, FIXED_DT);
+            let (a, b) = (
+                &cars.iter().find(|c| c.id == 0).unwrap(),
+                &cars.iter().find(|c| c.id == 1).unwrap(),
+            );
+            if a.body.lanes.contains(&Some(1)) && b.body.lanes.contains(&Some(1)) {
+                assert!(
+                    b.body.at.y > a.body.at.y + a.body.half.y + b.body.half.y,
+                    "the fast car drew level inside the lane"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_lane_change_never_sweeps_across_the_player_alongside() {
+        // A car at the outer edge of the left lane, with the player driving
+        // beside it nearer that lane's inner line: the way over to the next lane
+        // runs through the player, so however much it wants to move, it stays.
+        let mut cars = vec![car(0, 0.0, 1.0, false, 20.0)];
+        cars[0].driver.bias = -1.0;
+        cars[0].driver.car.offset = cars[0].driver.line(0);
+        cars[0].body.at.x = cars[0].driver.car.offset;
+        cars[0].driver.whim = 0.0;
+        for _ in 0..(3.0 / FIXED_DT) as usize {
+            let beside = cars[0].driver.line(0) + 2.0 * HALF.x + SIDE_ROOM;
+            let player = body(beside, cars[0].body.at.y, 20.0);
+            drive(&mut cars, &player, FIXED_DT);
+            assert_eq!(cars[0].driver.lane, 0, "set off across the player");
+            assert!(!cars[0].body.footprint().overlaps(&player.footprint()));
         }
     }
 }
