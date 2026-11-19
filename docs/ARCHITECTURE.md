@@ -24,9 +24,9 @@ The engine owns the loop. A game is any type implementing
 
 | Hook | Called | The demo's implementation |
 |---|---|---|
-| `init(&mut EngineCtx)` | exactly once, before the first `update` | [game.rs:1705](../src/game.rs#L1705) |
-| `update(&mut EngineCtx, dt)` | 0..N times per frame, `dt` always `FIXED_DT` | [game.rs:1829](../src/game.rs#L1829) |
-| `render(&mut EngineCtx)` | exactly once per frame, after that frame's updates | [game.rs:1968](../src/game.rs#L1968) → [render.rs:55](../src/render.rs#L55) |
+| `init(&mut EngineCtx)` | exactly once, before the first `update` | [game.rs:1828](../src/game.rs#L1828) |
+| `update(&mut EngineCtx, dt)` | 0..N times per frame, `dt` always `FIXED_DT` | [game.rs:1952](../src/game.rs#L1952) |
+| `render(&mut EngineCtx)` | exactly once per frame, after that frame's updates | [game.rs:2106](../src/game.rs#L2106) → [render.rs:55](../src/render.rs#L55) |
 
 [`EngineCtx`](https://github.com/parsabee/StickShiftEngine/blob/v0.2.2/crates/stickshift-core/src/context.rs#L89) is the only channel into the engine. It
 is built fresh by the driver for each hook call and dropped immediately after, so a game cannot
@@ -53,7 +53,7 @@ the car's handling, the traffic's driving, the collision test, the difficulty ra
 renderer. The *game binary* does: `main.rs` calls
 [`run_with_backend`](https://github.com/parsabee/StickShiftEngine/blob/v0.2.2/crates/stickshift-core/src/app.rs#L158) with a factory closure that builds a
 `stickshift_render::MetalRenderer` and boxes it as `dyn Renderer`
-([main.rs:199](../src/main.rs#L199)). `metal` therefore reaches the process
+([main.rs:200](../src/main.rs#L200)). `metal` therefore reaches the process
 through `stickshift-render` and the game binary only, never through `stickshift-core` (ARCHITECTURE §2).
 The `stickshift-render` dependency is even `cfg`-gated to macOS in
 [Cargo.toml](../Cargo.toml#L36).
@@ -101,7 +101,7 @@ same frames, on any machine, with or without a GPU.
 ### Driving the car
 
 Each `Playing` step, `update` reads the steering keys **held**, not pressed
-([`steering`](../src/game.rs#L553): `Left` is `-1`, `Right` is `1`, both or neither `0`), and advances
+([`steering`](../src/game.rs#L591): `Left` is `-1`, `Right` is `1`, both or neither `0`), and advances
 the car one fixed step through [`CarState::step`](../src/vehicle.rs#L123). That is a kinematic
 bicycle model in game code ([vehicle.rs](../src/vehicle.rs)): the car goes where its front wheels
 point. Turned by `δ`, the wheels turn the car at `v · tan δ / L`, and its heading splits the speed
@@ -117,17 +117,17 @@ into progress down the road and drift across it. Three limits make it handle lik
   car up with the curve and carries it round.
 
 The speed is the run's ramp, and `Up`, held, accelerates on top of it
-([`accelerating`](../src/game.rs#L561)): `boost` builds from `0` to `1` over `BOOST_UP_SECONDS` and
-drains over `BOOST_DOWN_SECONDS` once let go, and [`current_speed`](../src/game.rs#L508) is the
-run's speed ([`run_speed`](../src/game.rs#L524)) times up to `BOOST_MAX`. Everything the car does
+([`accelerating`](../src/game.rs#L599)): `boost` builds from `0` to `1` over `BOOST_UP_SECONDS` and
+drains over `BOOST_DOWN_SECONDS` once let go, and [`current_speed`](../src/game.rs#L546) is the
+run's speed ([`run_speed`](../src/game.rs#L562)) times up to `BOOST_MAX`. Everything the car does
 reads the boosted speed: how far it goes, how much it can steer, how hard it hits. Traffic cruises
 at its share of the run's speed alone, passed to [`traffic::drive`](../src/traffic.rs#L485) as its
 `pace`, so flooring it does not speed the traffic up. A bump knocks the boost out. The body rocks
-with it ([`squat`](../src/game.rs#L582)): its nose `pitch` rides a damped spring (`SQUAT_HZ`,
+with it ([`squat`](../src/game.rs#L620)): its nose `pitch` rides a damped spring (`SQUAT_HZ`,
 `SQUAT_DAMPING`) pulled toward `SQUAT_DEG` of lift while the boost builds, `SQUAT_DIP_DEG` of dip
 while it drains, and level otherwise, so pressing `Up` kicks the nose up past where it holds and it
 settles level at full speed. The drawn car tips about the axle at the road it rocks on (the rear
-one nose up, the front one nose down), so its wheels stay down ([`rocked`](../src/game.rs#L602)), and
+one nose up, the front one nose down), so its wheels stay down ([`rocked`](../src/game.rs#L640)), and
 a crash starts from the body as it was rocked. Otherwise the
 car only chooses its direction. Its state is relative to
 the road (offset across it, heading against the road's direction where the car is), and the step
@@ -139,7 +139,7 @@ physics drives it. The guardrails hold the car's body at a rail's inner face, an
 touching one is a hit: a bump early on, a crash at speed ([below](#crashes)).
 
 A hit is when the car bodies touch, and how hard it is decides between a bump and a crash
-([below](#crashes)): [`hits`](../src/game.rs#L631) builds each car's
+([below](#crashes)): [`hits`](../src/game.rs#L669) builds each car's
 [`Footprint`](../src/vehicle.rs#L203), a box the size of its model turned with its heading, in the
 road's frame measured from the player, and [`overlaps`](../src/vehicle.rs#L241) tests the pair on
 their four axes (the separating axis theorem). The road's frame bends with a curve, which moves a
@@ -158,7 +158,7 @@ the same in a curve as on a straight; in a curve each car also turns its wheels 
 holds the curve (`tan δ = κ L`), on top of steering for its lane.
 
 Each `Playing` step, after the player has moved and the crash test has run (and each step a crash
-plays out, [below](#crashes)), [`drive_traffic`](../src/game.rs#L658) hands every car to [`traffic::drive`](../src/traffic.rs#L485),
+plays out, [below](#crashes)), [`drive_traffic`](../src/game.rs#L696) hands every car to [`traffic::drive`](../src/traffic.rs#L485),
 which drives them front to back, each against where the others stand by then:
 
 - **Places in the lane.** Drivers do not all keep to the middle of their lane: each keeps a place
@@ -201,7 +201,7 @@ At `CRASH_MAGNITUDE` or over the hit is a crash. With the run starting at speed 
 threshold at 12, a square hit crashes from the start, a glancing one from speed 20 (about 19
 seconds in), a rail from about 34 (47 seconds), and at the top speed of 45 everything does.
 
-**A bump** is a softer hit, and the run goes on ([`bump`](../src/game.rs#L1435)). The two cars come
+**A bump** is a softer hit, and the run goes on ([`bump`](../src/game.rs#L1478)). The two cars come
 apart, half each across the road and the car ahead on along it, with room for the corners their
 turns swing out; each is turned away from the other by up to `CRASH_BUMP_TURN_DEG` (all of it for a
 side-to-side hit); and the car ahead is shoved on by its share of the closing speed. A traffic car
@@ -213,7 +213,7 @@ second rather than every step. Every bump throws sparks from where the cars touc
 or from the car's side against the rail ([below](#sparks)).
 
 **A crash plays out** ([crash.rs](../src/crash.rs)). The cars drive on the game's own model, which
-knows nothing of mass, so at the impact [`crash`](../src/game.rs#L805) hands the player's car and
+knows nothing of mass, so at the impact [`crash`](../src/game.rs#L843) hands the player's car and
 the cars it touched over to a small rigid-body simulation, the `Wreck`: each car becomes a box with
 mass, moments of inertia, a velocity, a spin, a height and a tilt, carrying on exactly as it was
 moving at the start of that step, before it moved into the other (so the crash never begins with
@@ -276,6 +276,26 @@ face down the world's `-Z` whatever the road was doing.
 
 ---
 
+### Scoring
+
+The score is its own count (`points`), no longer the distance driven
+([`score`](../src/game.rs#L583)). Each `Playing` step adds the run's speed (`run_speed`: the ramp,
+less bumps, not the boost) times the step, times `SCORE_BOOST` (2) while `Up` is held. So it climbs
+as the run speeds up, and the ×2 is exactly ×2: the boost's own extra speed does not count a second
+time. `doubled` says whether it is counting double, which the HUD shows as a white regulatory sign
+beside the score plate, its "×" a shape in the sign kit (`times_points`), since the font atlas is
+ASCII.
+
+**Near misses** ([`near_misses`](../src/game.rs#L1700)) pay for threading between two obstacles side
+by side. Each clean step (no bump, no crash), the traffic cars beside the player's car (bodies
+overlapping along the road) are sorted by side, and on each side the nearest obstacle counts: the
+nearest car, or the guardrail if it is nearer. When both sides' gaps (body to body across the road)
+are within `NEAR_MISS_GAP`, the pair pays `NEAR_MISS_POINTS` times how far the run has sped up
+(`run_speed / SPEED`), times `SCORE_BOOST` while `Up` is held. A pair pays once: it is remembered
+while either of its cars is still beside the player's car. The bonus shows over the car
+([`Bonus`](../src/game.rs#L370)), placed through the camera's view-projection, which the render pass
+hands the HUD, rising by `HUD_BONUS_RISE` and fading over `HUD_BONUS_SECONDS`.
+
 ### Sparks
 
 Sparks are the engine's GPU particles (its `ParticleSystem`, part of the render seam since engine
@@ -285,7 +305,7 @@ up within `SPARK_SPREAD_DEG` of straight up at `SPARK_SPEED` on top of the speed
 came off (they inherit all of it), slowed by `SPARK_DRAG` so a fast car leaves them trailing,
 falling under `SPARK_GRAVITY`, and bouncing off a floor at the road's surface. To throw sparks, the
 demo places that one emitter where they come from, with the velocity of what threw them, and fires
-a burst ([`throw_sparks`](../src/game.rs#L1655)): `SPARKS_PER_SPEED` per unit of a bump's magnitude
+a burst ([`throw_sparks`](../src/game.rs#L1778)): `SPARKS_PER_SPEED` per unit of a bump's magnitude
 from where the cars touched, or from the car's side against a rail, and whatever the wreck reports
 each step of a crash. The engine moves and draws them, depth-tested against the scene and fogged
 like it, and keeps them moving on simulated time, so they land and fade under the game-over screen
@@ -295,7 +315,7 @@ the spark tests check.
 ### Tyre smoke and tyre marks
 
 Each rear tyre has two more emitters, placed at the tyre every step
-([`tyre_effects`](../src/game.rs#L1567), at the rear axle `TYRE_INSET` in from the car's sides):
+([`tyre_effects`](../src/game.rs#L1610), at the rear axle `TYRE_INSET` in from the car's sides):
 
 - **Smoke** as the car accelerates (`smoke_params`): pale grey alpha puffs leaving back and up,
   inheriting only `SMOKE_INHERIT` of the car's speed so they hang back as it pulls away, rising and
@@ -352,14 +372,14 @@ streamed entities have fallen behind).
 The engine's slots are spaced along its axis, `-Z`; the road is not. So the game streams the road
 in **lots**: lot `n` is the stretch of road `spawn_interval` (6) long centred `6n` along it, and
 each lot streams with the slot its middle's distance along `-Z` falls in
-([`lot_slot`](../src/game.rs#L357)). Where the road runs at an angle a slot takes up to two lots,
+([`lot_slot`](../src/game.rs#L391)). Where the road runs at an angle a slot takes up to two lots,
 so the road, its buildings and its traffic stay as dense along the road as on a straight; on a
 straight lot and slot coincide, and the layout is the one a straight road always had.
 
 The demo's focus is the player's position
-([`player_position`](../src/game.rs#L412)), and [`stream_road`](../src/game.rs#L1301) calls the
+([`player_position`](../src/game.rs#L446)), and [`stream_road`](../src/game.rs#L1344) calls the
 scene's `stream` each step from `update` and once in `init`, spawning every lot whose slot the
-scene fills with [`spawn_lot`](../src/game.rs#L1084). Per lot that is its road deck and guardrails,
+scene fills with [`spawn_lot`](../src/game.rs#L1127). Per lot that is its road deck and guardrails,
 a traffic car on a cadence (with a physics body and a box collider), two roadside buildings and,
 on its own cadence, a streetlight, all placed through the road at the lot's middle and turned
 with it, and each reported via
@@ -371,7 +391,7 @@ are built along its stretch of centreline ([scenery.rs](../src/scenery.rs)): the
 tile's textured quad bent in one-unit rows, with its markings running on unbroken from one lot to
 the next, and the rails in one-unit straight pieces with a post every two units of road. The
 spawn callback cannot reach the renderer (the scene is borrowed while it runs), so
-[`prepare_road`](../src/game.rs#L1228) builds the meshes of every lot the stream could reach this
+[`prepare_road`](../src/game.rs#L1271) builds the meshes of every lot the stream could reach this
 step before it is called, and once a lot's deck entity has been despawned its meshes are freed
 through `destroy_mesh`. The terrain is streamed the same way, render-only: chunks of
 `TERRAIN_CHUNK` (24) along the road, each the valley floor and hills bent along it, from just
@@ -403,7 +423,7 @@ The chase camera's clip range is set to match (`config::CAMERA_NEAR` 0.3 / `CAME
 from the engine's 0.1 / 100): the far plane clears the far city band (below) and the ground under
 it, and the near plane rose from 0.1 so the depth buffer stays precise out there (a few
 centimetres at 450). The camera trails the car down the road: it looks along the road's
-direction where the car is ([`follow_camera`](../src/game.rs#L1366)), never the car's own heading, so
+direction where the car is ([`follow_camera`](../src/game.rs#L1409)), never the car's own heading, so
 through a curve the view turns with the road, and a lane change turns the car in the frame and
 leaves the view where it was.
 
@@ -475,11 +495,11 @@ so the road's sideways wandering is never rebased; the heading limit keeps it to
 `f32` is still exact to a millimetre ten thousand units out.
 
 Two headless tests pin all of this: `a_run_only_ends_on_an_actual_collision`
-([game.rs:3335](../src/game.rs#L3335)) drives far enough to cross the rebase
+([game.rs:3473](../src/game.rs#L3473)) drives far enough to cross the rebase
 threshold, steering around traffic and replaying after any crash, and checks every crash against
 the cars' bodies where they stand, and
 `the_camera_stays_with_the_car_across_a_rebase`
-([game.rs:3382](../src/game.rs#L3382)) asserts the camera's pose *relative to
+([game.rs:3520](../src/game.rs#L3520)) asserts the camera's pose *relative to
 the car* changes no more on a rebase step than on an ordinary one. Both fail if the rebase
 bookkeeping above is dropped.
 
@@ -545,7 +565,7 @@ the point of shipping them as examples — `image` and `fontdue` stay **dev-depe
 ([Cargo.toml:41](../Cargo.toml#L41)), so the shipped binary gains neither an
 image codec nor a font parser. At runtime the embedded road PNG is decoded by
 `stickshift-assets`, and `font.bin` is a self-contained `KFNT` blob of metrics plus a single-channel
-distance field that [`load_font`](../src/hud.rs#L189) parses by hand.
+distance field that [`load_font`](../src/hud.rs#L196) parses by hand.
 
 The HUD's other shapes (its sign plates, key caps and arrows) are not baked at all: they are
 analytic, so [signs.rs](../src/signs.rs) computes their distance fields at startup (see [The
@@ -577,7 +597,7 @@ The seam is two traits in `stickshift-render-api`, bundled for the game as one
 The demo creates everything in `init`: two pipelines (`vertex_main`/`fragment_main` on the
 `[pos,normal,color]` layout, `textured_vertex_main`/`textured_fragment_main` on
 `[pos,normal,uv]`), the imported meshes and textures, the streetlight's pole and lamp head, and
-the font atlas — [game.rs:1705](../src/game.rs#L1705). The road deck, the guardrails and the
+the font atlas — [game.rs:1828](../src/game.rs#L1828). The road deck, the guardrails and the
 terrain follow the road's curves, so their meshes are built per stretch of road as it streams in
 and freed when it falls behind ([§3](#streaming-the-road-in-lots)). It keeps only the handles.
 
@@ -625,7 +645,7 @@ without a seam.
 **The clock.** A [`DayClock`](../src/daytime.rs#L277) holds each look's colours, sky and night
 level for 60 seconds, then blends them into the next look's over 20, so a day takes eight minutes.
 It counts **driving** time: `update`
-advances it from the `Playing` branch only ([game.rs:1879](../src/game.rs#L1879)), so it stands
+advances it from the `Playing` branch only ([game.rs:2005](../src/game.rs#L2005)), so it stands
 still on the title and game-over screens and while a crash plays out, and carries on across a
 replay. Runs are
 short, and this is what lets a session see the whole day. A session opens on the afternoon;
@@ -655,7 +675,7 @@ by more than a hundredth.
 
 **Pushed every frame.** The sun is sticky across the seam, so a fixed sun could be pushed once; a
 moving one is pushed by `render_frame` before the frame's first draw
-([render.rs:149](../src/render.rs#L149)), because whatever is in effect then lights the frame, sky
+([render.rs:151](../src/render.rs#L151)), because whatever is in effect then lights the frame, sky
 pass and shadow fit included. `init` also pushes the opening look, so it is in effect before
 anything is drawn.
 
@@ -714,7 +734,7 @@ and `no_traffic_beam_ever_switches_on_at_strength` pin it.
 **Glow.** Parts that give off light without lighting anything around them (car headlamps and tail
 lights, building windows, streetlight lamp heads) are drawn with an emissive `MaterialParams`
 colour, which costs nothing per light. Parts are picked out by their material names
-([`GLOW_MATERIALS`](../src/config.rs#L949)): the Quaternius cars name theirs `Headlights`,
+([`GLOW_MATERIALS`](../src/config.rs#L995)): the Quaternius cars name theirs `Headlights`,
 `TailLights` and `BrakeLight`, the Kenney buildings name their glass `window`. A test pins the
 committed models' names to that table. Each building lights its windows at its own brightness, or
 not at all for about one in four, picked per lot from the cosmetic hash. A building's windows are
@@ -742,7 +762,7 @@ The seam is the **2D overlay**
 `draw_overlay_quad`, and the backend batches them and flushes them at `submit` in its own
 orthographic, depth-disabled, alpha-blended pass **after** every 3D draw. So the HUD composites
 on top of the scene regardless of when it is recorded — which is why
-[`draw_hud`](../src/hud.rs#L639) can simply be the last thing
+[`draw_hud`](../src/hud.rs#L742) can simply be the last thing
 `render_frame` records. Among themselves, overlay quads blend source-over **in record order**, so
 the HUD records back to front. Coordinates are pixels with the origin top-left. A quad's fill is
 `Solid`, `Textured`, or `Sdf`; the overlay's colours are display-referred (it draws after the
@@ -751,9 +771,11 @@ scene's tonemap), so the HUD's colours are the brand's sRGB hex values divided b
 **It looks like freeway signage.** Each screen is a few signs: on `Ready` the logo (a green guide
 sign reading OFF-RAMP with an exit arrow) over the black title screen, a "PRESS [SPACE] TO START"
 prompt with the key drawn as a key cap, and a "← → STEER  ↑ ACCELERATE" hint; while `Playing`, and while a crash
-plays out, the score on a small green plate in the top-left corner, like a mile marker; on `GameOver`, a yellow GAME OVER
+plays out, the score on a small green plate in the top-left corner, like a mile marker (beside it, a
+white regulatory "×2" sign while the score counts double, and over the car, each near-miss bonus on
+a white informational sign that rises and fades: [below](#scoring)); on `GameOver`, a yellow GAME OVER
 warning plaque over a green board listing the score and the session best, and a replay prompt. When
-the run beat an earlier run's best ([`beats_best`](../src/game.rs#L381): the session's first run
+the run beat an earlier run's best ([`beats_best`](../src/game.rs#L415): the session's first run
 never counts), a yellow NEW BEST strip runs along the board's foot, like a guide sign's EXIT ONLY
 panel. Every size, colour and spacing is a `HUD_*` constant in [config.rs](../src/config.rs).
 
@@ -765,7 +787,7 @@ never parses a font. [`FontAtlas::layout`](https://github.com/parsabee/StickShif
 centering. Because the metrics are in em units, one atlas serves any pixel size — the HUD draws
 12-point labels and the 96-point wordmark from the same texture. The face is Overpass ExtraBold,
 the open-source descendant of Highway Gothic. `layout` has no letter-spacing, so the HUD lays text
-out a glyph at a time ([`glyphs`](../src/hud.rs#L387)) and tracks short legends out the way signs
+out a glyph at a time ([`glyphs`](../src/hud.rs#L394)) and tracks short legends out the way signs
 space them. Every legend is capitals, so lines are placed by the font's cap height, measured from
 the atlas's `H` at load, rather than by its line box. `gen_font` bakes the digits tabular, so the
 score plate holds still as the score counts up.
@@ -775,11 +797,11 @@ rounded plates, key caps and arrows come from the sign kit ([signs.rs](../src/si
 distance-field atlas (a disc, a ring, three arrows) that the game computes when it starts, since
 every shape is analytic, and samples in the same SDF mode as the text, with the same crisp edge at
 any size. A rounded rectangle of any size and corner radius is **nine quads** over the disc
-([`nine_slice`](../src/signs.rs#L481)): the corners sample its quadrants, scaled so its radius is the
+([`nine_slice`](../src/signs.rs#L527)): the corners sample its quadrants, scaled so its radius is the
 corner radius; the edges sample its centre column or row, where the field varies only across the
 edge, exactly as a straight edge's does; the middle samples its centre. The overlay's SDF mode
 derives its antialiasing from the field's screen-space gradient, so the slices meet without seams.
-A sign plate ([`plate`](../src/signs.rs#L429)) is three of them: the plate, its border, and the
+A sign plate ([`plate`](../src/signs.rs#L475)) is three of them: the plate, its border, and the
 plate again inside the border.
 
 **Signs glow at night.** Real signs are retroreflective, so while the time of day's `night` level
@@ -791,7 +813,7 @@ made at load, white with an alpha that falls off across the distance field's pad
 glyph.
 
 **Allocation-free.** `layout` allocates nothing, and the demo formats its numbers into
-[`StackStr`](../src/hud.rs#L97), a fixed-capacity `fmt::Write` buffer on the
+[`StackStr`](../src/hud.rs#L104), a fixed-capacity `fmt::Write` buffer on the
 stack (overflow is dropped rather than panicking — HUD text is short and cosmetic). Every glyph and
 shape goes to the renderer as it is made, so the whole per-frame HUD path is heap-free.
 
@@ -800,7 +822,7 @@ shape goes to the renderer as it is made, so the whole per-frame HUD path is hea
 in pixels), so the HUD stays clear of notches, rounded corners and home indicators. A desktop
 window reports zeros; an iOS host (planned for v0.9) would report real insets. The score plate sits
 at `inset + HUD_MARGIN`, and the title and game-over signs are centred in the *safe* rectangle, not
-the raw drawable ([hud.rs:647](../src/hud.rs#L647)).
+the raw drawable ([hud.rs:750](../src/hud.rs#L750)).
 
 The HUD also carries the demo's full-screen washes, recorded first so everything composites over
 them: opaque black on `Ready` (the title screen), that black retiring over `HUD_FADE_SECONDS`
@@ -854,7 +876,7 @@ climb.
 sources of randomness, and neither reads wall-clock time:
 
 - [`Rng`](../src/rng.rs#L30), a SplitMix64 seeded once from
-  [`config::SEED`](../src/config.rs#L76), advanced *only* when `spawn_lot`
+  [`config::SEED`](../src/config.rs#L89), advanced *only* when `spawn_lot`
   picks an obstacle lane. This is the sequence tests depend on.
 - [`hash_u64`](../src/rng.rs#L64) and the `*_for_slot` helpers, which derive
   **cosmetic** choices (traffic-car variant, building prefab, lateral jitter) straight from the
@@ -869,13 +891,13 @@ building is drawn beside them.
 **The `--smoke` oracle.** `cargo run -p offramp -- --smoke` boots the same `Game` under the
 headless driver, runs **120 frames** against a `NullRenderer` with no GPU and no Metal device,
 asserts the driver ran exactly that many frames, prints `smoke: 120 frames OK`, and exits 0
-([main.rs:218](../src/main.rs#L218)). It taps `Space` on the first frame —
+([main.rs:219](../src/main.rs#L219)). It taps `Space` on the first frame —
 without that it would replay 120 frames of a motionless title screen and assert nothing — then
 releases it, so the car runs straight down the middle lane on empty input, on the straight every
 session opens with. It is the game's
 continuous oracle: CI runs it on every push to `main` and every pull request
 ([ci.yml](../.github/workflows/ci.yml)), and two unit tests pin both the run and the exact stdout
-contract line ([main.rs:246](../src/main.rs#L246)).
+contract line ([main.rs:247](../src/main.rs#L247)).
 
 **The headless harness.** [`Headless`](https://github.com/parsabee/StickShiftEngine/blob/v0.2.2/crates/stickshift-core/src/headless.rs#L92) is what makes
 gameplay testable at all. It owns the engine state a `Game` runs against — scene, input, perf,
@@ -886,7 +908,7 @@ game asked to hear** (`audio`). Those last two accessors are why the demo can te
 behaviour with no GPU and no speakers — `the_camera_stays_with_the_car_across_a_rebase` asserts on
 real camera poses, and the two audio tests on real play requests, in a plain `cargo test`.
 
-The demo's own suite ([game.rs:1974](../src/game.rs#L1974) onward) covers, all
+The demo's own suite ([game.rs:2112](../src/game.rs#L2112) onward) covers, all
 headlessly: steering (a held key turns the car, its transform and its headlight beams that way;
 let go and it straightens up where it is; both keys cancel), touching a guardrail ending the run,
 no place across the road (rails and lane lines included) that traffic never drives through,
@@ -915,7 +937,11 @@ where the cars meet, a car on its roof but not one on its wheels, grinding along
 and marks (a puff off both rear tyres on pressing `Up`, thinning as the speed builds and none held
 at full speed; no marks from a quick lane change, marks from a held turn that darken and stop on
 release, a flick marking sooner than a fresh turn, the marks lying flat on the road under the rear
-tyres, a crash stopping both), obstacle streams
+tyres, a crash stopping both), scoring (the run's speed a second, exactly double from the moment `Up`
+is pressed and still only double flat out, faster later in a run; a near miss paying once between
+two cars and between a car and a rail, about 100 at the start and scaled up and doubled later, a
+wide gap paying nothing, a crash taking the ×2 away; the white ×2 sign beside the score plate and
+as tall as it, and a bonus sign centred over the car, rising, fading and gone), obstacle streams
 identical across two runs of the same seed, streaming staying bounded over 5 000 frames (with exactly one physics body per live obstacle, still
 in step with its transform after a rebase), the
 two long-run rebase tests from [§3](#3-scene-streaming-and-the-floating-origin-rebase), nothing
@@ -950,7 +976,7 @@ against the cars' bodies.
 
 Two things the demo deliberately does *not* do, so you don't go looking for them: collision is a
 game-side test of the cars' footprints in the road's frame
-([`hits`](../src/game.rs#L631)), not a contact query against the obstacles' physics bodies;
+([`hits`](../src/game.rs#L669)), not a contact query against the obstacles' physics bodies;
 and player motion is **kinematic**, a bicycle model in game code with its transform written
 directly, never solved (the engine's
 [ARCHITECTURE §5](https://github.com/parsabee/StickShiftEngine/blob/v0.2.2/docs/ARCHITECTURE.md#5-physics-decision)).
@@ -1015,9 +1041,9 @@ cargo run -p offramp -- --time-of-day dusk  # hold dawn, morning, noon, afternoo
 | `Space` | Start the run from the title screen; replay after a crash |
 | `Escape` | Quit |
 
-Controls are handled at [game.rs:553](../src/game.rs#L553) (steering),
-[game.rs:561](../src/game.rs#L561) (accelerating) and
-[game.rs:1834](../src/game.rs#L1834) (`Space`, per state); `Escape` is handled
+Controls are handled at [game.rs:591](../src/game.rs#L591) (steering),
+[game.rs:599](../src/game.rs#L599) (accelerating) and
+[game.rs:1957](../src/game.rs#L1957) (`Space`, per state); `Escape` is handled
 by the engine's windowed entry.
 
 The **Graphics** menu in the macOS menu bar adjusts shadows, shadow distance, draw distance and

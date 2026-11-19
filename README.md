@@ -10,7 +10,7 @@ You drive a car forward down a three-lane elevated freeway through a city. The r
 curves left and right, gently at first and sharper the longer you drive. The traffic drives too, slower than you, so you keep catching up
 with it; steer around it. The road, the traffic, the roadside buildings, the
 guardrails, the streetlights and the terrain are all **streamed** as you go, so the
-run is endless, and the score climbs with distance travelled until you hit something.
+run is endless, and the score climbs faster as the run speeds up, until you hit something.
 The day moves as you drive, from afternoon through dusk and night to dawn and back.
 
 The game uses nothing but the engine's public API; the engine comes from its repository's
@@ -86,6 +86,19 @@ but it makes every hit harder (below), the traffic does not speed up with you, a
 knocks the accelerating out. Hit another car or a guardrail hard enough and the run ends in a
 crash; anything softer is a bump, and the run goes on (below). `Space` does nothing
 mid-run: it starts the run, skips the rest of a crash, and replays.
+
+### Scoring
+
+The score counts the run's speed in points a second: 14 a second at the start, climbing as
+the run speeds up to 45 a second at its fastest. Hold `Up` and it counts **double** for as
+long as you hold it, exactly ×2 however fast the car is going; a white ×2 sign stands
+beside the score while it does. A bump costs speed, so it costs score too.
+
+**Near misses** pay a bonus: thread between two cars side by side (driving down the line
+between their lanes), or between a car and a guardrail, with half a unit or less to spare
+on each side, and you get **+100**, shown on a white sign that rises over your car. The
+bonus grows as the run speeds up (about +320 at top speed) and doubles with the ×2. Each
+pair of obstacles pays once, and a pass that touches either is a bump, not a near miss.
 
 ### Crashes
 

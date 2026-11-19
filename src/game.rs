@@ -99,10 +99,23 @@ pub(crate) struct CarRunner {
     /// Seconds of driving this session, crashes and replays included: how far
     /// the session is through the curves' ramp ([`crate::road::ramp_progress`]).
     session_time: f32,
-    /// Score distance for the current run; resets to zero on a crash.
+    /// How far the current run has driven, in world units; resets on a replay.
     distance: f32,
-    /// Best run distance this session, for the crash report.
-    best: f32,
+    /// The current run's score: the run's speed in points a second, counting
+    /// double while Up is held ([`config::SCORE_BOOST`]), plus near-miss
+    /// bonuses ([`Self::near_misses`]); resets on a replay.
+    points: f64,
+    /// The best run's score this session, for the game-over board.
+    best: f64,
+    /// Whether the score is counting double: Up held while driving. The HUD
+    /// shows the "×2" sign while it is.
+    pub(crate) doubled: bool,
+    /// The near-miss bonuses showing over the car, oldest first.
+    pub(crate) bonuses: Vec<Bonus>,
+    /// The pairs of obstacles this run has been rewarded for threading
+    /// between, kept while either car is still beside the player's: each pair
+    /// pays once.
+    threaded: Vec<(Beside, Beside)>,
     /// Whether the run that just ended beat an earlier run's best, for the
     /// game-over screen's NEW BEST strip. Set on the crash edge
     /// ([`Self::game_over`]); see [`beats_best`] for why the session's first run
@@ -342,6 +355,25 @@ fn mark_params(rate: f32) -> EmitterParams {
     }
 }
 
+/// What the player's car passed beside: a traffic car, or a guardrail.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Beside {
+    /// The traffic car `.0`.
+    Car(Entity),
+    /// A guardrail.
+    Rail,
+}
+
+/// A near-miss bonus showing over the car: how many points it paid, and for how
+/// many seconds it has shown.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Bonus {
+    /// The points it paid.
+    pub(crate) points: u32,
+    /// Seconds since it was paid.
+    pub(crate) age: f32,
+}
+
 /// The emitters on the rear tyres, left then right: their smoke, and their
 /// marks.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -446,7 +478,11 @@ impl CarRunner {
             terrain: VecDeque::new(),
             session_time: 0.0,
             distance: 0.0,
+            points: 0.0,
             best: 0.0,
+            doubled: false,
+            bonuses: Vec::new(),
+            threaded: Vec::new(),
             new_best: false,
             rng: Rng::new(config::SEED),
             pipeline: None,
@@ -543,9 +579,9 @@ impl CarRunner {
         self.best.max(0.0) as u64
     }
 
-    /// The score derived from the current run's distance (1 point per world unit).
+    /// The current run's score, in whole points.
     pub(crate) fn score(&self) -> u64 {
-        self.distance.max(0.0) as u64
+        self.points.max(0.0) as u64
     }
 
     /// The steering held this step: `-1` for `Left`, `1` for `Right`, `0` for
@@ -783,7 +819,7 @@ impl CarRunner {
     /// game-over screen.
     fn game_over(&mut self) {
         self.new_best = beats_best(self.score(), self.best_score());
-        self.best = self.best.max(self.distance);
+        self.best = self.best.max(self.points);
         self.state = GameState::GameOver;
         println!(
             "GAME OVER — score {} — best {}. Press Space to replay.",
@@ -816,6 +852,7 @@ impl CarRunner {
             ctx.audio().play_once(impact, config::IMPACT_VOLUME);
         }
         self.stop_tyres(ctx);
+        self.doubled = false;
         (self.s, self.car) = before;
         let mut player = Wrecked::driving(
             Who::Player,
@@ -1051,6 +1088,10 @@ impl CarRunner {
         camera.set_position(position);
         camera.set_target(target);
         self.distance = 0.0;
+        self.points = 0.0;
+        self.doubled = false;
+        self.bonuses.clear();
+        self.threaded.clear();
         // A fresh run starts at the base speed again, and no traffic car is ever
         // faster than the player.
         self.run_time = 0.0;
@@ -1646,6 +1687,86 @@ impl CarRunner {
         self.tyre_rates = (smoke, marks);
     }
 
+    /// Reward threading between two obstacles side by side: a traffic car on
+    /// each side of the player's, or a car on one and a guardrail on the other,
+    /// both within [`config::NEAR_MISS_GAP`] of its body as it passes them.
+    ///
+    /// "Beside" is the bodies overlapping along the road. On each side the
+    /// nearest obstacle counts; its gap is the space between the bodies across
+    /// the road. Each pair pays once, while either of its cars is still
+    /// beside the player's: [`config::NEAR_MISS_POINTS`], scaled by how far the
+    /// run has sped up, and by [`config::SCORE_BOOST`] while Up is held. The
+    /// bonus shows over the car ([`Self::bonuses`]).
+    fn near_misses(&mut self, ctx: &EngineCtx) {
+        let half = self.player_car.footprint;
+        let mine = reach(half, self.car.heading);
+        // The nearest obstacle on a side so far, and its gap.
+        type Nearest = Option<(Beside, f32)>;
+        let (mut left, mut right): (Nearest, Nearest) = (None, None);
+        let nearer = |slot: &mut Nearest, what: Beside, gap: f32| {
+            if slot.is_none_or(|(_, nearest)| gap < nearest) {
+                *slot = Some((what, gap));
+            }
+        };
+        let mut beside_now = Vec::new();
+        for (entity, (driver, variant)) in ctx.world().query::<(&Driver, &TrafficVariant)>().iter()
+        {
+            let Some(model) = pick_model(&self.traffic_cars, variant.0) else {
+                continue;
+            };
+            let along = (driver.s - self.s).abs() as f32;
+            if driver.wrecked || along >= half.y + model.footprint.y {
+                continue;
+            }
+            beside_now.push(Beside::Car(entity));
+            let across = driver.car.offset - self.car.offset;
+            let gap = across.abs() - mine - reach(model.footprint, driver.car.heading);
+            let side = if across < 0.0 { &mut left } else { &mut right };
+            nearer(side, Beside::Car(entity), gap);
+        }
+        let face = config::GUARDRAIL_X - config::GUARDRAIL_POST_HALF;
+        nearer(&mut left, Beside::Rail, face + self.car.offset - mine);
+        nearer(&mut right, Beside::Rail, face - self.car.offset - mine);
+
+        // Forget the pairs that have fallen behind.
+        self.threaded.retain(|pair| {
+            [pair.0, pair.1]
+                .iter()
+                .any(|what| matches!(what, Beside::Car(_)) && beside_now.contains(what))
+        });
+        let (Some((l, l_gap)), Some((r, r_gap))) = (left, right) else {
+            return;
+        };
+        let close = |gap: f32| gap <= config::NEAR_MISS_GAP;
+        let pair = (l, r);
+        if !close(l_gap) || !close(r_gap) || pair == (Beside::Rail, Beside::Rail) {
+            return;
+        }
+        if self.threaded.contains(&pair) {
+            return;
+        }
+        self.threaded.push(pair);
+        let rate = if self.doubled {
+            config::SCORE_BOOST
+        } else {
+            1.0
+        };
+        let points = config::NEAR_MISS_POINTS * self.run_speed() / config::SPEED * rate;
+        let points = points.round() as u32;
+        self.points += f64::from(points);
+        self.bonuses.push(Bonus { points, age: 0.0 });
+    }
+
+    /// Age the near-miss bonuses showing by `dt` seconds, dropping the ones
+    /// that have had their time ([`config::HUD_BONUS_SECONDS`]).
+    fn age_bonuses(&mut self, dt: f32) {
+        for bonus in &mut self.bonuses {
+            bonus.age += dt;
+        }
+        self.bonuses
+            .retain(|bonus| bonus.age < config::HUD_BONUS_SECONDS);
+    }
+
     /// Stop the tyres smoking and marking: the run has ended.
     fn stop_tyres(&mut self, ctx: &mut EngineCtx) {
         self.skid_held = 0.0;
@@ -1846,6 +1967,9 @@ impl Game for CarRunner {
             return;
         }
 
+        // The near-miss bonuses over the car rise and fade on their own clock.
+        self.age_bonuses(dt);
+
         // Crashing: the crash plays out until the wreck comes to rest; the start
         // key skips the rest of it.
         if self.state == GameState::Crashing {
@@ -1897,6 +2021,15 @@ impl Game for CarRunner {
             .step(steer, speed, curvature, self.player_car.footprint, dt);
         self.s += f64::from(step.progress);
         self.distance += step.progress;
+        // The score counts the run's speed, double while Up is held: as fast as
+        // the run has sped up, whatever the car's own speed is doing.
+        self.doubled = Self::accelerating(ctx);
+        let rate = if self.doubled {
+            config::SCORE_BOOST
+        } else {
+            1.0
+        };
+        self.points += f64::from(self.run_speed() * rate * dt);
 
         // Streaming cadence: rebase FIRST (between physics steps), against the
         // focus.
@@ -1961,6 +2094,9 @@ impl Game for CarRunner {
         }
         if rail.is_some() || !touches.is_empty() {
             self.bump(ctx, speed, rail, &touches);
+        } else {
+            // Only a clean pass counts as a near miss.
+            self.near_misses(ctx);
         }
 
         // Then the traffic drives.
@@ -5030,5 +5166,183 @@ mod tests {
         for emitter in tyres.smoke.into_iter().chain(tyres.marks) {
             assert_eq!(rate_of(&h, emitter), 0.0);
         }
+    }
+
+    /// Leave only the traffic cars `cars` on the road, each `(ahead, lane)`: that
+    /// far ahead of the player, in the middle of that lane and staying there,
+    /// cruising at `share` of the run's speed. Returns them and their bodies.
+    fn cars_in_lanes(
+        game: &CarRunner,
+        h: &Headless,
+        cars: &[(f64, usize)],
+        share: f32,
+    ) -> Vec<(Entity, Vec2)> {
+        clear_traffic(game, h);
+        let mut query = h.world().query::<(&mut Driver, &TrafficVariant)>();
+        query
+            .iter()
+            .zip(cars)
+            .map(|((entity, (driver, variant)), &(ahead, lane))| {
+                driver.s = game.s + ahead;
+                driver.lane = lane;
+                driver.keep_lane(60.0);
+                driver.bias = 0.0;
+                driver.car = CarState {
+                    offset: CarRunner::lane_x(lane),
+                    ..CarState::default()
+                };
+                driver.speed = share * game.run_speed();
+                driver.share = share;
+                (entity, game.traffic_cars[variant.0].footprint)
+            })
+            .collect()
+    }
+
+    /// Drive on for `frames`, counting the near-miss bonuses paid.
+    fn bonuses_paid(game: &mut CarRunner, h: &mut Headless, frames: u32) -> Vec<u32> {
+        let mut paid = Vec::new();
+        for _ in 0..frames {
+            let before = game.bonuses.len();
+            h.run(game, 1);
+            assert_eq!(game.state, GameState::Playing, "a clean pass");
+            if game.bonuses.len() > before {
+                paid.push(game.bonuses.last().expect("just paid").points);
+            }
+        }
+        paid
+    }
+
+    #[test]
+    fn the_score_counts_the_runs_speed_and_doubles_the_moment_up_is_pressed() {
+        let (mut game, mut h) = started();
+        clear_traffic(&game, &h);
+        let step = |game: &mut CarRunner, h: &mut Headless| {
+            let before = game.points;
+            h.run(game, 1);
+            (game.points - before) as f32
+        };
+        let cruising = step(&mut game, &mut h);
+        let expected = game.run_speed() * stickshift_core::FIXED_DT;
+        assert!(
+            (cruising - expected).abs() < 1e-3,
+            "{cruising} a step, the run's speed"
+        );
+        h.input_mut().press_key(Key::Up);
+        let doubled = step(&mut game, &mut h);
+        assert!(game.doubled, "the ×2 is on");
+        assert!(
+            (doubled - 2.0 * game.run_speed() * stickshift_core::FIXED_DT).abs() < 1e-3,
+            "exactly double from the first step: {doubled}"
+        );
+        h.run(&mut game, 90);
+        let flat_out = step(&mut game, &mut h);
+        assert!(
+            (flat_out - 2.0 * game.run_speed() * stickshift_core::FIXED_DT).abs() < 1e-3,
+            "and still exactly double flat out, not four times: {flat_out}"
+        );
+        h.input_mut().release_key(Key::Up);
+        h.run(&mut game, 1);
+        assert!(!game.doubled, "let go, the ×2 is off");
+
+        // Thirty seconds in, the run is faster, and so is the score.
+        let (mut later, mut h) = started();
+        later.run_time = 30.0;
+        clear_traffic(&later, &h);
+        let faster = step(&mut later, &mut h);
+        assert!(
+            faster > cruising * 1.5,
+            "{faster} a step against {cruising}"
+        );
+    }
+
+    #[test]
+    fn threading_between_two_cars_pays_a_bonus_once() {
+        let (mut game, mut h) = started();
+        let cars = cars_in_lanes(&game, &h, &[(5.0, 1), (5.0, 2)], 0.4);
+        // On the lane line between them, as far from each as can be.
+        let (left_edge, right_edge) = (
+            CarRunner::lane_x(1) + cars[0].1.x,
+            CarRunner::lane_x(2) - cars[1].1.x,
+        );
+        let gap = (right_edge - left_edge) / 2.0 - game.player_car.footprint.x;
+        assert!(
+            (0.0..=config::NEAR_MISS_GAP).contains(&gap),
+            "the gap each side is {gap:.2}"
+        );
+        game.car.offset = (left_edge + right_edge) / 2.0;
+        let paid = bonuses_paid(&mut game, &mut h, 90);
+        assert_eq!(paid.len(), 1, "paid once: {paid:?}");
+        assert!(
+            (100..=105).contains(&paid[0]),
+            "about 100 at the start: {}",
+            paid[0]
+        );
+    }
+
+    #[test]
+    fn threading_between_a_car_and_the_guardrail_pays_too() {
+        let (mut game, mut h) = started();
+        let cars = cars_in_lanes(&game, &h, &[(5.0, 2)], 0.4);
+        let face = config::GUARDRAIL_X - config::GUARDRAIL_POST_HALF;
+        let car_edge = CarRunner::lane_x(2) + cars[0].1.x;
+        game.car.offset = (car_edge + face) / 2.0;
+        let gap = (face - car_edge) / 2.0 - game.player_car.footprint.x;
+        assert!((0.0..=config::NEAR_MISS_GAP).contains(&gap), "gap {gap:.2}");
+        assert_eq!(bonuses_paid(&mut game, &mut h, 90).len(), 1);
+    }
+
+    #[test]
+    fn a_wide_gap_pays_nothing() {
+        let (mut game, mut h) = started();
+        cars_in_lanes(&game, &h, &[(5.0, 0), (5.0, 2)], 0.4);
+        game.car.offset = CarRunner::lane_x(1);
+        assert!(
+            bonuses_paid(&mut game, &mut h, 90).is_empty(),
+            "a lane's width each side"
+        );
+    }
+
+    #[test]
+    fn the_bonus_grows_with_the_runs_speed_and_doubles_while_up_is_held() {
+        let (mut game, mut h) = started();
+        game.run_time = 30.0;
+        let cars = cars_in_lanes(&game, &h, &[(6.0, 1), (6.0, 2)], 0.4);
+        game.car.offset =
+            (CarRunner::lane_x(1) + cars[0].1.x + CarRunner::lane_x(2) - cars[1].1.x) / 2.0;
+        h.input_mut().press_key(Key::Up);
+        let mut paid = None;
+        for _ in 0..90 {
+            let before = game.bonuses.len();
+            h.run(&mut game, 1);
+            if game.bonuses.len() > before {
+                let expected = config::NEAR_MISS_POINTS * game.run_speed() / config::SPEED
+                    * config::SCORE_BOOST;
+                paid = Some((game.bonuses.last().expect("paid").points, expected));
+                break;
+            }
+        }
+        let (points, expected) = paid.expect("a bonus");
+        assert!(
+            (points as f32 - expected).abs() <= 1.0,
+            "{points} against {expected:.1}"
+        );
+        assert!(points > 300, "well over double the start's 100: {points}");
+    }
+
+    #[test]
+    fn a_crash_takes_the_x2_away() {
+        let (mut game, mut h) = started();
+        let cars = cars_in_lanes(&game, &h, &[(4.0, 1)], 0.3);
+        game.car.offset = CarRunner::lane_x(1);
+        h.input_mut().press_key(Key::Up);
+        for _ in 0..120 {
+            h.run(&mut game, 1);
+            if game.state != GameState::Playing {
+                break;
+            }
+        }
+        assert_eq!(game.state, GameState::Crashing, "into the back of it");
+        assert!(!game.doubled, "no ×2 in a crash");
+        let _ = cars;
     }
 }
