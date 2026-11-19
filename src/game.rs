@@ -21,7 +21,7 @@ use stickshift_ecs::hecs::Entity;
 use stickshift_ecs::{
     DynamicTag, PhysicsBodyComponent, RenderComponent, StaticTag, TransformComponent,
 };
-use stickshift_math::glam::{DVec2, Quat, Vec2, Vec3};
+use stickshift_math::glam::{DQuat, DVec2, Quat, Vec2, Vec3};
 use stickshift_math::Transform;
 use stickshift_render_api::{
     MeshData, MeshHandle, PipelineDescriptor, PipelineHandle, PipelineKind, TextureHandle,
@@ -173,6 +173,16 @@ pub(crate) struct CarRunner {
     /// Seconds before a bump costs speed again
     /// ([`config::CRASH_BUMP_COOLDOWN`]).
     bump_cooldown: f32,
+    /// How far into accelerating the car is: `0` at the run's speed, `1` at
+    /// [`config::BOOST_MAX`] times it ([`Self::current_speed`]). Holding Up
+    /// builds it over [`config::BOOST_UP_SECONDS`]; letting go drains it over
+    /// [`config::BOOST_DOWN_SECONDS`]; a bump knocks it out.
+    pub(crate) boost: f32,
+    /// How far the car's nose is lifted on its springs, in radians: up while
+    /// it accelerates, down while it eases off ([`Self::squat`]).
+    pub(crate) pitch: f32,
+    /// How fast it is rocking, in radians a second.
+    pitch_rate: f32,
     /// Whether the floating-origin rebase shifted the world on the most recent
     /// step. Lets tests assert behaviour on the exact frames the world moved
     /// under the camera and the collision test.
@@ -348,6 +358,9 @@ impl CarRunner {
             run_time: 0.0,
             ramp_lost: 0.0,
             bump_cooldown: 0.0,
+            boost: 0.0,
+            pitch: 0.0,
+            pitch_rate: 0.0,
             rebased_last_step: false,
             wreck: None,
             camera_drift: Vec3::ZERO,
@@ -377,7 +390,15 @@ impl CarRunner {
         self.day.look()
     }
 
-    /// The car's forward speed this frame, in world units per second.
+    /// The car's forward speed this frame, in world units per second: the
+    /// run's speed ([`Self::run_speed`]), up to [`config::BOOST_MAX`] times it
+    /// while accelerating.
+    pub(crate) fn current_speed(&self) -> f32 {
+        self.run_speed() * (1.0 + (config::BOOST_MAX - 1.0) * self.boost)
+    }
+
+    /// The run's speed this frame, in world units per second: the car's speed
+    /// before any accelerating, and what traffic cruises at its share of.
     ///
     /// The run gets harder as it goes: the base [`config::SPEED`] is multiplied by
     /// [`config::SPEED_RAMP`] for every [`config::SPEED_RAMP_SECONDS`] survived.
@@ -388,7 +409,7 @@ impl CarRunner {
     /// a difficulty choice. Bumps set it back: every one costs the run
     /// [`config::CRASH_BUMP_SLOWDOWN`] seconds of the speed-up, though never
     /// below the speed it started at.
-    pub(crate) fn current_speed(&self) -> f32 {
+    pub(crate) fn run_speed(&self) -> f32 {
         let ramped = self.run_time - self.ramp_lost;
         let factor = config::SPEED_RAMP.powf(ramped / config::SPEED_RAMP_SECONDS);
         (config::SPEED * factor).min(config::SPEED_MAX)
@@ -421,6 +442,60 @@ impl CarRunner {
         let input = ctx.input();
         let held = |key| if input.is_key_down(key) { 1.0 } else { 0.0 };
         held(Key::Right) - held(Key::Left)
+    }
+
+    /// Whether the accelerator is held this step: `Up`, for as long as it is
+    /// down.
+    fn accelerating(ctx: &EngineCtx) -> bool {
+        ctx.input().is_key_down(Key::Up)
+    }
+
+    /// Build the boost one step of `dt` seconds while `accelerating`, or let it
+    /// drain: up to `1` over [`config::BOOST_UP_SECONDS`], down to `0` over
+    /// [`config::BOOST_DOWN_SECONDS`].
+    fn accelerate(&mut self, accelerating: bool, dt: f32) {
+        self.boost = if accelerating {
+            (self.boost + dt / config::BOOST_UP_SECONDS).min(1.0)
+        } else {
+            (self.boost - dt / config::BOOST_DOWN_SECONDS).max(0.0)
+        };
+    }
+
+    /// Rock the car's body one step of `dt` seconds on its springs, the boost
+    /// having changed by `change` this step: toward [`config::SQUAT_DEG`] of
+    /// nose lift while it builds, [`config::SQUAT_DIP_DEG`] of dip while it
+    /// drains, and level otherwise, as a damped spring
+    /// ([`config::SQUAT_HZ`], [`config::SQUAT_DAMPING`]) so pressing Up kicks
+    /// the nose up past where it holds.
+    fn squat(&mut self, change: f32, dt: f32) {
+        let target = if change > 0.0 {
+            config::SQUAT_DEG
+        } else if change < 0.0 {
+            -config::SQUAT_DIP_DEG
+        } else {
+            0.0
+        }
+        .to_radians();
+        let omega = std::f32::consts::TAU * config::SQUAT_HZ;
+        let pull = omega * omega * (target - self.pitch);
+        let damp = 2.0 * config::SQUAT_DAMPING * omega * self.pitch_rate;
+        self.pitch_rate += (pull - damp) * dt;
+        self.pitch += self.pitch_rate * dt;
+    }
+
+    /// The player's car at `position`, turned to `rotation` on the road,
+    /// rocked by its [`Self::pitch`]: tipped about the axle it rocks on, the
+    /// rear one as its nose lifts and the front one as it dips, at the road,
+    /// so its wheels stay down.
+    fn rocked(&self, position: Vec3, rotation: Quat) -> (Vec3, Quat) {
+        let tip = Quat::from_rotation_x(self.pitch);
+        // A fitted car faces `-Z`: its rear axle is toward `+Z`.
+        let axle = Vec3::new(
+            0.0,
+            config::CAR_BOTTOM,
+            config::WHEELBASE / 2.0 * self.pitch.signum(),
+        );
+        (position + rotation * (axle - tip * axle), rotation * tip)
     }
 
     /// The player car's footprint on the road this step, in the road's frame
@@ -496,7 +571,7 @@ impl CarRunner {
             })
             .collect();
         let wreck = self.wreck_bodies();
-        traffic::drive(&mut cars, &self.player_body(), &wreck, dt);
+        traffic::drive(&mut cars, &self.player_body(), &wreck, self.run_speed(), dt);
 
         let mut bodies = Vec::new();
         for car in cars {
@@ -627,7 +702,7 @@ impl CarRunner {
             ctx.audio().play_once(impact, config::IMPACT_VOLUME);
         }
         (self.s, self.car) = before;
-        let player = Wrecked::driving(
+        let mut player = Wrecked::driving(
             Who::Player,
             &self.road,
             self.s,
@@ -638,6 +713,9 @@ impl CarRunner {
             self.player_car.footprint,
             self.player_car.half_height,
         );
+        // Rocked as it was on its springs.
+        player.tilt = DQuat::from_rotation_x(f64::from(self.pitch));
+        player.tumble.x = f64::from(self.pitch_rate);
         let mut wreck = Wreck::new(vec![player], punch);
         for &entity in hit {
             self.wreck_car(ctx, &mut wreck, entity);
@@ -858,6 +936,8 @@ impl CarRunner {
         self.run_time = 0.0;
         self.ramp_lost = 0.0;
         self.bump_cooldown = 0.0;
+        self.boost = 0.0;
+        (self.pitch, self.pitch_rate) = (0.0, 0.0);
         let speed = self.current_speed();
         for (_e, driver) in ctx.world_mut().query_mut::<&mut Driver>() {
             driver.speed = driver.speed.min(speed);
@@ -1103,7 +1183,7 @@ impl CarRunner {
         self.prepare_road(ctx);
         let focus = self.player_position();
         let interval = ctx.scene().config().spawn_interval;
-        let speed = self.current_speed();
+        let speed = self.run_speed();
         // Each traffic model's half width, for where its drivers keep in a lane.
         let halves: Vec<f32> = self.traffic_cars.iter().map(|m| m.footprint.x).collect();
         let (road, rng, prepared, live, next_lot) = (
@@ -1144,12 +1224,13 @@ impl CarRunner {
     }
 
     /// Put the player's transform where the car is on the road, turned with
-    /// the road and the car's heading against it, and in a crash, thrown up
-    /// and tipped over as the wreck has it.
+    /// the road and the car's heading against it and rocked on its springs
+    /// ([`Self::rocked`]), and in a crash, thrown up and tipped over as the
+    /// wreck has it.
     fn place_player(&self, ctx: &mut EngineCtx) {
         let (position, rotation) = match self.wreck.as_ref().and_then(Wreck::player) {
             Some(car) => car.transform(&self.road),
-            None => (self.player_position(), self.player_rotation()),
+            None => self.rocked(self.player_position(), self.player_rotation()),
         };
         if let Some(p) = self.player {
             if let Ok(mut t) = ctx.world_mut().get::<&mut TransformComponent>(p) {
@@ -1228,9 +1309,9 @@ impl CarRunner {
     /// [`config::CRASH_BUMP_TURN_DEG`] (all of it side to side), the traffic
     /// car shoved on by its share of the closing speed (all of it nose to
     /// tail). Off a guardrail the car turns back off it, at least half as far.
-    /// The bump costs the run [`config::CRASH_BUMP_SLOWDOWN`] seconds of its
-    /// speed-up and plays the impact quietly, once in any
-    /// [`config::CRASH_BUMP_COOLDOWN`].
+    /// The bump knocks out any accelerating ([`Self::boost`]), costs the run
+    /// [`config::CRASH_BUMP_SLOWDOWN`] seconds of its speed-up, and plays the
+    /// impact quietly, once in any [`config::CRASH_BUMP_COOLDOWN`].
     fn bump(
         &mut self,
         ctx: &mut EngineCtx,
@@ -1299,6 +1380,8 @@ impl CarRunner {
             self.car.heading = -side * off.max(turn / 2.0);
         }
         self.car.wheel = 0.0;
+        // A bump knocks the accelerating out of the car.
+        self.boost = 0.0;
         if self.bump_cooldown <= 0.0 {
             // Never below the run's starting speed.
             self.ramp_lost = (self.ramp_lost + config::CRASH_BUMP_SLOWDOWN).min(self.run_time);
@@ -1504,11 +1587,14 @@ impl Game for CarRunner {
         // and a replay.
         self.day.advance(dt);
         self.session_time += dt;
-        // Playing: Left/Right steer the car (a kinematic bicycle model, game
-        // code, no physics solver) on the road's curvature where it is, and it
-        // goes as far down the road as its heading allows. `s` (along the road)
-        // and `distance` (score) advance together; only `distance` rewinds on
-        // a crash.
+        // Playing: Up accelerates, and Left/Right steer the car (a kinematic
+        // bicycle model, game code, no physics solver) on the road's curvature
+        // where it is, and it goes as far down the road as its heading allows.
+        // `s` (along the road) and `distance` (score) advance together; only
+        // `distance` rewinds on a crash.
+        let was = self.boost;
+        self.accelerate(Self::accelerating(ctx), dt);
+        self.squat(self.boost - was, dt);
         let speed = self.current_speed();
         let steer = Self::steering(ctx);
         let before = (self.s, self.car);
@@ -2930,8 +3016,12 @@ mod tests {
             config::SPEED_MAX,
             "the ramp is clamped"
         );
+        // ...and accelerating flat out on top of it is the fastest a car goes.
+        game.boost = 1.0;
+        let fastest = game.current_speed();
+        assert_eq!(fastest, config::SPEED_MAX * config::BOOST_MAX);
 
-        let per_step = config::SPEED_MAX * stickshift_core::FIXED_DT;
+        let per_step = fastest * stickshift_core::FIXED_DT;
         let shortest = game
             .traffic_cars
             .iter()
@@ -2940,7 +3030,7 @@ mod tests {
         let window = game.player_car.footprint.y + shortest;
         assert!(
             per_step < window,
-            "at max speed the car moves {per_step} per step, which must stay under \
+            "at its fastest the car moves {per_step} per step, which must stay under \
              the {window} overlap window or collisions are missed",
         );
     }
@@ -3654,7 +3744,7 @@ mod tests {
             ..CarState::default()
         };
         driver.speed = speed;
-        driver.share = speed / game.current_speed();
+        driver.share = speed / game.run_speed();
         (entity, game.traffic_cars[variant.0].footprint)
     }
 
@@ -3668,10 +3758,12 @@ mod tests {
     /// side and steering on into it, for up to a second: until the cars touch.
     /// (Traffic stops dead rather than move into the player, so a slower
     /// swerve would leave it behind.) Returns the game, the car, and the side
-    /// it is on (`1` to the right).
-    fn swipe(run_time: f32) -> (CarRunner, Headless, Entity, f32) {
+    /// it is on (`1` to the right). The player starts `boost` into
+    /// accelerating, though not holding Up.
+    fn swipe(run_time: f32, boost: f32) -> (CarRunner, Headless, Entity, f32) {
         let (mut game, mut h) = started();
         game.run_time = run_time;
+        game.boost = boost;
         let speed = game.current_speed();
         let (car, half) = one_car(&game, &h, 0.0, speed);
         let x = driver_of(&h, car).car.offset;
@@ -3700,7 +3792,7 @@ mod tests {
         // Ten seconds in, a side swipe is under the crash's magnitude: the cars
         // bump apart, each turned away from the other, and the run goes on at
         // a lower speed.
-        let (mut game, mut h, car, side) = swipe(10.0);
+        let (mut game, mut h, car, side) = swipe(10.0, 0.0);
         assert_eq!(game.state, GameState::Playing, "the run goes on");
         assert!(game.bump_cooldown > 0.0, "the cars touched");
         assert!(
@@ -3728,7 +3820,7 @@ mod tests {
 
     #[test]
     fn once_the_run_has_picked_up_speed_a_glancing_hit_crashes() {
-        let (game, _h, _, _) = swipe(25.0);
+        let (game, _h, _, _) = swipe(25.0, 0.0);
         assert_eq!(game.state, GameState::Crashing, "a side swipe at speed");
         let wreck = game.wreck.as_ref().expect("a crash is playing out");
         assert_eq!(wreck.cars.len(), 2, "the player's car and the car it hit");
@@ -4123,5 +4215,206 @@ mod tests {
         let gap = h.camera().position().distance(game.player_position());
         let behind = config::CHASE_DISTANCE.hypot(config::CHASE_HEIGHT);
         assert!((gap - behind).abs() < 1.0, "back behind the car: {gap:.2}");
+    }
+
+    /// The player's speed as a multiple of the run's.
+    fn boosted(game: &CarRunner) -> f32 {
+        game.current_speed() / game.run_speed()
+    }
+
+    #[test]
+    fn holding_up_doubles_the_speed_over_a_second_and_letting_go_undoes_it_in_half() {
+        let (mut game, mut h) = started();
+        clear_traffic(&game, &h);
+        assert_eq!(boosted(&game), 1.0, "the run's speed to start with");
+        h.input_mut().press_key(Key::Up);
+        h.run(&mut game, 30);
+        assert!(
+            (boosted(&game) - 1.5).abs() < 1e-3,
+            "halfway in half a second"
+        );
+        h.run(&mut game, 30);
+        assert!(
+            (boosted(&game) - 2.0).abs() < 1e-3,
+            "twice the speed in one"
+        );
+        let run_speed = game.run_speed();
+        h.run(&mut game, 120);
+        assert_eq!(boosted(&game), config::BOOST_MAX, "and no more, held on");
+        assert!(
+            game.run_speed() > run_speed,
+            "twice a run speed still rising"
+        );
+        h.input_mut().release_key(Key::Up);
+        h.run(&mut game, 15);
+        assert!(
+            (boosted(&game) - 1.5).abs() < 1e-3,
+            "halfway back in a quarter second"
+        );
+        h.run(&mut game, 15);
+        assert_eq!(boosted(&game), 1.0, "all the way back in half");
+        assert_eq!(game.state, GameState::Playing);
+    }
+
+    #[test]
+    fn accelerating_covers_ground_faster_and_scores_faster() {
+        let drive = |up: bool| {
+            let (mut game, mut h) = started();
+            clear_traffic(&game, &h);
+            if up {
+                h.input_mut().press_key(Key::Up);
+            }
+            h.run(&mut game, 120);
+            assert_eq!(game.state, GameState::Playing);
+            game.score()
+        };
+        let (cruising, accelerating) = (drive(false), drive(true));
+        assert!(
+            accelerating as f32 > cruising as f32 * 1.6,
+            "{accelerating} against {cruising}"
+        );
+    }
+
+    #[test]
+    fn accelerating_leaves_traffic_cruising_at_the_runs_pace() {
+        // Traffic cruises at its share of the run's speed, not of the player's
+        // accelerated one: flooring it does not make the traffic speed up too.
+        let (mut game, mut h) = started();
+        h.input_mut().press_key(Key::Up);
+        for _ in 0..240 {
+            h.run(&mut game, 1);
+            if game.state != GameState::Playing {
+                break;
+            }
+            let pace = game.run_speed();
+            for (_, driver) in h.world().query::<&Driver>().iter() {
+                assert!(
+                    driver.speed <= driver.share * pace + 1e-3,
+                    "a car at {:.2}, over its {:.2} cruise",
+                    driver.speed,
+                    driver.share * pace
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_bump_knocks_the_accelerating_out() {
+        // A little into accelerating at the start, a side swipe is still only a
+        // bump, and it drops the car back to the run's speed.
+        let (game, _h, _, _) = swipe(0.0, 0.3);
+        assert_eq!(game.state, GameState::Playing, "only a bump");
+        assert!(game.bump_cooldown > 0.0, "the cars touched");
+        assert_eq!(game.boost, 0.0, "the accelerating knocked out");
+        assert_eq!(boosted(&game), 1.0);
+    }
+
+    #[test]
+    fn accelerating_makes_every_hit_harder() {
+        // Flat out, even at the start, a side swipe is fast enough to crash.
+        let (game, _h, _, _) = swipe(0.0, 1.0);
+        assert_eq!(game.state, GameState::Crashing, "a glancing hit, flat out");
+    }
+
+    /// Run `frames` steps, returning the highest and lowest the car's nose
+    /// went, in degrees.
+    fn rocking(game: &mut CarRunner, h: &mut Headless, frames: u32) -> (f32, f32) {
+        let (mut high, mut low) = (f32::MIN, f32::MAX);
+        for _ in 0..frames {
+            h.run(game, 1);
+            high = high.max(game.pitch.to_degrees());
+            low = low.min(game.pitch.to_degrees());
+        }
+        (high, low)
+    }
+
+    #[test]
+    fn accelerating_kicks_the_nose_up_and_easing_off_dips_it() {
+        let (mut game, mut h) = started();
+        clear_traffic(&game, &h);
+        let (high, low) = rocking(&mut game, &mut h, 30);
+        assert!(high.abs() < 1e-6 && low.abs() < 1e-6, "level without Up");
+
+        // Floor it: the nose kicks up past where it holds, and holds there
+        // while the speed builds...
+        h.input_mut().press_key(Key::Up);
+        let (kick, _) = rocking(&mut game, &mut h, 30);
+        assert!(
+            kick > config::SQUAT_DEG && kick < config::SQUAT_DEG * 1.3,
+            "kicked up to {kick:.2}°"
+        );
+        let (_, held) = rocking(&mut game, &mut h, 30);
+        assert!(
+            (held - config::SQUAT_DEG).abs() < 0.5,
+            "squatting at about {:.1}° while it builds: {held:.2}°",
+            config::SQUAT_DEG
+        );
+        // ...then settles level once at full speed.
+        rocking(&mut game, &mut h, 30);
+        assert!(game.pitch.to_degrees().abs() < 0.2, "level at full speed");
+
+        // Let go: the nose dips while it eases off, then settles level.
+        h.input_mut().release_key(Key::Up);
+        let (_, dip) = rocking(&mut game, &mut h, 30);
+        assert!(dip < -config::SQUAT_DIP_DEG * 0.8, "dipped to {dip:.2}°");
+        rocking(&mut game, &mut h, 40);
+        assert!(game.pitch.to_degrees().abs() < 0.1, "level again");
+        assert_eq!(game.state, GameState::Playing);
+    }
+
+    #[test]
+    fn the_car_squats_on_its_rear_wheels_and_dips_on_its_front_ones() {
+        // The drawn car rocks about the axle at the road, so its wheels stay
+        // down: nose up about the rear axle, nose down about the front.
+        let (mut game, mut h) = started();
+        clear_traffic(&game, &h);
+        let transform = |game: &CarRunner, h: &Headless| {
+            h.world()
+                .get::<&TransformComponent>(game.player.expect("spawned"))
+                .expect("drawn")
+                .transform
+        };
+        let at_axle =
+            |t: &Transform, z: f32| t.position + t.rotation * Vec3::new(0.0, config::CAR_BOTTOM, z);
+        let rear = config::WHEELBASE / 2.0;
+        h.input_mut().press_key(Key::Up);
+        h.run(&mut game, 20);
+        let (t, road) = (transform(&game, &h), game.player_rotation());
+        assert!(game.pitch > 0.0);
+        assert!((t.rotation * Vec3::NEG_Z).y > 0.03, "the nose drawn up");
+        let level = Transform {
+            position: game.player_position(),
+            rotation: road,
+            ..t
+        };
+        assert!(
+            at_axle(&t, rear).distance(at_axle(&level, rear)) < 1e-4,
+            "rear wheels down"
+        );
+        assert!(
+            at_axle(&t, -rear).y > at_axle(&level, -rear).y + 0.05,
+            "front wheels up"
+        );
+
+        // Up to full speed and level, then let go: the nose dips.
+        h.run(&mut game, 70);
+        h.input_mut().release_key(Key::Up);
+        for _ in 0..30 {
+            h.run(&mut game, 1);
+            if game.pitch.to_degrees() < -0.5 {
+                break;
+            }
+        }
+        assert!(game.pitch.to_degrees() < -0.5, "the nose dipped");
+        let t = transform(&game, &h);
+        let level = Transform {
+            position: game.player_position(),
+            rotation: game.player_rotation(),
+            ..t
+        };
+        assert!(
+            at_axle(&t, -rear).distance(at_axle(&level, -rear)) < 1e-4,
+            "front wheels down"
+        );
     }
 }

@@ -35,6 +35,8 @@
 //!
 //! - **Left** — steer left, for as long as it is held.
 //! - **Right** — steer right, for as long as it is held.
+//! - **Up** — accelerate, for as long as it is held: up to twice the run's
+//!   speed after a second, back down over half a second once let go.
 //! - **Space** — start the run from the title screen, skip the rest of a crash,
 //!   and replay after one.
 //!   It is ignored mid-run, so a stray press cannot throw away a good score.
