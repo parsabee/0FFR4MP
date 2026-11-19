@@ -163,6 +163,48 @@ pub(crate) const CRASH_SUBSTEPS: u32 = 4;
 pub(crate) const CRASH_CAMERA_HALF_LIFE: f32 = 0.5;
 
 // ---------------------------------------------------------------------------
+// Sparks (the engine's GPU particles; see `game.rs` and `crash.rs`)
+// ---------------------------------------------------------------------------
+
+/// Sparks thrown per unit of speed a hit has: a bump's magnitude, or how fast
+/// two cars in a crash meet or a car hits a guardrail.
+pub(crate) const SPARKS_PER_SPEED: f32 = 4.0;
+/// Sparks thrown each second per unit of speed a car scrapes along at: along a
+/// guardrail, or on its side or roof.
+pub(crate) const SPARKS_PER_SCRAPE: f32 = 10.0;
+/// The most sparks one hit throws.
+pub(crate) const SPARKS_MAX: u32 = 240;
+/// A hit slower than this, in world units per second, throws none.
+pub(crate) const SPARKS_MIN_SPEED: f32 = 1.0;
+/// How high above the road a hit between cars throws its sparks from: bumper
+/// height.
+pub(crate) const SPARKS_BUMPER_HEIGHT: f32 = 0.3;
+/// The shortest and longest a spark lives, in seconds.
+pub(crate) const SPARK_LIFETIME: [f32; 2] = [0.3, 0.8];
+/// The slowest and fastest a spark flies off, in world units per second, on
+/// top of the speed of the car it came off.
+pub(crate) const SPARK_SPEED: [f32; 2] = [3.0, 11.0];
+/// How far from straight up a spark flies off, in degrees.
+pub(crate) const SPARK_SPREAD_DEG: f32 = 75.0;
+/// How fast a spark slows in the air, per second: thrown off a fast car, it
+/// trails behind it.
+pub(crate) const SPARK_DRAG: f32 = 2.5;
+/// Gravity on a spark, in world units per second²: more than the real thing,
+/// so they arc and land quickly.
+pub(crate) const SPARK_GRAVITY: f32 = 18.0;
+/// How much of its speed into the road a spark keeps as it bounces, and how
+/// much of its speed along it each bounce takes away.
+pub(crate) const SPARK_BOUNCE: (f32, f32) = (0.35, 0.3);
+/// A spark's size across at the start and the end of its life, in world units.
+pub(crate) const SPARK_SIZE: [f32; 2] = [0.14, 0.06];
+/// A spark's linear colour at the start and the end of its life: hot yellow
+/// cooling to a fading orange. Brighter than white, so it glows, but not so
+/// bright that the tonemap washes its colour out to white.
+pub(crate) const SPARK_COLOR: [[f32; 4]; 2] = [[3.0, 1.4, 0.35, 1.0], [1.6, 0.35, 0.05, 0.0]];
+/// How long a streak a spark draws: the distance it flies in this many seconds.
+pub(crate) const SPARK_STRETCH: f32 = 0.05;
+
+// ---------------------------------------------------------------------------
 // The road's curves
 // ---------------------------------------------------------------------------
 

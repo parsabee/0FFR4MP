@@ -60,6 +60,15 @@
 //! roof it scrapes to a stop at [`CRASH_SLIDE_DECEL`] every way. In the air
 //! nothing slows it.
 //!
+//! # Sparks
+//!
+//! The wreck says where sparks fly, as [`Spark`]s the game turns into particle
+//! bursts: an impact throws [`SPARKS_PER_SPEED`] per unit of the speed the cars
+//! met at (or a car hit a guardrail at) from the point of contact, and a car
+//! scraping along a guardrail, or along the road on its side or roof, throws
+//! [`SPARKS_PER_SCRAPE`] a second per unit of its speed. A car rolling on its
+//! wheels throws none.
+//!
 //! # Stepping
 //!
 //! Each fixed step is split into [`CRASH_SUBSTEPS`] substeps, so even at top
@@ -74,7 +83,8 @@ use crate::config::{
     CAR_BOTTOM, CRASH_CONTACT_FRICTION, CRASH_GLANCE_SHARE, CRASH_GRAVITY, CRASH_GROUND_BOUNCE,
     CRASH_LIFT, CRASH_PUNCH, CRASH_RAIL_RESTITUTION, CRASH_RAIL_SHARE, CRASH_RESTITUTION,
     CRASH_ROLL_DECEL, CRASH_SETTLE_SECONDS, CRASH_SLIDE_DECEL, CRASH_SPIN_DECEL, CRASH_SUBSTEPS,
-    CRASH_TUMBLE_DECEL, CRASH_TUMBLE_MAX, GUARDRAIL_POST_HALF, GUARDRAIL_X, PLAYER_Y,
+    CRASH_TUMBLE_DECEL, CRASH_TUMBLE_MAX, GUARDRAIL_H, GUARDRAIL_POST_HALF, GUARDRAIL_X, PLAYER_Y,
+    SPARKS_BUMPER_HEIGHT, SPARKS_MAX, SPARKS_MIN_SPEED, SPARKS_PER_SCRAPE, SPARKS_PER_SPEED,
 };
 use crate::road::Road;
 
@@ -153,6 +163,8 @@ pub(crate) struct Touch {
     pub(crate) normal: DVec2,
     /// How far they overlap that way.
     pub(crate) depth: f64,
+    /// Where they touch, in the road's plane.
+    pub(crate) point: DVec2,
 }
 
 /// How `a` touches `b`, if it does ([`Touch`]).
@@ -167,7 +179,28 @@ pub(crate) fn touch(a: &Wrecked, b: &Wrecked) -> Option<Touch> {
         square: (along * overlap.min(1.0)) as f32,
         normal: c.normal,
         depth: c.depth,
+        point: c.point,
     })
+}
+
+/// Where sparks fly in a wreck, and how many: the game throws them as a
+/// particle burst (see the module docs).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Spark {
+    /// Where, in the road's plane.
+    pub(crate) at: DVec2,
+    /// How high above the road.
+    pub(crate) height: f32,
+    /// How fast what threw them was moving, in the road's plane.
+    pub(crate) velocity: DVec2,
+    /// How many.
+    pub(crate) count: u32,
+}
+
+/// The sparks an impact at `speed` throws, if it is fast enough to throw any.
+fn sparks_for(speed: f64) -> Option<u32> {
+    let speed = speed as f32;
+    (speed >= SPARKS_MIN_SPEED).then(|| ((speed * SPARKS_PER_SPEED) as u32).min(SPARKS_MAX))
 }
 
 /// One car in a wreck: a box on the road, in the road's plane
@@ -202,6 +235,10 @@ pub(crate) struct Wrecked {
     /// How fast it tips, in radians a second: end over end (`x`, its nose
     /// coming up) and rolling (`y`, its right side coming up).
     pub(crate) tumble: DVec2,
+    /// The fraction of a spark its scraping owes.
+    spark_owed: f32,
+    /// Where it touched a guardrail this substep, if it did.
+    on_rail: Option<DVec2>,
 }
 
 /// A vector turned a quarter turn the way a positive spin turns: what a point
@@ -251,6 +288,8 @@ impl Wrecked {
             rise: 0.0,
             tilt: DQuat::IDENTITY,
             tumble: DVec2::ZERO,
+            spark_owed: 0.0,
+            on_rail: None,
         }
     }
 
@@ -464,7 +503,7 @@ impl Wrecked {
     /// Bounce it off a guardrail any of its corners has reached, and put it
     /// back on the road's side of it. The player's car's first impact takes
     /// the crash's `punch` too.
-    fn rails(&mut self, road: &Road, punch: &mut f64) {
+    fn rails(&mut self, road: &Road, punch: &mut f64, sparks: &mut Vec<Spark>) {
         let face = f64::from(GUARDRAIL_X - GUARDRAIL_POST_HALF);
         // No corner reaches further from the centre than the half diagonal:
         // a car that far clear of both rails touches neither.
@@ -482,6 +521,15 @@ impl Wrecked {
             let n = -road.pose(s).right() * offset.signum();
             let r = corner - self.at;
             let closing = self.velocity_at(r).dot(n);
+            self.on_rail = Some(corner);
+            if let Some(count) = sparks_for(-closing) {
+                sparks.push(Spark {
+                    at: corner,
+                    height: GUARDRAIL_H * 0.5,
+                    velocity: self.velocity,
+                    count,
+                });
+            }
             if closing < 0.0 {
                 let j = -(1.0 + f64::from(CRASH_RAIL_RESTITUTION)) * closing / self.give(r, n);
                 self.push(n * j, r);
@@ -509,6 +557,28 @@ impl Wrecked {
         let most = f64::from(CRASH_CONTACT_FRICTION) * j;
         let jt = (-v.dot(t) / self.give(r, t)).clamp(-most, most);
         self.push(t * jt, r);
+    }
+
+    /// The sparks its scraping throws over `h` seconds: along a guardrail it
+    /// touched this substep, or along the road on its side or roof. A fraction
+    /// of a spark is carried to the next substep.
+    fn throw_sparks(&mut self, h: f64, sparks: &mut Vec<Spark>) {
+        let (at, height) = match self.on_rail.take() {
+            Some(corner) => (corner, GUARDRAIL_H * 0.5),
+            None if self.grounded() && !self.upright() => (self.at, 0.05),
+            None => return,
+        };
+        self.spark_owed += self.velocity.length() as f32 * h as f32 * SPARKS_PER_SCRAPE;
+        let count = self.spark_owed.floor();
+        if count >= 1.0 {
+            self.spark_owed -= count;
+            sparks.push(Spark {
+                at,
+                height,
+                velocity: self.velocity,
+                count: count as u32,
+            });
+        }
     }
 
     /// Where to draw it, on `road`: the position and rotation of its model's
@@ -589,7 +659,7 @@ fn contact(a: &Wrecked, b: &Wrecked) -> Option<Contact> {
 
 /// Push `a` and `b` apart if they touch (see the module docs). An impact
 /// involving the player's car takes the crash's `punch`, the first time.
-fn collide(a: &mut Wrecked, b: &mut Wrecked, punch: &mut f64) {
+fn collide(a: &mut Wrecked, b: &mut Wrecked, punch: &mut f64, sparks: &mut Vec<Spark>) {
     // One clear above the other passes over it.
     if a.low() > b.top() || b.low() > a.top() {
         return;
@@ -601,6 +671,20 @@ fn collide(a: &mut Wrecked, b: &mut Wrecked, punch: &mut f64) {
     let (ra, rb) = (c.point - a.at, c.point - b.at);
     let closing = (b.velocity_at(rb) - a.velocity_at(ra)).dot(n);
     if closing < 0.0 {
+        // The punch flies with the first impact's sparks too.
+        let punched = if a.who == Who::Player || b.who == Who::Player {
+            *punch
+        } else {
+            0.0
+        };
+        if let Some(count) = sparks_for(-closing + punched) {
+            sparks.push(Spark {
+                at: c.point,
+                height: SPARKS_BUMPER_HEIGHT + ((a.height + b.height) * 0.5) as f32,
+                velocity: (a.velocity + b.velocity) * 0.5,
+                count,
+            });
+        }
         let j = -(1.0 + f64::from(CRASH_RESTITUTION)) * closing / (a.give(ra, n) + b.give(rb, n));
         a.push(-n * j, ra);
         b.push(n * j, rb);
@@ -644,6 +728,8 @@ pub(crate) struct Wreck {
     pub(crate) still: f32,
     /// The punch its first impact has still to take (see the module docs).
     punch: f64,
+    /// The sparks thrown since the game last took them.
+    pub(crate) sparks: Vec<Spark>,
 }
 
 impl Wreck {
@@ -656,6 +742,7 @@ impl Wreck {
             time: 0.0,
             still: 0.0,
             punch: f64::from(punch.max(0.0)),
+            sparks: Vec::new(),
         }
     }
 
@@ -688,12 +775,20 @@ impl Wreck {
                 for i in 0..self.cars.len() {
                     for j in i + 1..self.cars.len() {
                         let (head, tail) = self.cars.split_at_mut(j);
-                        collide(&mut head[i], &mut tail[0], &mut self.punch);
+                        collide(
+                            &mut head[i],
+                            &mut tail[0],
+                            &mut self.punch,
+                            &mut self.sparks,
+                        );
                     }
                 }
                 for car in &mut self.cars {
-                    car.rails(road, &mut self.punch);
+                    car.rails(road, &mut self.punch, &mut self.sparks);
                 }
+            }
+            for car in &mut self.cars {
+                car.throw_sparks(h, &mut self.sparks);
             }
         }
     }
@@ -715,6 +810,8 @@ impl Wreck {
             rise: 0.0,
             tilt: DQuat::IDENTITY,
             tumble: DVec2::ZERO,
+            spark_owed: 0.0,
+            on_rail: None,
         };
         self.cars
             .iter()
@@ -773,7 +870,7 @@ mod tests {
             let mut a = car(&road, 100.0, 0.0, 40.0);
             let mut b = car(&road, 102.8, across, 15.0);
             let (p, e) = (momentum(&[&a, &b]), energy(&[&a, &b]));
-            collide(&mut a, &mut b, &mut 0.0);
+            collide(&mut a, &mut b, &mut 0.0, &mut Vec::new());
             assert!(
                 (momentum(&[&a, &b]) - p).length() < 1e-9,
                 "momentum kept at {across}"
@@ -791,7 +888,7 @@ mod tests {
         let road = road();
         let mut a = car(&road, 100.0, 0.0, 40.0);
         let mut b = car(&road, 102.8, 0.0, 15.0);
-        collide(&mut a, &mut b, &mut 0.0);
+        collide(&mut a, &mut b, &mut 0.0, &mut Vec::new());
         assert!(
             a.spin.abs() < 1e-9 && b.spin.abs() < 1e-9,
             "square on: no spin"
@@ -799,7 +896,7 @@ mod tests {
 
         let mut a = car(&road, 100.0, 0.0, 40.0);
         let mut b = car(&road, 102.8, 0.9, 15.0);
-        collide(&mut a, &mut b, &mut 0.0);
+        collide(&mut a, &mut b, &mut 0.0, &mut Vec::new());
         assert!(
             a.spin.abs() > 0.1 && b.spin.abs() > 0.1,
             "off centre: both spin"
@@ -1052,8 +1149,99 @@ mod tests {
         flying.height = 2.5;
         let mut below = car(&road, 100.5, 0.0, 0.0);
         let before = below.velocity;
-        collide(&mut flying, &mut below, &mut 0.0);
+        collide(&mut flying, &mut below, &mut 0.0, &mut Vec::new());
         assert_eq!(below.velocity, before, "untouched");
         assert!(!Wreck::new(vec![flying], 0.0).reaches(below.at, 0.0, HALF, HALF_HEIGHT));
+    }
+
+    /// Every spark `wreck` throws over `seconds`, and the steps it threw them in.
+    fn sparks_over(wreck: &mut Wreck, road: &Road, seconds: f32) -> Vec<Spark> {
+        let mut all = Vec::new();
+        play(wreck, road, seconds, |_| {});
+        all.append(&mut wreck.sparks);
+        all
+    }
+
+    fn count(sparks: &[Spark]) -> u32 {
+        sparks.iter().map(|s| s.count).sum()
+    }
+
+    #[test]
+    fn an_impact_throws_sparks_where_the_cars_meet_and_more_the_harder_it_is() {
+        let road = road();
+        let impact = |speed: f32| {
+            let mut wreck = Wreck::new(
+                vec![car(&road, 100.0, 0.0, speed), car(&road, 102.9, 0.0, 5.0)],
+                0.0,
+            );
+            wreck.step(&road, FIXED_DT);
+            std::mem::take(&mut wreck.sparks)
+        };
+        let gentle = impact(12.0);
+        let hard = impact(40.0);
+        assert!(!gentle.is_empty(), "a hit throws sparks");
+        let first = gentle[0];
+        assert!(
+            (first.at.y - road.pose(101.45).at.y).abs() < 0.3,
+            "from between the cars, where they meet: {:?}",
+            first.at
+        );
+        assert!(
+            (first.height - SPARKS_BUMPER_HEIGHT).abs() < 1e-3,
+            "at bumper height"
+        );
+        assert!(
+            count(&hard) > 2 * count(&gentle),
+            "{} against {}",
+            count(&hard),
+            count(&gentle)
+        );
+    }
+
+    #[test]
+    fn a_car_sliding_on_its_roof_throws_sparks_and_one_on_its_wheels_does_not() {
+        let road = road();
+        let mut on_roof = car(&road, 100.0, 0.0, 15.0);
+        on_roof.tilt = DQuat::from_rotation_z(std::f64::consts::PI);
+        let mut flipped = Wreck::new(vec![on_roof], 0.0);
+        let mut rolling = Wreck::new(vec![car(&road, 100.0, 0.0, 15.0)], 0.0);
+        let scraped = sparks_over(&mut flipped, &road, 0.5);
+        assert!(
+            count(&scraped) > 20,
+            "{} sparks off the roof",
+            count(&scraped)
+        );
+        assert!(scraped.iter().all(|s| s.height < 0.1), "from the road");
+        assert!(
+            sparks_over(&mut rolling, &road, 0.5).is_empty(),
+            "tyres throw none"
+        );
+        // Once it has scraped to a stop, no more.
+        sparks_over(&mut flipped, &road, 3.0);
+        assert!(
+            sparks_over(&mut flipped, &road, 0.5).is_empty(),
+            "at rest, none"
+        );
+    }
+
+    #[test]
+    fn grinding_along_a_guardrail_throws_sparks() {
+        let road = road();
+        let face = GUARDRAIL_X - GUARDRAIL_POST_HALF;
+        let mut grinding = car(&road, 100.0, face - HALF.x, 25.0);
+        grinding.velocity.x += 1.0;
+        let mut wreck = Wreck::new(vec![grinding], 0.0);
+        let sparks = sparks_over(&mut wreck, &road, 0.25);
+        assert!(
+            count(&sparks) > 10,
+            "{} sparks along the rail",
+            count(&sparks)
+        );
+        assert!(
+            sparks
+                .iter()
+                .all(|s| (road.locate(s.at, 100.0).1 as f32 - face).abs() < 0.05),
+            "from the rail's face"
+        );
     }
 }

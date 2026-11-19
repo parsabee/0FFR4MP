@@ -13,8 +13,9 @@ guardrails, the streetlights and the terrain are all **streamed** as you go, so 
 run is endless, and the score climbs with distance travelled until you hit something.
 The day moves as you drive, from afternoon through dusk and night to dawn and back.
 
-The game uses nothing but the engine's public API; the engine comes from its repository,
-pinned to a release tag in [`Cargo.toml`](Cargo.toml). [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
+The game uses nothing but the engine's public API; the engine comes from its repository's
+`main` branch, its exact commit pinned in `Cargo.lock` ([`Cargo.toml`](Cargo.toml) says how
+to move it). [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
 walks through how the game is built: the `Game`/`EngineCtx` boundary, the fixed-timestep loop,
 streaming and the floating-origin rebase, asset loading, the render seam, the time of day and
 the night lights, and the HUD.
@@ -88,7 +89,7 @@ How hard a hit is depends on how fast you are going and what you hit. Driving sq
 into the back of a car counts your whole speed, so it ends the run from the very start.
 A glancing hit on a car (side to side, or a clipped corner) counts for less, and a
 guardrail for less still. So early on, when the run is slow, a glancing hit or a scrape
-along a rail is only a bump: the cars knock apart, each turned away from the other, and
+along a rail is only a bump: the cars knock apart in a spray of sparks, each turned away from the other, and
 the run loses a little of its speed (never dropping below where it started). As the
 run speeds up the same hits become crashes: glancing hits on cars from about 20 seconds
 in, the guardrails from about 47, and from then on every hit.
@@ -103,6 +104,12 @@ sides or roofs; they bounce off the guardrails, and any car the wreck runs into 
 it; the rest of the traffic brakes for it. The camera stops following at the impact,
 drifting to a halt while it watches. A beat after everything has come to rest (four
 seconds at most) the GAME OVER screen comes up; `Space` skips straight to it.
+
+Sparks fly wherever metal meets metal or the road: from the point of every hit, more the
+harder it is, from a car grinding along a guardrail, and from one sliding on its side or
+roof. They streak off with the speed of the car they came off, slow in the air, and bounce
+along the road as they cool from yellow to a fading orange. They are the engine's GPU
+particles.
 
 ### Curves
 

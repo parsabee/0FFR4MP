@@ -24,7 +24,8 @@ use stickshift_ecs::{
 use stickshift_math::glam::{DQuat, DVec2, Quat, Vec2, Vec3};
 use stickshift_math::Transform;
 use stickshift_render_api::{
-    MeshData, MeshHandle, PipelineDescriptor, PipelineHandle, PipelineKind, TextureHandle,
+    EmitterHandle, EmitterParams, Floor, MeshData, MeshHandle, ParticleBlend, PipelineDescriptor,
+    PipelineHandle, PipelineKind, TextureHandle,
 };
 use stickshift_scene::{Scene, StreamingConfig};
 
@@ -38,7 +39,7 @@ use crate::components::{
     TrafficVariant, WindowLight,
 };
 use crate::config;
-use crate::crash::{magnitude, touch, Struck, Touch, Who, Wreck, Wrecked};
+use crate::crash::{magnitude, touch, Spark, Struck, Touch, Who, Wreck, Wrecked};
 use crate::daytime::{DayClock, Look, TimeOfDay};
 use crate::rng::{variant_for_slot, Rng};
 use crate::road::{ramp_progress, Road};
@@ -193,6 +194,9 @@ pub(crate) struct CarRunner {
     /// The chase camera's velocity while a crash plays out: at the impact it
     /// stops following the car and drifts on, slowing to a stop.
     camera_drift: Vec3,
+    /// The spark emitter (the engine's GPU particles), created in `init`: placed
+    /// and fired wherever a car hits something ([`Self::throw_sparks`]).
+    pub(crate) sparks: Option<EmitterHandle>,
     /// The time of day ([`crate::daytime`]): the session's clock, advanced by
     /// driving time only, so it carries on across crashes and stands still on the
     /// title and game-over screens. Purely cosmetic: it never gates simulation.
@@ -241,6 +245,44 @@ const BUMP_ROOM: f32 = 0.1;
 /// away from each other, however near nose to tail it was: enough to steer
 /// them off a corner they clipped.
 const BUMP_LEAST_TURN: f32 = 0.5;
+
+/// The road's surface, in world `Y`: where a car's wheels rest.
+const ROAD_SURFACE_Y: f32 = config::PLAYER_Y + config::CAR_BOTTOM;
+
+/// The sparks a hit of `magnitude` throws ([`crate::crash::magnitude`]).
+fn sparks_for(magnitude: f32) -> u32 {
+    if magnitude < config::SPARKS_MIN_SPEED {
+        return 0;
+    }
+    ((magnitude * config::SPARKS_PER_SPEED) as u32).min(config::SPARKS_MAX)
+}
+
+/// The spark emitter's params: white-hot streaks thrown up off whatever was
+/// hit and the car they came off, slowing in the air, falling and bouncing off
+/// the road as they cool and fade.
+fn spark_params() -> EmitterParams {
+    let (bounce, friction) = config::SPARK_BOUNCE;
+    EmitterParams {
+        rate: 0.0,
+        lifetime: config::SPARK_LIFETIME,
+        speed: config::SPARK_SPEED,
+        direction: Vec3::Y,
+        spread_deg: config::SPARK_SPREAD_DEG,
+        radius: 0.1,
+        inherit: 1.0,
+        gravity: Vec3::new(0.0, -config::SPARK_GRAVITY, 0.0),
+        drag: config::SPARK_DRAG,
+        floor: Some(Floor {
+            height: ROAD_SURFACE_Y,
+            bounce,
+            friction,
+        }),
+        size: config::SPARK_SIZE,
+        color: config::SPARK_COLOR,
+        stretch: config::SPARK_STRETCH,
+        blend: ParticleBlend::Additive,
+    }
+}
 
 /// The engine's streaming slot that lot `lot` streams with: the one its
 /// middle's distance along the world's forward axis falls in, lots and slots
@@ -364,6 +406,7 @@ impl CarRunner {
             rebased_last_step: false,
             wreck: None,
             camera_drift: Vec3::ZERO,
+            sparks: None,
             day: DayClock::new(TimeOfDay::Cycle),
         }
     }
@@ -766,6 +809,9 @@ impl CarRunner {
             return;
         };
         wreck.step(&self.road, dt);
+        for spark in std::mem::take(&mut wreck.sparks) {
+            self.throw_wreck_sparks(ctx, &spark);
+        }
 
         // Every car where the wreck put it: the player's through how far along
         // and across the road it is, the traffic's transforms directly.
@@ -871,6 +917,8 @@ impl CarRunner {
         self.rebased_last_step = offset != Vec3::ZERO;
         if offset != Vec3::ZERO {
             self.road.rebase(offset);
+            // The sparks in the air move with the world.
+            ctx.renderer().shift_particles(offset);
 
             // Carry the camera through the same coordinate change. A rebase moves
             // every transform at once; the camera holds world coordinates too, so
@@ -1296,6 +1344,7 @@ impl CarRunner {
                     square: 0.0,
                     normal: (other.at - player.at).normalize_or_zero(),
                     depth: 0.0,
+                    point: (player.at + other.at) * 0.5,
                 };
                 (e, touch(&player, &other).unwrap_or(glancing))
             })
@@ -1325,7 +1374,18 @@ impl CarRunner {
         let away = |heading: f32, side: f32, by: f32| (heading * side).min(0.0) * side - side * by;
         let pose = self.road.pose(self.s);
         let forward = DVec2::new(pose.theta.sin(), pose.theta.cos());
+        let moving = self.player_forward() * speed;
         for (entity, touch) in touches {
+            let hit = magnitude(
+                speed,
+                Struck::Car {
+                    square: touch.square,
+                },
+            );
+            let at = self
+                .road
+                .world(touch.point, ROAD_SURFACE_Y + config::SPARKS_BUMPER_HEIGHT);
+            self.throw_sparks(ctx, at, moving, sparks_for(hit));
             let across = touch.normal.dot(pose.right()) as f32;
             let along = touch.normal.dot(forward) as f32;
             let Some((driver, half)) = ctx
@@ -1376,6 +1436,17 @@ impl CarRunner {
         }
         if let Some(side) = rail {
             let side = if side == Side::Right { 1.0 } else { -1.0 };
+            // From the car's side against the rail, toward its front.
+            let face = config::GUARDRAIL_X - config::GUARDRAIL_POST_HALF;
+            let ahead = f64::from(self.player_car.footprint.y * 0.5);
+            let point = self
+                .road
+                .pose(self.s + ahead)
+                .beside(f64::from(side * face));
+            let at = self
+                .road
+                .world(point, ROAD_SURFACE_Y + config::GUARDRAIL_H * 0.5);
+            self.throw_sparks(ctx, at, moving, sparks_for(magnitude(speed, Struck::Rail)));
             let off = (self.car.heading * side).max(0.0) * config::CRASH_RAIL_RESTITUTION;
             self.car.heading = -side * off.max(turn / 2.0);
         }
@@ -1391,6 +1462,28 @@ impl CarRunner {
             }
         }
         self.place_player(ctx);
+    }
+
+    /// Throw `count` sparks from `at`, off something moving at `velocity`: place
+    /// the spark emitter there and fire it.
+    fn throw_sparks(&self, ctx: &mut EngineCtx, at: Vec3, velocity: Vec3, count: u32) {
+        let Some(sparks) = self.sparks else {
+            return;
+        };
+        if count == 0 {
+            return;
+        }
+        let renderer = ctx.renderer();
+        renderer.place_emitter(sparks, &Transform::from_position(at), velocity);
+        renderer.emit(sparks, count);
+    }
+
+    /// Throw the sparks a wreck reports ([`Spark`]), from the road's plane into
+    /// the world.
+    fn throw_wreck_sparks(&self, ctx: &mut EngineCtx, spark: &Spark) {
+        let at = self.road.world(spark.at, ROAD_SURFACE_Y + spark.height);
+        let velocity = Vec3::new(spark.velocity.x as f32, 0.0, -spark.velocity.y as f32);
+        self.throw_sparks(ctx, at, velocity, spark.count);
     }
 
     /// Whether the traffic car `entity`, driven by `driver` with body `half`,
@@ -1459,6 +1552,10 @@ impl Game for CarRunner {
         audio.set_master_volume(config::MASTER_VOLUME);
         self.music = Some(audio.load(asset_path(config::MUSIC_ASSET)));
         self.impact = Some(audio.load(asset_path(config::IMPACT_ASSET)));
+
+        // The sparks: one emitter, placed and fired wherever a hit happens.
+        // Its particles bounce off the road.
+        self.sparks = Some(ctx.renderer().create_emitter(&spark_params()));
 
         // The cars are **imported** through `stickshift-assets` from
         // committed CC0 `.glb` models (Quaternius, public domain): the player drives
@@ -4415,6 +4512,126 @@ mod tests {
         assert!(
             at_axle(&t, -rear).distance(at_axle(&level, -rear)) < 1e-4,
             "front wheels down"
+        );
+    }
+
+    /// Every spark burst fired so far.
+    fn sparks_fired(h: &Headless) -> Vec<stickshift_render_api::RecordedBurst> {
+        h.renderer().bursts().to_vec()
+    }
+
+    /// Where a burst is on the road: along it, and across it.
+    fn on_road(game: &CarRunner, at: Vec3) -> (f64, f32) {
+        let (s, offset) = game.road.locate(game.road.plane(at), game.s);
+        (s, offset as f32)
+    }
+
+    #[test]
+    fn the_spark_emitter_throws_white_hot_streaks_that_bounce_off_the_road() {
+        let (game, h) = started();
+        let sparks = game.sparks.expect("created in init");
+        let emitter = h.renderer().emitter(sparks).expect("live");
+        let floor = emitter.params.floor.expect("sparks bounce");
+        assert_eq!(floor.height, ROAD_SURFACE_Y, "off the road's surface");
+        assert_eq!(emitter.params.blend, ParticleBlend::Additive);
+        assert!(emitter.params.stretch > 0.0, "streaks");
+        assert_eq!(emitter.params.inherit, 1.0, "they carry the car's speed");
+        assert!(h.renderer().protocol_violations().is_empty());
+    }
+
+    #[test]
+    fn a_bump_throws_sparks_from_where_the_cars_touch() {
+        let (game, h, car, _) = swipe(10.0, 0.0);
+        assert!(game.bump_cooldown > 0.0, "the cars touched");
+        let fired = sparks_fired(&h);
+        assert!(!fired.is_empty(), "sparks flew");
+        let burst = fired[0];
+        assert!(burst.count > 10, "{} sparks", burst.count);
+        let player = game.car.offset;
+        let other = driver_of(&h, car).car.offset;
+        let (_, across) = on_road(&game, burst.position);
+        assert!(
+            across > player.min(other) && across < player.max(other),
+            "between the cars: {across:.2} between {player:.2} and {other:.2}"
+        );
+        assert!(
+            burst.velocity.length() > game.run_speed() * 0.9,
+            "thrown off the moving car"
+        );
+    }
+
+    #[test]
+    fn a_guardrail_throws_sparks_at_the_rail() {
+        let (mut game, mut h) = started();
+        game.run_time = 10.0;
+        clear_traffic(&game, &h);
+        h.input_mut().press_key(Key::Right);
+        for _ in 0..120 {
+            h.run(&mut game, 1);
+            if game.bump_cooldown > 0.0 {
+                break;
+            }
+        }
+        h.input_mut().release_key(Key::Right);
+        let fired = sparks_fired(&h);
+        assert!(!fired.is_empty(), "the rail threw sparks");
+        let face = config::GUARDRAIL_X - config::GUARDRAIL_POST_HALF;
+        let (_, across) = on_road(&game, fired[0].position);
+        assert!(
+            (across - face).abs() < 0.05,
+            "at the rail's face: {across:.2}"
+        );
+    }
+
+    #[test]
+    fn a_harder_crash_throws_more_sparks() {
+        let sparks_in = |run_time: f32| {
+            let (mut game, mut h) = started();
+            game.run_time = run_time;
+            let speed = game.current_speed();
+            let (car, half) = one_car(&game, &h, 0.0, speed * 0.4);
+            let ahead = f64::from(game.player_car.footprint.y + half.y) + 0.5;
+            {
+                let mut driver = h.world().get::<&mut Driver>(car).expect("a traffic car");
+                driver.s = game.s + ahead;
+                game.car.offset = driver.car.offset;
+            }
+            for _ in 0..60 {
+                h.run(&mut game, 1);
+                if game.state != GameState::Playing {
+                    break;
+                }
+            }
+            assert_eq!(game.state, GameState::Crashing);
+            while game.state == GameState::Crashing {
+                h.run(&mut game, 1);
+            }
+            sparks_fired(&h).iter().map(|b| b.count).sum::<u32>()
+        };
+        let (gentle, hard) = (sparks_in(0.0), sparks_in(60.0));
+        assert!(gentle > 0, "even a crash at the start throws some");
+        assert!(hard > 3 * gentle, "{hard} against {gentle}");
+    }
+
+    #[test]
+    fn a_rebase_carries_the_sparks_with_the_world() {
+        let (mut game, mut h) = started();
+        let origin = game.road.world(DVec2::ZERO, 0.0);
+        let mut pilot = Autopilot::new();
+        for _ in 0..20_000 {
+            take_the_wheel(&game, &mut h, &mut pilot);
+            h.run(&mut game, 1);
+            if game.rebased_last_step {
+                break;
+            }
+        }
+        assert!(game.rebased_last_step, "the world rebased");
+        let moved = game.road.world(DVec2::ZERO, 0.0) - origin;
+        assert!(moved.length() > 100.0);
+        assert!(
+            (h.renderer().particle_shift() - moved).length() < 1e-2,
+            "the sparks moved as far as the world: {:?} against {moved:?}",
+            h.renderer().particle_shift()
         );
     }
 }
