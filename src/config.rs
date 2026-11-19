@@ -150,6 +150,71 @@ pub(crate) const STRAIGHTEN_SECONDS: f32 = 0.25;
 pub(crate) const SCRAPE_ALIGN_SECONDS: f32 = 0.08;
 
 // ---------------------------------------------------------------------------
+// Traffic (see `traffic.rs`)
+// ---------------------------------------------------------------------------
+
+/// The slowest a traffic car cruises, as a share of the player's current speed.
+pub(crate) const TRAFFIC_SHARE_MIN: f32 = 0.4;
+/// The fastest a traffic car cruises, as a share of the player's current speed.
+/// Below `1`, so the player always gains on traffic.
+pub(crate) const TRAFFIC_SHARE_MAX: f32 = 0.8;
+/// The chance that a traffic slot (every [`OBSTACLE_EVERY`]th) spawns a car.
+/// Traffic that drives stays in view far longer than traffic that stands
+/// still, so fewer cars spawn, to keep about as many on screen as before.
+pub(crate) const TRAFFIC_SPAWN_CHANCE: f32 = 0.62;
+/// A car spawns only where no other traffic is within this many units of it
+/// along its lane.
+pub(crate) const TRAFFIC_SPAWN_GAP: f32 = 14.0;
+/// A traffic car's strongest acceleration, in world units per second².
+pub(crate) const TRAFFIC_ACCEL: f32 = 5.0;
+/// How hard a traffic car brakes when it brakes comfortably, in world units
+/// per second².
+pub(crate) const TRAFFIC_BRAKE: f32 = 8.0;
+/// The hardest a traffic car can brake, in world units per second².
+pub(crate) const TRAFFIC_BRAKE_MAX: f32 = 30.0;
+/// The time gap a traffic car keeps to the car ahead, in seconds.
+pub(crate) const TRAFFIC_HEADWAY: f32 = 0.8;
+/// The least bumper-to-bumper gap a traffic car keeps, in world units.
+pub(crate) const TRAFFIC_MIN_GAP: f32 = 2.0;
+/// A traffic car moves over to pass a car ahead cruising this much slower than
+/// it wants to go, as a share of its own cruising speed.
+pub(crate) const TRAFFIC_PASS_MARGIN: f32 = 0.08;
+/// ... and only when the move would let it speed up by at least this much, in
+/// world units per second².
+pub(crate) const TRAFFIC_PASS_GAIN: f32 = 0.5;
+/// How far a traffic car turns toward its new lane while changing lanes, in
+/// degrees, so it visibly steers over rather than sliding sideways.
+pub(crate) const TRAFFIC_LANE_TURN_DEG: f32 = 14.0;
+/// The least speed across the road a traffic car changes lanes at, in world
+/// units per second: a slow car turns further than
+/// [`TRAFFIC_LANE_TURN_DEG`] rather than take too long to move over.
+pub(crate) const TRAFFIC_LANE_SPEED: f32 = 2.4;
+/// The shortest and longest wait, in seconds, before a traffic car next
+/// changes lanes on a whim.
+pub(crate) const TRAFFIC_WHIM_SECONDS: (f32, f32) = (8.0, 30.0);
+/// The share of traffic drivers who signal before changing lanes.
+pub(crate) const TRAFFIC_SIGNALLERS: f32 = 0.75;
+/// How long a signalling driver's blinker is on before the car moves over, in
+/// seconds.
+pub(crate) const TRAFFIC_SIGNAL_LEAD: f32 = 1.0;
+/// A signalling driver gives up on a lane change it has waited this long for
+/// a gap to make, in seconds.
+pub(crate) const TRAFFIC_SIGNAL_PATIENCE: f32 = 3.0;
+/// One on-and-off flash of a blinker, in seconds.
+pub(crate) const BLINK_PERIOD: f32 = 0.7;
+/// A traffic car keeps out of a lane the player is coming up on unless the
+/// player is further back than this many seconds of closing...
+pub(crate) const TRAFFIC_PLAYER_SECONDS: f32 = 2.5;
+/// ... plus this many units.
+pub(crate) const TRAFFIC_PLAYER_ROOM: f32 = 6.0;
+/// A car slowing harder than this, in world units per second², shows its
+/// brake lights.
+pub(crate) const BRAKE_LIGHT_DECEL: f32 = 2.0;
+/// How long brake lights stay on after the car stops braking, in seconds, so
+/// a car easing on and off the brakes does not flicker.
+pub(crate) const BRAKE_LIGHT_HOLD: f32 = 0.4;
+
+// ---------------------------------------------------------------------------
 // Car fit
 // ---------------------------------------------------------------------------
 
@@ -480,6 +545,18 @@ pub(crate) const GLOW_MATERIALS: [(&str, Glow); 4] = [
 pub(crate) const HEADLAMP_GLOW: [f32; 3] = [4.0, 3.7, 3.2];
 /// Emissive colour of a car's tail lights.
 pub(crate) const TAIL_LIGHT_GLOW: [f32; 3] = [3.0, 0.12, 0.06];
+/// Emissive colour of a traffic car's tail lights while it brakes, day or
+/// night. A moderate, pure red: the tonemap pales a strong red toward salmon
+/// (as the tail lights glow at night), so a moderate one renders a deeper red
+/// that reads as brakes against them, and stronger than the lamps' red by day.
+pub(crate) const BRAKE_LIGHT_GLOW: [f32; 3] = [2.0, 0.0, 0.0];
+/// Emissive colour of a lit blinker, day or night: amber once tonemapped,
+/// clearly yellower than a tail or brake light.
+pub(crate) const BLINKER_GLOW: [f32; 3] = [5.0, 0.35, 0.0];
+/// A lamp counts as a corner lamp (one a blinker flashes) where it is at least
+/// this share of the car's half length from its middle. Lamps nearer the middle
+/// (a police car's roof bar) never flash.
+pub(crate) const CORNER_LAMP_SHARE: f32 = 0.75;
 /// Emissive colour of a lit building's windows, before its own brightness
 /// ([`WINDOW_LIGHT_RANGE`]): warm interior light.
 pub(crate) const WINDOW_GLOW: [f32; 3] = [1.6, 1.15, 0.62];

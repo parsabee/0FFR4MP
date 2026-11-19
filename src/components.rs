@@ -9,12 +9,18 @@
 //! entities, but they name game concepts (which car model, which building, which
 //! decoration) — which is exactly why they live here in the game crate and not in
 //! `stickshift-ecs`: the engine's no-game-symbol guard would reject them there.
+//!
+//! A traffic car also carries its [`Driver`](crate::traffic::Driver), which lives
+//! with the traffic code that drives it.
+
+use crate::traffic::Lamps;
 
 /// A game-side ECS marker for an obstacle: a traffic car the player crashes into.
-/// An obstacle also carries a static physics body with a box collider
+/// An obstacle also carries a physics body with a box collider
 /// ([`PhysicsBodyComponent`](stickshift_ecs::PhysicsBodyComponent)), which the scene
-/// removes with the entity and shifts on a floating-origin rebase. Collision is the
-/// game's own overlap test against the transforms of entities carrying this marker.
+/// removes with the entity and shifts on a floating-origin rebase, and which the
+/// game moves along with the car. Collision is the game's own footprint test
+/// against the transforms of entities carrying this marker.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Obstacle;
 
@@ -79,8 +85,9 @@ pub(crate) enum PlacedModel {
     /// The player's car.
     Player,
     /// A traffic car, by variant index (into
-    /// [`crate::game::CarRunner::traffic_cars`]).
-    Traffic(usize),
+    /// [`crate::game::CarRunner::traffic_cars`]), and what its lamps show this
+    /// frame (its blinker and brake lights).
+    Traffic(usize, Lamps),
     /// A roadside building, by prefab index (into
     /// [`crate::game::CarRunner::buildings`]), and how brightly its windows are
     /// lit at night ([`WindowLight`]).

@@ -51,6 +51,8 @@ mod render;
 mod rng;
 #[path = "../src/scenery.rs"]
 mod scenery;
+#[path = "../src/traffic.rs"]
+mod traffic;
 #[path = "../src/vehicle.rs"]
 mod vehicle;
 

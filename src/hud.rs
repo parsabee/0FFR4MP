@@ -647,7 +647,7 @@ mod tests {
     fn drive_to_game_over() -> (CarRunner, Headless, Vec<OverlayQuad>, Vec<OverlayQuad>) {
         let (mut game, mut h) = started();
         let mut playing: Option<Vec<OverlayQuad>> = None;
-        for _ in 0..600 {
+        for _ in 0..3000 {
             let quads = hud_frame(&mut game, &mut h);
             if game.state == GameState::GameOver {
                 let playing = playing.expect("a Playing frame always precedes the crash frame");
@@ -655,7 +655,7 @@ mod tests {
             }
             playing = Some(quads);
         }
-        panic!("the center runner never crashed in 600 frames");
+        panic!("the center runner never crashed in 3000 frames");
     }
 
     #[test]

@@ -40,8 +40,11 @@ use crate::components::{
     BuildingVariant, GuardrailTag, Obstacle, PlacedModel, StreetlightTag, TrafficVariant,
     WindowLight,
 };
-use crate::config::{HEADLAMP_GLOW, STREETLAMP_GLOW, TAIL_LIGHT_GLOW, WINDOW_GLOW};
+use crate::config::{
+    BLINKER_GLOW, BRAKE_LIGHT_GLOW, HEADLAMP_GLOW, STREETLAMP_GLOW, TAIL_LIGHT_GLOW, WINDOW_GLOW,
+};
 use crate::game::CarRunner;
+use crate::traffic::{Driver, Lamps};
 
 impl CarRunner {
     /// Record one frame: gather this frame's draw transforms from the ECS world,
@@ -111,7 +114,12 @@ impl CarRunner {
                         .get::<&TrafficVariant>(e)
                         .map(|v| v.0)
                         .unwrap_or(0);
-                    Some((t.transform, PlacedModel::Traffic(variant)))
+                    let lamps = ctx
+                        .world()
+                        .get::<&Driver>(e)
+                        .map(|driver| driver.lamps())
+                        .unwrap_or_default();
+                    Some((t.transform, PlacedModel::Traffic(variant, lamps)))
                 } else if let Ok(b) = ctx.world().get::<&BuildingVariant>(e) {
                     let windows = ctx.world().get::<&WindowLight>(e).map_or(0.0, |w| w.0);
                     Some((t.transform, PlacedModel::Building(b.0, windows)))
@@ -166,7 +174,7 @@ impl CarRunner {
                     renderer.draw_mesh_matrix(
                         part.mesh,
                         entity_transform.to_matrix() * part.local,
-                        &glows.material(part.glow, model.windows()),
+                        &glows.material(part, *model),
                     );
                 }
             }
@@ -192,7 +200,7 @@ impl CarRunner {
                     renderer.draw_mesh_matrix(
                         part.mesh,
                         entity_transform.to_matrix() * part.local,
-                        &glows.material(part.glow, model.windows()),
+                        &glows.material(part, *model),
                     );
                 }
             }
@@ -210,7 +218,7 @@ impl CarRunner {
     fn model_parts(&self, model: PlacedModel) -> &[ModelPart] {
         let model = match model {
             PlacedModel::Player => Some(&self.player_car),
-            PlacedModel::Traffic(i) => pick_model(&self.traffic_cars, i),
+            PlacedModel::Traffic(i, _) => pick_model(&self.traffic_cars, i),
             PlacedModel::Building(i, _) => pick_model(&self.buildings, i),
         };
         model.map_or(&[][..], |m| m.parts.as_slice())
@@ -231,7 +239,16 @@ impl PlacedModel {
     fn windows(self) -> f32 {
         match self {
             PlacedModel::Building(_, windows) => windows,
-            PlacedModel::Player | PlacedModel::Traffic(_) => 0.0,
+            PlacedModel::Player | PlacedModel::Traffic(..) => 0.0,
+        }
+    }
+
+    /// What this placement's lamps show beyond the time of day's glow: a traffic
+    /// car's blinker and brake lights, and nothing for anything else.
+    fn lamps(self) -> Lamps {
+        match self {
+            PlacedModel::Traffic(_, lamps) => lamps,
+            PlacedModel::Player | PlacedModel::Building(..) => Lamps::default(),
         }
     }
 }
@@ -261,14 +278,19 @@ impl Glows {
         }
     }
 
-    /// The material a part that glows as `glow` is drawn with. `windows` is how
-    /// brightly the part's building has its windows lit.
-    fn material(&self, glow: Glow, windows: f32) -> MaterialParams {
-        let emissive = match glow {
+    /// The material `part` of a `model` is drawn with. A lit blinker turns the
+    /// corner lamps on its side amber and braking brightens the tail lights, day
+    /// or night; otherwise a part glows as the time of day has it.
+    fn material(&self, part: &ModelPart, model: PlacedModel) -> MaterialParams {
+        let lamps = model.lamps();
+        let blinking = part.corner.is_some() && part.corner == lamps.blinker;
+        let emissive = match part.glow {
             Glow::None => return MaterialParams::default(),
+            Glow::Headlamp | Glow::TailLight if blinking => BLINKER_GLOW,
+            Glow::TailLight if lamps.braking => BRAKE_LIGHT_GLOW,
             Glow::Headlamp => self.headlamp,
             Glow::TailLight => self.tail_light,
-            Glow::Window => self.window.map(|c| c * windows),
+            Glow::Window => self.window.map(|c| c * model.windows()),
         };
         MaterialParams {
             emissive,

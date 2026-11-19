@@ -4,8 +4,8 @@ An endless freeway runner on [Stick Shift Engine](https://github.com/parsabee/St
 
 ![Offramp](docs/images/offramp.gif)
 
-You drive a car forward down a three-lane elevated freeway through a city. Traffic
-streams toward you; steer around it. The road, the traffic, the roadside buildings, the
+You drive a car forward down a three-lane elevated freeway through a city. The traffic
+drives too, slower than you, so you keep catching up with it; steer around it. The road, the traffic, the roadside buildings, the
 guardrails, the streetlights and the terrain are all **streamed** as you go, so the
 run is endless, and the score climbs with distance travelled until you hit something.
 The day moves as you drive, from afternoon through dusk and night to dawn and back.
@@ -73,6 +73,19 @@ second at any speed. The guardrails stop you: you scrape along them and the run 
 on. Only touching another car ends it. `Space` is only meaningful in the two frozen
 states — it does nothing mid-run.
 
+### Traffic
+
+Every traffic car cruises at its own speed, somewhere between 40% and 80% of yours, so
+it speeds up as your run does but you always gain on it. It keeps its distance from the
+car ahead, braking when it closes in, and its brake lights come on when it does. A car
+stuck behind a slower one moves over to pass it when the next lane has a safe gap, and
+now and then a car changes lanes for no reason at all. Three drivers in four put their
+blinker on a second before they move; the rest just go.
+
+Traffic never drives into you. A car won't move into a lane you're coming up on, and
+it goes back if you close in while it's moving over. If you touch a car, it's because
+you drove into it.
+
 The HUD shows the live score while you drive, and a centered `GAME OVER` banner with
 the final score, the session best and the replay prompt after a crash. Progress and
 the crash report are also printed to stdout.
@@ -109,14 +122,15 @@ One line per module in [`src/`](src), and what it owns:
 | [`asset_root.rs`](src/asset_root.rs) | Finds the `assets/` directory once at startup (`$OFFRAMP_ASSETS`, an installed `share/offramp/assets`, or the checkout) and joins asset names onto it. |
 | [`config.rs`](src/config.rs) | Every tuning constant, grouped by area — lanes/speed/camera, car physics, car fit, asset file names, buildings, guardrail, terrain, the far city band, HUD, the six times of day, night lights, audio mix. No logic. |
 | [`rng.rs`](src/rng.rs) | Deterministic randomness: the seeded SplitMix64 lane PRNG, and the independent per-slot hash that picks cosmetic variants (and which buildings light their windows) without perturbing it. |
-| [`assets.rs`](src/assets.rs) | glTF import through `stickshift-assets` (load once, share by handle), the fit transforms that place a model on the road, which parts glow after dark (by material name) and where a car's headlamps are, and the vertex-layout helpers. |
+| [`assets.rs`](src/assets.rs) | glTF import through `stickshift-assets` (load once, share by handle), the fit transforms that place a model on the road, which parts glow after dark (by material name), the corner lamps a blinker flashes, where a car's headlamps are and how big its footprint is, and the vertex-layout helpers. |
 | [`scenery.rs`](src/scenery.rs) | Procedural geometry built once in `init`: the guardrail segment, the streetlight, and the hill-terrain sheet, packed as raw `[pos,normal,color]` vertex bytes. |
-| [`components.rs`](src/components.rs) | The game-side ECS components (`Obstacle`, `TrafficVariant`, `BuildingVariant`, `WindowLight`, `StreamSlot`, `GuardrailTag`, `StreetlightTag`) and the `PlacedModel` enum. These name game concepts, which is why they live here and not in `stickshift-ecs`. |
+| [`components.rs`](src/components.rs) | The game-side ECS components (`Obstacle`, `TrafficVariant`, `BuildingVariant`, `WindowLight`, `StreamSlot`, `GuardrailTag`, `StreetlightTag`) and the `PlacedModel` enum (a traffic car's placement carries its blinker and brake lights). These name game concepts, which is why they live here and not in `stickshift-ecs`. |
 | [`city.rs`](src/city.rs) | The roadside city: where each slot's buildings stand (one pure function the stream and the band share), and the **far city band** that draws the buildings of the slots beyond the streaming edge, real models at their real placements, out to 450 ahead, rising out of the ground at its far end, so a building never pops into view. |
 | [`daytime.rs`](src/daytime.rs) | The time of day: the six phases, the blend between two looks (the sun along its arc, or a fade through darkness between sun and moon), and the driving-time clock. |
+| [`traffic.rs`](src/traffic.rs) | Traffic that drives: each car's own cruising speed (a share of the player's), following the car ahead (the intelligent driver model), lane changes to pass and on a whim into safe gaps only, blinkers for three drivers in four, brake lights, and the rule that traffic never moves into the player. |
 | [`vehicle.rs`](src/vehicle.rs) | The car in motion: a kinematic bicycle model in the road's frame (wheels that turn at a limited rate, grip that narrows full lock at speed, an assist that straightens the car), the guardrails, and the car footprints the crash test compares. |
 | [`autopilot.rs`](src/autopilot.rs) | Built only for the tests and the demo recorder: a driver that plans a lane clear of the traffic ahead and steers there by holding the arrow keys, through the game's own input. |
-| [`game.rs`](src/game.rs) | `CarRunner`, the `stickshift_core::Game` implementation: steering input, the state machine, the difficulty ramp, scoring, the day clock, streaming, the rebase bookkeeping, collision, and the two sound triggers (music on the start transition, impact on the end of a run). |
+| [`game.rs`](src/game.rs) | `CarRunner`, the `stickshift_core::Game` implementation: steering input, the state machine, the difficulty ramp, scoring, the day clock, streaming (including where traffic spawns), the rebase bookkeeping, collision, the traffic step, and the two sound triggers (music on the start transition, impact on the end of a run). |
 | [`lighting.rs`](src/lighting.rs) | The night lights a frame adds: the player's headlight beams, the streetlights and every traffic car's beam, in priority order, fading in far ahead and inside the renderer's light budget. |
 | [`render.rs`](src/render.rs) | The render pass: pushes the time of day's sun and sky and adds the night lights, gathers this frame's transforms from the ECS world, and records the draws grouped by pipeline and texture, with glowing parts emissive after dark. Allocates no GPU resources. |
 | [`hud.rs`](src/hud.rs) | The on-screen HUD: loads the SDF font atlas, and draws the score, the title/game-over banners and the screen washes through the engine's 2D overlay seam. Allocation-free text via `StackStr` + `FontAtlas::layout`. |

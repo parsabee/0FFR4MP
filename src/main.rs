@@ -21,8 +21,9 @@
 //! and roadside
 //! scenery are produced by [`Scene::stream`](stickshift_scene::Scene::stream) with the
 //! car as the focus, so the world scrolls endlessly and content behind the player
-//! despawns. Traffic appears in deterministic (seeded PRNG) lanes ahead; colliding
-//! with it ends the run. Score climbs with distance travelled.
+//! despawns. Traffic streams in ahead in deterministic (seeded) lanes and drives
+//! on at speeds of its own, slower than the player, changing lanes as it goes;
+//! driving into it ends the run. Score climbs with distance travelled.
 //!
 //! The day moves as you drive: six times of day (dawn, morning, noon, afternoon,
 //! dusk, night), a minute of each and then a blend into the next, from the
@@ -60,6 +61,9 @@
 //!   blends between them.
 //! - [`game`] — [`game::CarRunner`], the [`stickshift_core::Game`] implementation:
 //!   steering input, scoring, streaming, collision.
+//! - [`traffic`] — traffic that drives: each car's speed, following, lane
+//!   changes, blinkers and brake lights, and the rule that it never moves into
+//!   the player.
 //! - [`vehicle`] — the car in motion: a kinematic bicycle model in the road's
 //!   frame, the guardrails, and the footprints the crash test compares.
 //! - [`hud`] — the on-screen score and game-over overlay, drawn through the
@@ -99,6 +103,7 @@ mod lighting;
 mod render;
 mod rng;
 mod scenery;
+mod traffic;
 mod vehicle;
 
 // The tests' and the demo recorder's driver; the game itself never uses it.

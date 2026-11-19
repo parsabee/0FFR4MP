@@ -19,7 +19,7 @@ use stickshift_ecs::hecs::Entity;
 use stickshift_ecs::{
     DynamicTag, PhysicsBodyComponent, RenderComponent, StaticTag, TransformComponent,
 };
-use stickshift_math::glam::{Quat, Vec3};
+use stickshift_math::glam::{Quat, Vec2, Vec3};
 use stickshift_math::Transform;
 use stickshift_render_api::{
     MeshData, MeshHandle, PipelineDescriptor, PipelineHandle, PipelineKind, TextureHandle,
@@ -39,6 +39,7 @@ use crate::config;
 use crate::daytime::{DayClock, Look, TimeOfDay};
 use crate::rng::{variant_for_slot, Rng};
 use crate::scenery::{guardrail_geometry, streetlight_geometry, terrain_geometry, Geometry};
+use crate::traffic::{self, Car, Driver};
 use crate::vehicle::{CarState, Footprint};
 
 /// The offramp game state.
@@ -277,18 +278,78 @@ impl CarRunner {
     }
 
     /// Whether the player's car touches a traffic car of model `variant` at
-    /// `at`: whether their footprints, each the size of its model and turned
-    /// with its car, overlap ([`Footprint::overlaps`]).
+    /// `at`, turned to `heading`: whether their footprints, each the size of its
+    /// model and turned with its car, overlap ([`Footprint::overlaps`]).
     ///
     /// This is deliberately a *game* computation over entity transforms: it does
     /// **not** query the obstacles' physics bodies for contacts.
-    pub(crate) fn hits(&self, at: Vec3, variant: usize) -> bool {
+    pub(crate) fn hits(&self, at: Vec3, variant: usize, heading: f32) -> bool {
         let Some(model) = pick_model(&self.traffic_cars, variant) else {
             return false;
         };
-        // Traffic drives straight down its lane.
-        let traffic = Footprint::at(at, model.footprint, 0.0);
+        let traffic = Footprint::at(at, model.footprint, heading);
         self.player_footprint().overlaps(&traffic)
+    }
+
+    /// The player's car as traffic sees it ([`traffic::Body`]).
+    pub(crate) fn player_body(&self) -> traffic::Body {
+        let at = self.player_position();
+        traffic::Body {
+            at: Vec2::new(at.x, at.z),
+            half: self.player_car.footprint,
+            heading: self.car.heading,
+            speed: self.current_speed(),
+        }
+    }
+
+    /// Drive the traffic one step ([`traffic::drive`]), then carry each car's
+    /// transform and physics body to where it went.
+    fn drive_traffic(&mut self, ctx: &mut EngineCtx, dt: f32) {
+        let mut entities = Vec::new();
+        let mut cars: Vec<Car> = ctx
+            .world()
+            .query::<(&TransformComponent, &TrafficVariant, &Driver)>()
+            .iter()
+            .filter_map(|(entity, (t, variant, driver))| {
+                let half = pick_model(&self.traffic_cars, variant.0)?.footprint;
+                entities.push(entity);
+                let p = t.transform.position;
+                Some(Car {
+                    id: entities.len() - 1,
+                    driver: driver.clone(),
+                    body: traffic::Body {
+                        at: Vec2::new(p.x, p.z),
+                        half,
+                        heading: driver.car.heading,
+                        speed: driver.speed,
+                    },
+                })
+            })
+            .collect();
+        traffic::drive(&mut cars, &self.player_body(), dt);
+
+        let mut bodies = Vec::new();
+        for car in cars {
+            let entity = entities[car.id];
+            let position = Vec3::new(car.body.at.x, config::PLAYER_Y, car.body.at.y);
+            let Ok((t, driver, body)) = ctx.world_mut().query_one_mut::<(
+                &mut TransformComponent,
+                &mut Driver,
+                Option<&PhysicsBodyComponent>,
+            )>(entity) else {
+                continue;
+            };
+            t.transform.position = position;
+            t.transform.rotation = car.driver.car.rotation();
+            *driver = car.driver;
+            if let Some(body) = body {
+                bodies.push((body.handle, position));
+            }
+        }
+        let physics = ctx.scene_mut().physics_mut();
+        for (handle, position) in bodies {
+            physics.set_translation(handle, position);
+        }
     }
 
     /// Spawn the player box at `position` and return its entity.
@@ -380,8 +441,13 @@ impl CarRunner {
 
         self.car = CarState::default();
         self.distance = 0.0;
-        // A fresh run starts at the base speed again.
+        // A fresh run starts at the base speed again, and no traffic car is ever
+        // faster than the player.
         self.run_time = 0.0;
+        let speed = self.current_speed();
+        for (_e, driver) in ctx.world_mut().query_mut::<&mut Driver>() {
+            driver.speed = driver.speed.min(speed);
+        }
         self.state = GameState::Playing;
         // Audio is deliberately untouched here: the music has been looping since the
         // first run started and keeps going across the crash and this replay, so
@@ -397,7 +463,13 @@ impl CarRunner {
     /// Every entity is reported via
     /// [`SpawnCtx::spawned`](stickshift_scene::SpawnCtx::spawned) so the scene despawns
     /// it (and an obstacle's physics body) once it falls behind the player.
-    fn spawn_slot(rng: &mut Rng, tile_depth: f32, cx: &mut stickshift_scene::SpawnCtx<'_>) {
+    fn spawn_slot(
+        rng: &mut Rng,
+        tile_depth: f32,
+        player_speed: f32,
+        priming: bool,
+        cx: &mut stickshift_scene::SpawnCtx<'_>,
+    ) {
         // Road tile: a wide, flat, dark box centered across all lanes at this slot.
         let road_z = cx.position.z;
         let road_width = config::LANES as f32 * config::LANE_WIDTH + config::LANE_WIDTH;
@@ -412,32 +484,52 @@ impl CarRunner {
         ));
         cx.spawned(road);
 
-        // Obstacle cadence: not every slot, and never at slot 0 (right on the
-        // player's start) so the very first frame is always survivable.
+        // Traffic cadence: not every slot, and never at slot 0 (right on the
+        // player's start) so the very first frame is always survivable. A traffic
+        // slot always draws its lane from the PRNG, so the lane sequence never
+        // changes; then it spawns a car only by chance (moving traffic stays in
+        // view long, so few spawn) and only where its lane has room. The road
+        // primed in `init` gets a car at every traffic slot instead: that is
+        // about as busy as the road settles to, so a session starts busy rather
+        // than taking half a minute to fill up.
         if cx.slot != 0 && cx.slot.rem_euclid(config::OBSTACLE_EVERY) == 0 {
             let lane = rng.next_below(config::LANES as u32) as usize;
             let pos = Vec3::new(Self::lane_x(lane), config::PLAYER_Y, road_z);
+            let room = cx
+                .world
+                .query::<(&TransformComponent, &Obstacle)>()
+                .iter()
+                .all(|(_, (t, _))| {
+                    let p = t.transform.position;
+                    (p.x - pos.x).abs() > config::LANE_WIDTH * 0.75
+                        || (p.z - pos.z).abs() > config::TRAFFIC_SPAWN_GAP
+                });
+            if room && (priming || traffic::spawns_at(cx.slot)) {
+                // Pick a traffic car variant for this obstacle deterministically
+                // from its slot — independent of the lane PRNG, so the obstacle
+                // world (and the smoke run) is unchanged by adding variety. Its
+                // driver comes from the slot too.
+                let variant = variant_for_slot(cx.slot, config::TRAFFIC_CAR_ASSETS.len());
+                let driver = Driver::for_slot(cx.slot, lane, player_speed);
 
-            // Pick a traffic car variant for this obstacle deterministically from
-            // its slot — independent of the lane PRNG, so the obstacle world (and
-            // the smoke run) is unchanged by adding variety.
-            let variant = variant_for_slot(cx.slot, config::TRAFFIC_CAR_ASSETS.len());
+                // A physics body + box collider. The scene removes it with the
+                // entity and shifts it on a rebase, and `drive_traffic` carries it
+                // along with the car. It never drives anything; collision is the
+                // game-side footprint test.
+                let handle = cx.physics.create_static_body(Transform::from_position(pos));
+                cx.physics.add_box_collider(handle, config::OBSTACLE_HALF);
 
-            // A static physics body + box collider the size of the obstacle. The scene
-            // removes it with the entity and shifts it on a rebase. It never drives the
-            // player; collision is the game-side overlap test.
-            let handle = cx.physics.create_static_body(Transform::from_position(pos));
-            cx.physics.add_box_collider(handle, config::OBSTACLE_HALF);
-
-            let obstacle = cx.world.spawn((
-                TransformComponent::from_position(pos),
-                Obstacle,
-                PhysicsBodyComponent::new(handle),
-                RenderComponent::cube([0.95, 0.8, 0.1]),
-                TrafficVariant(variant),
-                StaticTag,
-            ));
-            cx.spawned(obstacle);
+                let obstacle = cx.world.spawn((
+                    TransformComponent::from_position(pos),
+                    Obstacle,
+                    PhysicsBodyComponent::new(handle),
+                    RenderComponent::cube([0.95, 0.8, 0.1]),
+                    TrafficVariant(variant),
+                    driver,
+                    DynamicTag,
+                ));
+                cx.spawned(obstacle);
+            }
         }
 
         // Roadside buildings: one on each side of the road at this slot, placed
@@ -522,9 +614,11 @@ impl CarRunner {
     /// runs the game-side footprint test ([`Self::hits`]).
     fn hit_any_obstacle(&self, ctx: &EngineCtx) -> bool {
         ctx.world()
-            .query::<(&TransformComponent, &Obstacle, &TrafficVariant)>()
+            .query::<(&TransformComponent, &Obstacle, &TrafficVariant, &Driver)>()
             .iter()
-            .any(|(_e, (t, _, variant))| self.hits(t.transform.position, variant.0))
+            .any(|(_e, (t, _, variant, driver))| {
+                self.hits(t.transform.position, variant.0, driver.car.heading)
+            })
     }
 }
 
@@ -671,9 +765,11 @@ impl Game for CarRunner {
         // Prime the road ahead so the first frame is not empty.
         let focus = self.player_position();
         let tile_depth = ctx.scene().config().spawn_interval;
+        let speed = self.current_speed();
         let rng = &mut self.rng;
-        ctx.scene_mut()
-            .stream(focus, |cx| Self::spawn_slot(rng, tile_depth, cx));
+        ctx.scene_mut().stream(focus, |cx| {
+            Self::spawn_slot(rng, tile_depth, speed, true, cx)
+        });
     }
 
     fn update(&mut self, ctx: &mut EngineCtx, dt: f32) {
@@ -787,16 +883,24 @@ impl Game for CarRunner {
         // Then stream ahead / despawn behind, with the player as the focus.
         let tile_depth = ctx.scene().config().spawn_interval;
         let rng = &mut self.rng;
-        ctx.scene_mut()
-            .stream(player_pos, |cx| Self::spawn_slot(rng, tile_depth, cx));
+        ctx.scene_mut().stream(player_pos, |cx| {
+            Self::spawn_slot(rng, tile_depth, speed, false, cx)
+        });
 
         // Collision → game over (freeze the run; the player replays with Space).
+        // The test runs after the player moves and before traffic does, so a
+        // crash is always the player driving into traffic: traffic never moves
+        // into the player ([`crate::traffic`]).
         //
         // Nothing follows: the score needs no stdout milestone, because
         // the HUD draws it live on screen every frame.
         if self.hit_any_obstacle(ctx) {
             self.game_over(ctx);
+            return;
         }
+
+        // Then the traffic drives.
+        self.drive_traffic(ctx, dt);
     }
 
     fn render(&mut self, ctx: &mut EngineCtx) {
@@ -812,6 +916,8 @@ mod tests {
     use crate::city::FarBuilding;
     use crate::daytime::Phase;
     use crate::lighting::far_fade;
+    use crate::traffic::Lamps;
+    use crate::vehicle::Side;
     use std::collections::HashMap;
     use stickshift_core::headless::Headless;
     use stickshift_render_api::{Light, LightKind, RecordedDraw, MAX_LIGHTS};
@@ -973,8 +1079,10 @@ mod tests {
         // A run moves the day on by exactly its driving time...
         let (mut game, mut h) = drive_to_game_over();
         let at_crash = game.day.seconds();
+        // (Two f32 sums of the same steps, one starting from the opening time,
+        // round apart a little over a long run: allow a thousandth of it.)
         assert!(
-            (at_crash - opening - game.run_time).abs() < 1e-3,
+            (at_crash - opening - game.run_time).abs() < 1e-3 * game.run_time.max(1.0),
             "the day moved {} s over a {} s run",
             at_crash - opening,
             game.run_time
@@ -1416,7 +1524,7 @@ mod tests {
                 let lamps = &model.headlamps;
                 (!lamps.is_empty()).then(|| {
                     let centre = lamps.iter().sum::<Vec3>() / lamps.len() as f32;
-                    (entity, t.transform.position + centre)
+                    (entity, t.transform.position + t.transform.rotation * centre)
                 })
             })
             .collect()
@@ -1463,6 +1571,231 @@ mod tests {
         }
         assert!(came_up > 0, "some traffic beams came up during the drive");
         println!("{came_up} traffic beams came up; at most {most} lit at once");
+    }
+
+    /// Drive `frames` frames from a fresh start with the autopilot, replaying
+    /// after any crash, and call `each` after every frame.
+    fn drive_with(frames: u32, mut each: impl FnMut(&CarRunner, &Headless)) {
+        let (mut game, mut h) = started();
+        let mut pilot = Autopilot::new();
+        for _ in 0..frames {
+            take_the_wheel(&game, &mut h, &mut pilot);
+            h.run(&mut game, 1);
+            each(&game, &h);
+        }
+    }
+
+    /// Every traffic car: its entity, where it stands, its model and its driver.
+    fn traffic(h: &Headless) -> Vec<(Entity, Vec3, usize, Driver)> {
+        h.world()
+            .query::<(&TransformComponent, &TrafficVariant, &Driver)>()
+            .iter()
+            .map(|(e, (t, variant, driver))| (e, t.transform.position, variant.0, driver.clone()))
+            .collect()
+    }
+
+    #[test]
+    fn traffic_drives_at_speeds_of_its_own_and_never_faster_than_the_player() {
+        let mut widest = 0.0f32;
+        let mut last: HashMap<Entity, f32> = HashMap::new();
+        let mut moved = 0;
+        drive_with(3600, |game, h| {
+            if game.state != GameState::Playing {
+                return;
+            }
+            let speed = game.current_speed();
+            let cars = traffic(h);
+            for (entity, at, _, driver) in &cars {
+                assert!(
+                    driver.speed <= speed + 1e-4,
+                    "a car drove at {} with the player at {speed}",
+                    driver.speed
+                );
+                if last.get(entity).is_some_and(|&z| at.z < z) {
+                    moved += 1;
+                }
+            }
+            if let (Some(slow), Some(fast)) = (
+                cars.iter().map(|c| c.3.speed).reduce(f32::min),
+                cars.iter().map(|c| c.3.speed).reduce(f32::max),
+            ) {
+                widest = widest.max((fast - slow) / speed);
+            }
+            last = cars.iter().map(|(e, at, ..)| (*e, at.z)).collect();
+        });
+        assert!(moved > 0, "traffic drives down the road");
+        assert!(widest > 0.25, "speeds spread over {widest} of the player's");
+    }
+
+    #[test]
+    fn traffic_never_moves_into_the_player_or_another_car() {
+        // The crash test runs after the player moves and before traffic does, so
+        // after every step of a run still going, no traffic car touches the
+        // player, and none ever touches another.
+        let (mut crashes, mut was) = (0, GameState::Playing);
+        drive_with(20_000, |game, h| {
+            let footprints: Vec<Footprint> = traffic(h)
+                .iter()
+                .map(|(_, at, variant, driver)| {
+                    let half = game.traffic_cars[*variant].footprint;
+                    Footprint::at(*at, half, driver.car.heading)
+                })
+                .collect();
+            if game.state == GameState::Playing {
+                let player = game.player_footprint();
+                assert!(
+                    footprints.iter().all(|car| !car.overlaps(&player)),
+                    "a traffic car moved into the player"
+                );
+            } else if was == GameState::Playing {
+                crashes += 1;
+            }
+            was = game.state;
+            for (i, a) in footprints.iter().enumerate() {
+                for b in &footprints[i + 1..] {
+                    assert!(!a.overlaps(b), "two traffic cars touched");
+                }
+            }
+        });
+        println!("{crashes} crashes, every one the player driving into traffic");
+    }
+
+    #[test]
+    fn traffic_changes_lanes_and_three_in_four_signal_first() {
+        let mut lane: HashMap<Entity, usize> = HashMap::new();
+        let mut signalled: HashMap<Entity, f32> = HashMap::new();
+        let (mut changes, mut signalling) = (0, 0);
+        drive_with(7200, |game, h| {
+            if game.state != GameState::Playing {
+                return;
+            }
+            for (entity, _, _, driver) in traffic(h) {
+                let lit = signalled.entry(entity).or_default();
+                if driver.signalling().is_some() {
+                    assert!(driver.signals, "a driver who never signals blinked");
+                    *lit += stickshift_core::FIXED_DT;
+                }
+                if lane.get(&entity).is_some_and(|&l| l != driver.lane) {
+                    changes += 1;
+                    if driver.signals {
+                        signalling += 1;
+                        assert!(
+                            *lit >= config::TRAFFIC_SIGNAL_LEAD - 0.05,
+                            "a signaller moved over after signalling for {lit} s"
+                        );
+                    }
+                }
+                if driver.signalling().is_none() {
+                    *lit = 0.0;
+                }
+                lane.insert(entity, driver.lane);
+            }
+        });
+        assert!(changes >= 10, "{changes} lane changes in two minutes");
+        let share = signalling as f32 / changes as f32;
+        assert!(
+            (0.5..=0.95).contains(&share),
+            "{share} of lane changes signalled"
+        );
+    }
+
+    #[test]
+    fn blinkers_and_brake_lights_light_the_traffic_lamps() {
+        let (mut blinked, mut braked) = (false, false);
+        let mut seen = 0;
+        drive_with(3600, |game, h| {
+            let draws = &h.renderer().draws()[seen..];
+            seen = h.renderer().draw_count();
+            if game.state != GameState::Playing {
+                return;
+            }
+            let lamps: Vec<_> = traffic(h).iter().map(|c| c.3.lamps()).collect();
+            let drawn = |glow: [f32; 3]| draws.iter().any(|d| d.material.emissive == glow);
+            if lamps.iter().any(|l| l.blinker.is_some()) {
+                assert!(drawn(config::BLINKER_GLOW), "a lit blinker is drawn amber");
+                blinked = true;
+            }
+            if lamps.iter().any(|l| l.braking) {
+                assert!(drawn(config::BRAKE_LIGHT_GLOW), "brake lights are drawn");
+                braked = true;
+            }
+            if lamps.iter().all(|l| *l == Lamps::default()) {
+                assert!(!drawn(config::BLINKER_GLOW) && !drawn(config::BRAKE_LIGHT_GLOW));
+            }
+        });
+        assert!(
+            blinked && braked,
+            "saw a blinker ({blinked}) and brake lights ({braked})"
+        );
+    }
+
+    #[test]
+    fn a_blinker_flashes_the_lamps_on_its_own_side_only() {
+        // Each traffic car's lamps at its front and rear corners are split by
+        // side, and a police car's roof bar is a lamp of its own that never
+        // flashes.
+        let (game, _h) = started();
+        for (name, car) in config::TRAFFIC_CAR_ASSETS.iter().zip(&game.traffic_cars) {
+            for side in [Side::Left, Side::Right] {
+                let corners: Vec<_> = car
+                    .parts
+                    .iter()
+                    .filter(|p| p.corner == Some(side))
+                    .collect();
+                assert!(
+                    corners.iter().any(|p| p.glow == Glow::Headlamp)
+                        && corners.iter().any(|p| p.glow == Glow::TailLight),
+                    "{name} has a front and a rear lamp on its {side:?} side"
+                );
+            }
+        }
+        let police = config::TRAFFIC_CAR_ASSETS
+            .iter()
+            .position(|name| name.starts_with("police"))
+            .expect("a police car");
+        assert!(game.traffic_cars[police]
+            .parts
+            .iter()
+            .any(|p| p.glow == Glow::TailLight && p.corner.is_none()));
+    }
+
+    #[test]
+    fn traffic_keeps_about_as_many_cars_on_screen_as_standing_traffic_did() {
+        // Standing traffic, one car every other slot, had about 18 cars alive at
+        // a time. Driving traffic stays in view far longer, so fewer spawn, to
+        // keep the road about as busy.
+        let (mut alive, mut frames) = (0, 0);
+        drive_with(6000, |game, h| {
+            if game.state == GameState::Playing && game.run_time > 5.0 {
+                alive += traffic(h).len();
+                frames += 1;
+            }
+        });
+        let average = alive as f32 / frames as f32;
+        assert!(
+            (14.0..=22.0).contains(&average),
+            "{average} cars alive on average"
+        );
+    }
+
+    #[test]
+    fn traffic_drives_the_same_way_every_time() {
+        let run = || {
+            let mut states = Vec::new();
+            drive_with(1800, |_, h| {
+                let mut cars: Vec<_> = traffic(h)
+                    .into_iter()
+                    .map(|c| (c.1.to_array(), c.3))
+                    .collect();
+                cars.sort_by(|a, b| a.0[2].total_cmp(&b.0[2]));
+                states.push(cars);
+            });
+            states
+        };
+        assert!(
+            run() == run(),
+            "two runs of the same seed drove differently"
+        );
     }
 
     #[test]
@@ -1517,10 +1850,13 @@ mod tests {
 
     #[test]
     fn after_dark_lamps_windows_and_streetlights_glow_and_by_day_nothing_does() {
+        // By day nothing glows but traffic's brake lights and blinkers, which
+        // show at any time of day.
         let (mut game, mut h) = started_at(Phase::Noon);
         let day = next_frame_draws(&mut game, &mut h);
+        let signals = [[0.0; 3], config::BRAKE_LIGHT_GLOW, config::BLINKER_GLOW];
         assert!(
-            day.iter().all(|d| d.material.emissive == [0.0; 3]),
+            day.iter().all(|d| signals.contains(&d.material.emissive)),
             "nothing glows by day"
         );
 
@@ -1796,11 +2132,12 @@ mod tests {
                 let player = game.player_footprint();
                 let touching = h
                     .world()
-                    .query::<(&TransformComponent, &Obstacle, &TrafficVariant)>()
+                    .query::<(&TransformComponent, &Obstacle, &TrafficVariant, &Driver)>()
                     .iter()
-                    .any(|(_, (t, _, variant))| {
+                    .any(|(_, (t, _, variant, driver))| {
                         let model = pick_model(&game.traffic_cars, variant.0).expect("a model");
-                        Footprint::at(t.transform.position, model.footprint, 0.0).overlaps(&player)
+                        Footprint::at(t.transform.position, model.footprint, driver.car.heading)
+                            .overlaps(&player)
                     });
                 assert!(
                     touching,
@@ -1924,35 +2261,35 @@ mod tests {
         for (variant, traffic) in game.traffic_cars.iter().enumerate() {
             let traffic = traffic.footprint;
             // On the same spot, and nose to tail just touching or just apart.
-            assert!(game.hits(at, variant));
+            assert!(game.hits(at, variant, 0.0));
             let nose_to_tail = player.y + traffic.y;
-            assert!(game.hits(at - Vec3::Z * (nose_to_tail - 0.01), variant));
-            assert!(!game.hits(at - Vec3::Z * (nose_to_tail + 0.01), variant));
+            assert!(game.hits(at - Vec3::Z * (nose_to_tail - 0.01), variant, 0.0));
+            assert!(!game.hits(at - Vec3::Z * (nose_to_tail + 0.01), variant, 0.0));
             // Side by side: only when the bodies' sides meet, never a lane apart.
             let side_by_side = player.x + traffic.x;
-            assert!(game.hits(at + Vec3::X * (side_by_side - 0.01), variant));
-            assert!(!game.hits(at + Vec3::X * (side_by_side + 0.01), variant));
-            assert!(!game.hits(at + Vec3::X * config::LANE_WIDTH, variant));
+            assert!(game.hits(at + Vec3::X * (side_by_side - 0.01), variant, 0.0));
+            assert!(!game.hits(at + Vec3::X * (side_by_side + 0.01), variant, 0.0));
+            assert!(!game.hits(at + Vec3::X * config::LANE_WIDTH, variant, 0.0));
         }
 
         // Turned toward a car alongside, the player's front corner reaches it.
         let beside = at + Vec3::X * (player.x + game.traffic_cars[0].footprint.x + 0.01);
-        assert!(!game.hits(beside, 0));
+        assert!(!game.hits(beside, 0, 0.0));
         game.car.heading = 0.3;
-        assert!(game.hits(beside, 0));
+        assert!(game.hits(beside, 0, 0.0));
     }
 
     /// Drive the center runner (no input) until the deterministic stream puts an
     /// obstacle in its path. Returns the game at the moment it enters `GameOver`.
     fn drive_to_game_over() -> (CarRunner, stickshift_core::headless::Headless) {
         let (mut game, mut h) = started();
-        for _ in 0..600 {
+        for _ in 0..3000 {
             h.run(&mut game, 1);
             if game.state == GameState::GameOver {
                 return (game, h);
             }
         }
-        panic!("the center runner never crashed in 600 frames");
+        panic!("the center runner never crashed in 3000 frames");
     }
 
     #[test]
@@ -2060,7 +2397,7 @@ mod tests {
 
         // ...and crash again.
         assert!(
-            drive_until_over(&mut game, &mut h, 600),
+            drive_until_over(&mut game, &mut h, 3000),
             "the replayed run never ended, so this test would prove nothing",
         );
 
