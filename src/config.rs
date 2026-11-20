@@ -771,6 +771,79 @@ pub(crate) const WALL_LENGTH: f32 = 6.0;
 pub(crate) const WALL_X: f32 = 6.55;
 
 // ---------------------------------------------------------------------------
+// Forest (the interchanges' open ground)
+// ---------------------------------------------------------------------------
+
+/// The forest's tall conifers, Douglas firs and hemlocks: Kenney Nature Kit's
+/// tall pines.
+pub(crate) const FOREST_TALL: [&str; 4] = [
+    "forest/tree_pineTallA.glb",
+    "forest/tree_pineTallB.glb",
+    "forest/tree_pineTallC.glb",
+    "forest/tree_pineTallD.glb",
+];
+/// Its young conifers, at the forest's edge.
+pub(crate) const FOREST_YOUNG: [&str; 1] = ["forest/tree_pineSmallC.glb"];
+/// Its undergrowth: salal and Oregon grape, and sword ferns.
+pub(crate) const FOREST_UNDER: [&str; 4] = [
+    "forest/plant_bush.glb",
+    "forest/plant_bushLarge.glb",
+    "forest/plant_flatTall.glb",
+    "forest/plant_flatShort.glb",
+];
+/// What lies on its floor now and then: a nurse log, an old stump, a mossy
+/// boulder.
+pub(crate) const FOREST_FALLEN: [&str; 3] = [
+    "forest/log_large.glb",
+    "forest/stump_old.glb",
+    "forest/rock_largeA.glb",
+];
+/// The side of the forest's grid squares: each holds a place for a tree (or
+/// something fallen) and two for undergrowth, each somewhere in it.
+pub(crate) const FOREST_CELL: f32 = 4.0;
+/// How likely a square's tree is there, where it has room for one.
+pub(crate) const FOREST_TREE_CHANCE: f32 = 0.85;
+/// How likely a square's tree is instead something fallen.
+pub(crate) const FOREST_FALLEN_CHANCE: f32 = 0.05;
+/// How likely each of a square's undergrowth is there.
+pub(crate) const FOREST_UNDER_CHANCE: f32 = 0.85;
+/// How far from the nearest road, ramp or crossing road's edge a tall tree,
+/// a young one and the undergrowth stand at least: the forest's edge is
+/// young trees and undergrowth, so the roads and ramps stay in sight.
+pub(crate) const FOREST_ROOM: [f32; 3] = [11.0, 5.0, 1.5];
+/// How far in from where the levelled floor ends (and the hills rise) the
+/// forest stands.
+pub(crate) const FOREST_FLOOR_MARGIN: f32 = 3.0;
+/// The forest's floor, linear: needles, moss and shade, where the forest
+/// stands, in place of the open valley's grass.
+pub(crate) const FOREST_FLOOR: [f32; 3] = [0.075, 0.095, 0.05];
+/// How far the forest's floor takes to fade to grass at its edges: toward a
+/// road, and out at the hills.
+pub(crate) const FOREST_FLOOR_FADE: f32 = 6.0;
+/// How each layer's models are sized up (from their unit size), least and
+/// most: tall trees 12 to 22 high, young ones 6 to 8, ferns and bushes about
+/// a metre and a half.
+pub(crate) const FOREST_SCALE: [[f32; 2]; 4] = [[7.5, 10.5], [5.5, 7.5], [3.2, 4.8], [3.0, 4.5]];
+/// The forest's colours, linear, by the Kenney material they replace: the
+/// kit's bright stylised palette turned to a Pacific Northwest wood's. The
+/// conifers' needles take one of [`FOREST_NEEDLES`].
+pub(crate) const FOREST_COLORS: [(&str, [f32; 3]); 6] = [
+    ("woodBarkDark", [0.10, 0.050, 0.030]),
+    ("woodBark", [0.12, 0.070, 0.045]),
+    ("woodInner", [0.30, 0.19, 0.10]),
+    ("grass", [0.045, 0.110, 0.035]),
+    ("leafsGreen", [0.040, 0.130, 0.040]),
+    ("dirt", [0.17, 0.17, 0.15]),
+];
+/// The conifers' needles: Douglas fir, western red cedar and hemlock greens,
+/// one to each tree.
+pub(crate) const FOREST_NEEDLES: [[f32; 3]; 3] = [
+    [0.022, 0.065, 0.035],
+    [0.035, 0.080, 0.030],
+    [0.020, 0.058, 0.042],
+];
+
+// ---------------------------------------------------------------------------
 // Exit signs
 // ---------------------------------------------------------------------------
 

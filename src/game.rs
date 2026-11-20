@@ -183,6 +183,9 @@ pub(crate) struct CarRunner {
     pub(crate) sign: Option<Model>,
     /// The arrow on an exit sign's panel ([`exit_sign_legend`]).
     pub(crate) sign_legend: Option<MeshHandle>,
+    /// The forest's plants ([`crate::forest`]), baked into the terrain on the
+    /// interchanges' open ground as it streams in.
+    pub(crate) flora: Option<crate::forest::Flora>,
     /// The chase camera controller that keeps the player framed. It
     /// trails the car from behind and above along its heading, with light
     /// smoothing so the follow eases rather than snapping.
@@ -887,6 +890,7 @@ impl CarRunner {
             wall: None,
             sign: None,
             sign_legend: None,
+            flora: None,
             chase: ChaseController::new(config::CHASE_DISTANCE, config::CHASE_HEIGHT)
                 .with_look_at_height(config::CHASE_LOOK_AT_HEIGHT)
                 .with_half_life(config::CHASE_HALF_LIFE),
@@ -2853,7 +2857,10 @@ impl CarRunner {
                 centre: 0.5 * (back + front),
                 length: front - back,
             };
-            let geometry = terrain_geometry(piece);
+            let geometry = match &self.flora {
+                Some(flora) => crate::forest::forested_terrain(piece, flora),
+                None => terrain_geometry(piece),
+            };
             let anchor = self.road.pose(piece.centre).at;
             let mesh = upload(ctx.renderer(), geometry, color_layout());
             self.terrain.push_back(TerrainChunk {
@@ -3529,6 +3536,8 @@ impl Game for CarRunner {
             sign_fit,
         ));
         self.sign_legend = Some(upload(renderer, exit_sign_legend(), color_layout()));
+        // The forest's plants, kept to bake into the terrain.
+        self.flora = Some(crate::forest::Flora::load(asset_path));
 
         // HUD: the committed SDF font atlas and the generated sign kit,
         // uploaded once so the HUD can draw every frame by handle.
