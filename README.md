@@ -28,6 +28,7 @@ cargo run -p offramp -- --smoke             # headless oracle: 120 frames, exits
 cargo run -p offramp -- --time-of-day night # hold one time of day instead of cycling
 cargo run -p offramp -- --level 1           # begin on the two-way road on the ground
 cargo run -p offramp -- --level 1 --one-way # begin on a one-way road on the ground
+cargo run -p offramp -- --two-way           # begin on a two-way freeway
 cargo run -p offramp -- --ramp 2-left       # begin just short of an exit: here the freeway's left one
 cargo run -p offramp -- --speed 3           # begin each run faster: 1 (the usual) to 5 (top speed)
 ```
@@ -221,6 +222,13 @@ along a ramp, the car slows to what its turn allows, about 32, however fast the 
 - **Down to level 1.** An exit on the right drops to a two-way road; one on the left (a
   two-way road there would keep left) to a one-way road. The ramp lands before the gore
   where it meets the road below, then merges as its outer lane.
+- **A two-way freeway** has a concrete median barrier with twin lamps, and beyond it its
+  other carriageway with the traffic coming the other way. Its exits are on the right, as
+  every two-way road's are, down to a two-way road or as likely a one-way one.
+- **A two-way road's other carriageway** is the mirror of its own across the median, on
+  either level: its lanes narrow and come back, its ramps leave and join, with their own
+  gores, and the road it crosses is built to match on that side. The traffic coming the
+  other way keeps out of its lane where it is gone, and takes its exits.
 - **Level 1** is a protected expressway on the ground, walled off from the same city: a
   two-way road has a concrete median with twin lamps and oncoming traffic beyond it.
   Exits climb to crossing roads above; the road beside the climbing ramp is only as wide
@@ -230,13 +238,15 @@ along a ramp, the car slows to what its turn allows, about 32, however fast the 
   by a lane, until the next entrance on that side. Never fewer than two.
 
 `--level 1` begins the run on the ground, on a two-way road, or a one-way one with
-`--one-way`. `--ramp <RAMP>` begins it a few seconds short of an exit of one kind, in its
+`--one-way`. `--two-way` begins it on a two-way freeway. `--ramp <RAMP>` begins it a few seconds short of an exit of one kind, in its
 lane, with that lane clear up to the gore, so letting go takes it:
 
 | `RAMP` | Begins on | Its ramp goes |
 | --- | --- | --- |
 | `2-left` | the freeway | down to a one-way road |
 | `2-right` | the freeway | down to a two-way road |
+| `2w-two-way` | a two-way freeway | down to a two-way road |
+| `2w-one-way` | a two-way freeway | down to a one-way road |
 | `1-right` | a two-way road on the ground | up to a road above |
 | `1-left` | a one-way road on the ground | up to a road above |
 

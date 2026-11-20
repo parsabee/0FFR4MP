@@ -37,7 +37,9 @@
 //! from the ground, up to roads above). `--level 1` begins on the ground instead,
 //! on a two-way road, or a one-way one with `--one-way`. `--ramp <RAMP>` begins
 //! a few seconds short of an exit of one kind instead, in its lane: `2-left`,
-//! `2-right`, `1-right` or `1-left` (the level, and the side its ramp is on).
+//! `2-right`, `1-right` or `1-left` (the level, and the side its ramp is on), or
+//! `2w-two-way` or `2w-one-way` (the two-way freeway's, by where it goes).
+//! `--level 2 --two-way` begins on a two-way freeway.
 //! `--speed <1-5>` begins each run faster: 1 is the usual 14, 5 the top speed.
 //!
 //! # Controls
@@ -141,7 +143,7 @@ mod autopilot;
 
 use daytime::{Phase, TimeOfDay};
 use game::CarRunner;
-use road::Side;
+use road::{Kind, Side};
 
 /// Number of frames the smoke oracle simulates before exiting.
 const SMOKE_FRAMES: u32 = 120;
@@ -170,15 +172,22 @@ struct Cli {
     #[arg(long, value_enum, value_name = "PHASE")]
     time_of_day: Option<Phase>,
 
-    /// The road level to begin on: 2, the elevated freeway, or 1, the road on
-    /// the ground below it (two-way unless `--one-way`).
+    /// The road level to begin on: 2, the elevated freeway (one-way unless
+    /// `--two-way`), or 1, the road on the ground below it (two-way unless
+    /// `--one-way`).
     #[arg(long, default_value_t = 2, value_parser = clap::value_parser!(u8).range(1..=2))]
     level: u8,
 
-    /// On level 1, begin on a one-way road instead of the two-way one. (The
-    /// freeway on level 2 is always one-way.)
-    #[arg(long)]
+    /// Begin on a one-way road: on level 1, rather than the two-way one.
+    /// (The freeway on level 2 is one-way already.)
+    #[arg(long, conflicts_with = "two_way")]
     one_way: bool,
+
+    /// Begin on a two-way road: on level 2, a freeway with a median barrier
+    /// and the traffic coming the other way beyond it, rather than the
+    /// one-way one. (Level 1 is two-way already.)
+    #[arg(long)]
+    two_way: bool,
 
     /// How fast each run begins, from 1, the usual 14, to 5, the top speed of
     /// 45 (22, 30 and 37 between). It speeds up from there as ever.
@@ -187,12 +196,18 @@ struct Cli {
 
     /// Begin a few seconds short of an exit of this kind, in its lane: the
     /// level it leaves, and the side its ramp is on.
-    #[arg(long, value_enum, value_name = "RAMP", conflicts_with_all = ["level", "one_way"])]
+    #[arg(
+        long,
+        value_enum,
+        value_name = "RAMP",
+        conflicts_with_all = ["level", "one_way", "two_way"]
+    )]
     ramp: Option<StartRamp>,
 }
 
 /// The exits `--ramp` can begin at: the level each leaves, and the side its
-/// ramp is on, which decides where it goes.
+/// ramp is on, which decides where it goes (`2w`, the two-way freeway's,
+/// whose exits are on the right: named for where they go).
 #[derive(clap::ValueEnum, Clone, Copy, Debug, PartialEq, Eq)]
 enum StartRamp {
     /// The freeway's exit on the left, down to a one-way road.
@@ -201,6 +216,12 @@ enum StartRamp {
     /// The freeway's exit on the right, down to a two-way road.
     #[value(name = "2-right")]
     FreewayRight,
+    /// The two-way freeway's exit (on the right), down to a two-way road.
+    #[value(name = "2w-two-way")]
+    TwoWayFreewayToTwoWay,
+    /// The two-way freeway's exit (on the right), down to a one-way road.
+    #[value(name = "2w-one-way")]
+    TwoWayFreewayToOneWay,
     /// A two-way road's exit on the ground, on the right, up to a road above.
     #[value(name = "1-right")]
     GroundRight,
@@ -210,13 +231,17 @@ enum StartRamp {
 }
 
 impl StartRamp {
-    /// The level it leaves, and the side its ramp is on.
-    fn level_and_side(self) -> (u8, Side) {
+    /// The level it leaves, whether that road is two-way, the side its ramp
+    /// is on, and the kind of road it leads onto, if that is not decided by
+    /// the side ([`CarRunner::at_ramp`]).
+    fn start(self) -> (u8, bool, Side, Option<Kind>) {
         match self {
-            Self::FreewayLeft => (2, Side::Left),
-            Self::FreewayRight => (2, Side::Right),
-            Self::GroundRight => (1, Side::Right),
-            Self::GroundLeft => (1, Side::Left),
+            Self::FreewayLeft => (2, false, Side::Left, None),
+            Self::FreewayRight => (2, false, Side::Right, None),
+            Self::TwoWayFreewayToTwoWay => (2, true, Side::Right, Some(Kind::Below)),
+            Self::TwoWayFreewayToOneWay => (2, true, Side::Right, Some(Kind::BelowExit)),
+            Self::GroundRight => (1, true, Side::Right, None),
+            Self::GroundLeft => (1, false, Side::Left, None),
         }
     }
 }
@@ -234,9 +259,14 @@ impl Cli {
         let game = CarRunner::new()
             .with_time_of_day(self.time_of_day())
             .with_start_speed(speed);
-        match self.ramp.map(StartRamp::level_and_side) {
-            Some((level, side)) => game.at_ramp(level, side),
-            None => game.with_level(self.level, !self.one_way),
+        match self.ramp.map(StartRamp::start) {
+            Some((level, two_way, side, onto)) => game.at_ramp(level, two_way, side, onto),
+            None => {
+                // Each level's own unless asked: the freeway one-way, the
+                // ground two-way.
+                let two_way = self.two_way || (self.level == 1 && !self.one_way);
+                game.with_level(self.level, two_way)
+            }
         }
     }
 }
@@ -372,7 +402,14 @@ mod tests {
 
     #[test]
     fn the_ramp_flag_begins_at_each_kind_of_exit() {
-        for name in ["2-left", "2-right", "1-right", "1-left"] {
+        for name in [
+            "2-left",
+            "2-right",
+            "2w-two-way",
+            "2w-one-way",
+            "1-right",
+            "1-left",
+        ] {
             let cli = Cli::try_parse_from(["offramp", "--ramp", name]).expect("valid flag");
             // Headlessly too.
             run_smoke(SMOKE_FRAMES, cli.game());
@@ -381,6 +418,26 @@ mod tests {
         // It says where the run begins, so it takes no level of its own.
         assert!(Cli::try_parse_from(["offramp", "--ramp", "2-left", "--level", "1"]).is_err());
         assert!(Cli::try_parse_from(["offramp", "--ramp", "1-left", "--one-way"]).is_err());
+        assert!(Cli::try_parse_from(["offramp", "--ramp", "2-left", "--two-way"]).is_err());
+    }
+
+    #[test]
+    fn the_road_flags_pick_one_way_or_two_way_on_either_level() {
+        let two_way = |args: &[&str]| {
+            let game = Cli::try_parse_from(args).expect("valid flags").game();
+            game.road.two_way(0.0).is_some()
+        };
+        assert!(!two_way(&["offramp"]), "the freeway is one-way by default");
+        assert!(two_way(&["offramp", "--two-way"]));
+        assert!(two_way(&["offramp", "--level", "2", "--two-way"]));
+        assert!(
+            two_way(&["offramp", "--level", "1"]),
+            "the ground two-way by default"
+        );
+        assert!(!two_way(&["offramp", "--level", "1", "--one-way"]));
+        assert!(Cli::try_parse_from(["offramp", "--one-way", "--two-way"]).is_err());
+        let night = || CarRunner::new().with_time_of_day(TimeOfDay::Fixed(Phase::Night));
+        run_smoke(SMOKE_FRAMES, night().with_level(2, true));
     }
 
     #[test]

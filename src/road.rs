@@ -343,6 +343,9 @@ pub(crate) struct Road {
     /// The side its first interchange's ramps are on, if it is set
     /// ([`Self::with_first_exit`]), until that interchange is laid.
     first_side: Option<Side>,
+    /// What its first interchange's exit leads to, if it is set
+    /// ([`Self::with_first_kind`]), until that interchange is laid.
+    first_kind: Option<Kind>,
 }
 
 impl Road {
@@ -376,6 +379,7 @@ impl Road {
             narrows: VecDeque::new(),
             base: 0.0,
             first_side: None,
+            first_kind: None,
         }
         .sampled()
     }
@@ -475,11 +479,22 @@ impl Road {
     }
 
     /// The same road, begun on the ground instead: a level down, and if
-    /// `two_way`, two-way all along, its median on the left.
+    /// `two_way`, two-way all along ([`Self::with_median`]).
     pub(crate) fn on_ground(mut self, two_way: bool) -> Self {
         self.base = GROUND_Y + CROSSING_LIFT - GUARDRAIL_DECK_Y;
-        self.two_way = two_way.then_some((f64::NEG_INFINITY, f64::INFINITY, Side::Left));
         self.level = 1;
+        if two_way {
+            self.with_median()
+        } else {
+            self
+        }
+    }
+
+    /// The same road two-way all along: its median barrier on the left, and
+    /// beyond it its other carriageway, the traffic on it coming the other
+    /// way. Its ramps are all on the right.
+    pub(crate) fn with_median(mut self) -> Self {
+        self.two_way = Some((f64::NEG_INFINITY, f64::INFINITY, Side::Left));
         self
     }
 
@@ -489,6 +504,14 @@ impl Road {
     /// road's ramps are on the right all the same.
     pub(crate) fn with_first_exit(mut self, side: Side) -> Self {
         self.first_side = Some(side);
+        self
+    }
+
+    /// The same road with its first interchange's exit leading onto a road
+    /// of `kind` (for `--ramp`): down from the freeway, to a two-way road
+    /// ([`Kind::Below`]) or a one-way one ([`Kind::BelowExit`]).
+    pub(crate) fn with_first_kind(mut self, kind: Kind) -> Self {
+        self.first_kind = Some(kind);
         self
     }
 
@@ -614,8 +637,9 @@ impl Road {
     /// ([`CROSSING_CUT_HALF`]).
     pub(crate) fn openness(&self, s: f64, side: Side) -> f32 {
         let reach = f64::from(INTERCHANGE_OPEN + INTERCHANGE_OPEN_BLEND);
+        let mirrored = self.two_way(s) == Some(side);
         self.crossing_near(s, reach).map_or(0.0, |c| {
-            if c.side == side {
+            if c.side == side || mirrored {
                 openness(s - c.s)
             } else {
                 let past = ((s - c.s).abs() - f64::from(CROSSING_CUT_HALF))
@@ -643,9 +667,14 @@ impl Road {
     /// interchange: within [`INTERCHANGE_OPEN`] of a crossing on its ramps'
     /// side, and on the other within the crossing road's cut.
     pub(crate) fn kept_clear(&self, s: f64, side: Side) -> bool {
+        // On a two-way road's median side too, its other carriageway's
+        // ramps mirroring its own.
+        let mirrored = self.two_way(s) == Some(side);
         let interchange = self
             .crossing_near(s, f64::from(INTERCHANGE_OPEN))
-            .is_some_and(|c| c.side == side || (s - c.s).abs() < f64::from(CROSSING_CUT_HALF));
+            .is_some_and(|c| {
+                c.side == side || mirrored || (s - c.s).abs() < f64::from(CROSSING_CUT_HALF)
+            });
         let depth = f64::from(crate::config::BUILDING_FOOTPRINT);
         let left = self
             .taken
@@ -717,13 +746,17 @@ impl Road {
                     _ if two_way => Side::Right,
                     side => side,
                 };
-                // On the freeway, an exit down: to a two-way road on the
-                // right, a one-way one on the left. On the ground, an exit up.
+                // On the freeway, an exit down: on the left to a one-way
+                // road; on the right to a two-way one, or from a two-way
+                // freeway, as likely to a one-way one. On the ground, an exit
+                // up.
                 let kind = match (self.level, side) {
+                    (2, Side::Right) if two_way && rng.next_unit() < 0.5 => Kind::BelowExit,
                     (2, Side::Right) => Kind::Below,
                     (2, Side::Left) => Kind::BelowExit,
                     _ => Kind::AboveExit,
                 };
+                let kind = self.first_kind.take().unwrap_or(kind);
                 (side, kind)
             }
         };

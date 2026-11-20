@@ -257,8 +257,9 @@ pub(crate) fn deck_geometry(lot: Lot<'_>) -> Geometry {
         }
     };
     strip(&|s| Some(lanes::deck_edges(lot.road, s)));
-    // A two-way road's other carriageway, beyond its median.
-    strip(&|s| lanes::two_way(lot.road, s).map(far_carriageway));
+    // A two-way road's other carriageway, beyond its median: the mirror of
+    // its own.
+    strip(&|s| lanes::mirror_line(lot.road, s).map(|m| mirrored_edges(lot.road, s, m)));
     (bytes, indices)
 }
 
@@ -277,8 +278,17 @@ fn deck_y(road: &Road, s: f64) -> f32 {
     GUARDRAIL_DECK_Y + road.rise(s) + lift
 }
 
+/// The edges of a two-way road's other carriageway at `s`, whose median runs
+/// at `m` across: the mirror of its own deck's ([`lanes::mirror_line`]).
+fn mirrored_edges(road: &Road, s: f64, m: f32) -> (f32, f32) {
+    let (left, right) = lanes::deck_edges(road, s);
+    let (a, b) = (2.0 * m - right, 2.0 * m - left);
+    (a.min(b), a.max(b))
+}
+
 /// The edges of a two-way road's other carriageway, whose median is on
 /// `side`: beyond the median, a carriageway's width.
+#[cfg(test)]
 fn far_carriageway(side: Side) -> (f32, f32) {
     let sign = side.sign() as f32;
     let (near, far) = (lanes::median_x(), lanes::far_centre() + 0.5 * ROAD_WIDTH);
@@ -348,13 +358,19 @@ pub(crate) fn rail_geometry(lot: Lot<'_>) -> Geometry {
                 continue;
             }
             let mid = 0.5 * (a + b);
-            push_rail_between(
-                &mut bytes,
-                &mut indices,
-                lot.local(a, xa, 0.0),
-                lot.local(b, xb, 0.0),
-                deck_y(lot.road, mid),
-            );
+            // And on a two-way road, its mirror along the other carriageway.
+            let mirror = lanes::mirror_line(lot.road, a + INSIDE)
+                .zip(lanes::mirror_line(lot.road, b - INSIDE))
+                .map(|(ma, mb)| (2.0 * ma - xa, 2.0 * mb - xb));
+            for (xa, xb) in [(xa, xb)].into_iter().chain(mirror) {
+                push_rail_between(
+                    &mut bytes,
+                    &mut indices,
+                    lot.local(a, xa, 0.0),
+                    lot.local(b, xb, 0.0),
+                    deck_y(lot.road, mid),
+                );
+            }
         }
         let first = (lot.back() / spacing).ceil() as i64;
         let last = ((lot.back() + lot.length) / spacing).floor() as i64;
@@ -363,14 +379,16 @@ pub(crate) fn rail_geometry(lot: Lot<'_>) -> Geometry {
             let Some(x) = lanes::guardrail(lot.road, s, side) else {
                 continue;
             };
-            let at = lot.local(s, x, 0.0);
-            push_post(
-                &mut bytes,
-                &mut indices,
-                at,
-                deck_y(lot.road, s),
-                lot.heading(s),
-            );
+            let mirror = lanes::mirror_line(lot.road, s).map(|m| 2.0 * m - x);
+            for x in [x].into_iter().chain(mirror) {
+                push_post(
+                    &mut bytes,
+                    &mut indices,
+                    lot.local(s, x, 0.0),
+                    deck_y(lot.road, s),
+                    lot.heading(s),
+                );
+            }
         }
     }
     push_markings(&mut bytes, &mut indices, lot);
@@ -563,6 +581,17 @@ fn push_markings(bytes: &mut Vec<u8>, indices: &mut Vec<u32>, lot: Lot<'_>) {
             };
             lines.push((line_x(boundary), paint, PAINT_WHITE));
         }
+        // And on a two-way road, their mirror on the other carriageway.
+        let mirror = lanes::mirror_line(lot.road, 0.5 * (a + b));
+        let mirrored: Vec<_> = mirror
+            .map(|m| {
+                lines
+                    .iter()
+                    .map(|&(x, paint, color)| (2.0 * m - x, paint, color))
+                    .collect()
+            })
+            .unwrap_or_default();
+        lines.extend(mirrored);
         for (x, paint, color) in lines {
             for (from, to) in paint.spans(a, b) {
                 push_flat_quad(
@@ -616,8 +645,7 @@ fn push_ramp_piers(bytes: &mut Vec<u8>, indices: &mut Vec<u32>, lot: Lot<'_>) {
 /// barrier, the barrier along the other carriageway's outer edge, and its
 /// paint.
 fn push_two_way(bytes: &mut Vec<u8>, indices: &mut Vec<u32>, lot: Lot<'_>) {
-    let rows: Vec<f64> = lot.rows().collect();
-    let w = 0.5 * LINE_WIDTH;
+    let rows = lot.rows_with_breaks();
     for pair in rows.windows(2) {
         let (a, b) = (pair[0], pair[1]);
         let mid = 0.5 * (a + b);
@@ -629,8 +657,20 @@ fn push_two_way(bytes: &mut Vec<u8>, indices: &mut Vec<u32>, lot: Lot<'_>) {
         let y = deck_y(lot.road, mid);
         let (pa, pb) = (lot.local(a, 0.0, 0.0), lot.local(b, 0.0, 0.0));
         let half_len = 0.5 * ((pb[0] - pa[0]).hypot(pb[2] - pa[2])) + 0.01;
-        // The median barrier, and the other carriageway's guardrail along its
-        // outer edge, as the road's own runs along its.
+        // The other carriageway's slab, under it as the road's own is under
+        // its: up on the freeway it stands clear of the ground.
+        let (near, far) = mirrored_edges(lot.road, mid, sign * lanes::median_x());
+        let c = lot.local(mid, 0.5 * (near + far), 0.0);
+        push_turned_box(
+            bytes,
+            indices,
+            [c[0], y - 0.03 - 0.5 * DECK_THICKNESS, c[2]],
+            [0.5 * (far - near) + 0.05, 0.5 * DECK_THICKNESS, half_len],
+            lot.heading(mid),
+            CONCRETE,
+        );
+        // The median barrier. (The other carriageway's guardrail and paint
+        // mirror the road's own: [`rail_geometry`], [`push_markings`].)
         let c = lot.local(mid, sign * lanes::median_x(), 0.0);
         push_turned_box(
             bytes,
@@ -640,45 +680,6 @@ fn push_two_way(bytes: &mut Vec<u8>, indices: &mut Vec<u32>, lot: Lot<'_>) {
             lot.heading(mid),
             CONCRETE,
         );
-        let centre = sign * lanes::far_centre();
-        let rail = centre + sign * GUARDRAIL_X;
-        let c = lot.local(mid, rail, 0.0);
-        push_rail(bytes, indices, c, y, half_len - 0.01, lot.heading(mid));
-        let lines = [
-            (centre - 4.5, Paint::Solid, PAINT_YELLOW),
-            (centre + 4.5, Paint::Solid, PAINT_YELLOW),
-            (centre - 1.5, Paint::LANE, PAINT_WHITE),
-            (centre + 1.5, Paint::LANE, PAINT_WHITE),
-        ];
-        for (x, paint, color) in lines {
-            for (from, to) in paint.spans(a, b) {
-                push_flat_quad(
-                    bytes,
-                    indices,
-                    [
-                        lot.local(from, x - w, y + PAINT_LIFT),
-                        lot.local(from, x + w, y + PAINT_LIFT),
-                        lot.local(to, x + w, y + PAINT_LIFT),
-                        lot.local(to, x - w, y + PAINT_LIFT),
-                    ],
-                    color,
-                );
-            }
-        }
-    }
-    // The other carriageway's guardrail posts.
-    let spacing = f64::from(GUARDRAIL_POST_SPACING);
-    let first = (lot.back() / spacing).ceil() as i64;
-    let last = ((lot.back() + lot.length) / spacing).floor() as i64;
-    for post in first..=last {
-        let s = post as f64 * spacing;
-        let Some(side) = lanes::two_way(lot.road, s) else {
-            continue;
-        };
-        let sign = side.sign() as f32;
-        let x = sign * (lanes::far_centre() + GUARDRAIL_X);
-        let at = lot.local(s, x, 0.0);
-        push_post(bytes, indices, at, deck_y(lot.road, s), lot.heading(s));
     }
 }
 
@@ -713,24 +714,31 @@ fn push_piers(bytes: &mut Vec<u8>, indices: &mut Vec<u32>, lot: Lot<'_>) {
     for s in at.into_iter().filter(|s| lot.holds(*s)) {
         let heading = lot.heading(s);
         let column = 0.5 * (bottom - GROUND_Y);
-        let foot = lot.local(s, 0.0, GROUND_Y + column);
-        push_turned_box(
-            bytes,
-            indices,
-            foot,
-            [PIER_HALF, column, PIER_HALF],
-            heading,
-            CONCRETE,
-        );
-        let cap = lot.local(s, 0.0, bottom - 0.4);
-        push_turned_box(
-            bytes,
-            indices,
-            cap,
-            [0.5 * ROAD_WIDTH - 1.2, 0.4, PIER_HALF + 0.1],
-            heading,
-            CONCRETE,
-        );
+        // Under its carriageway, and a two-way road's other one.
+        let mut under = vec![0.0];
+        if let Some(median) = lanes::two_way(lot.road, s) {
+            under.push(median.sign() as f32 * lanes::far_centre());
+        }
+        for across in under {
+            let foot = lot.local(s, across, GROUND_Y + column);
+            push_turned_box(
+                bytes,
+                indices,
+                foot,
+                [PIER_HALF, column, PIER_HALF],
+                heading,
+                CONCRETE,
+            );
+            let cap = lot.local(s, across, bottom - 0.4);
+            push_turned_box(
+                bytes,
+                indices,
+                cap,
+                [0.5 * ROAD_WIDTH - 1.2, 0.4, PIER_HALF + 0.1],
+                heading,
+                CONCRETE,
+            );
+        }
     }
 }
 
@@ -798,16 +806,30 @@ pub(crate) fn crossing_geometry(
     let merge = shape.at(shape.landed(false)).x;
     let narrow = half - f64::from(LANE_WIDTH);
     let beside = beside_ramp(crossing, centres[0]);
+    // Out along it on the ramps' side (`xs`), and where a two-way road's
+    // other carriageway mirrors the road's ramps, the same out along it from
+    // that side's mirror: the one place `xs` mirrors to there.
+    let mirror = lanes::mirror_line(road, crossing.s).map(|m| 2.0 * sign * f64::from(m));
+    let mirrored = |xs: f64| mirror.map(|twice| twice - xs);
+    // From out along it on the ramps' side to along `x`.
+    let span = |a: f64, b: f64| if sign > 0.0 { (a, b) } else { (-b, -a) };
     let outer_edge = |x: f64| {
-        if above {
-            return deck_edge(&beside, sign * x, joined, half);
-        }
-        // Three lanes wide from the gore's nose, the ramp's own deck carrying
-        // on from its edge ([`lanes::ramp_inside`]).
-        if sign * x >= merge {
-            half
-        } else {
-            narrow
+        let xs = sign * x;
+        let edge = |xs: f64| {
+            if above {
+                deck_edge(&beside, xs, joined, half)
+            } else if xs >= merge {
+                // Three lanes wide from the gore's nose, the ramp's own deck
+                // carrying on from its edge ([`lanes::ramp_inside`]).
+                half
+            } else {
+                narrow
+            }
+        };
+        match mirrored(xs) {
+            Some(xm) if above => edge(xs).min(edge(xm)),
+            Some(xm) => edge(xs).max(edge(xm)),
+            None => edge(xs),
         }
     };
     // Above, where its outer guardrail is open, as `x` runs: from where its
@@ -824,17 +846,16 @@ pub(crate) fn crossing_geometry(
         }
         None => joined,
     };
-    let (lo, hi) = if sign > 0.0 {
-        (open_from, joined)
-    } else {
-        (-joined, -open_from)
-    };
     // Its rows across, every 2 along `x`, and two at each place its width
-    // steps: where its ramp joins it, and below, at its gore's nose.
-    let mut steps = vec![sign * joined];
+    // steps: where its ramp joins it, and below, at its gore's nose (and
+    // their mirrors).
+    let mut steps = vec![joined];
     if !above {
-        steps.push(sign * merge);
+        steps.push(merge);
     }
+    let mirrored_steps: Vec<f64> = steps.iter().filter_map(|xs| mirrored(*xs)).collect();
+    steps.extend(mirrored_steps);
+    let mut steps: Vec<f64> = steps.into_iter().map(|xs| sign * xs).collect();
     steps.sort_by(f64::total_cmp);
     let count = ((to_x - from_x) / 2.0).round().max(1.0) as u32;
     let mut rows: Vec<(f64, f64)> = Vec::new();
@@ -879,23 +900,25 @@ pub(crate) fn crossing_geometry(
         }
         // Its paint: yellow edges, dashed white lane lines, along `x`. Two
         // lanes near the freeway; past where the exit ramp joins as its
-        // outer lane, on the ramps' side, three.
-        let (two, three) = if sign > 0.0 {
-            ((-reach, joined), (joined, reach))
-        } else {
-            ((-joined, reach), (-reach, -joined))
-        };
+        // outer lane, on the ramps' side (and the mirror of that), three.
+        let inf = f64::INFINITY;
+        let two = vec![span(mirrored(joined).unwrap_or(-inf), joined)];
+        let mut three = vec![span(joined, inf)];
+        three.extend(mirrored(joined).map(|xm| span(-inf, xm)));
         let lines = [
-            (centre - g * 4.5, Paint::Solid, PAINT_YELLOW, two),
-            (centre + g * 1.5, Paint::Solid, PAINT_YELLOW, two),
-            (centre - g * 1.5, Paint::LANE, PAINT_WHITE, two),
-            (centre - 4.5, Paint::Solid, PAINT_YELLOW, three),
-            (centre + 4.5, Paint::Solid, PAINT_YELLOW, three),
-            (centre - 1.5, Paint::LANE, PAINT_WHITE, three),
-            (centre + 1.5, Paint::LANE, PAINT_WHITE, three),
+            (centre - g * 4.5, Paint::Solid, PAINT_YELLOW, &two),
+            (centre + g * 1.5, Paint::Solid, PAINT_YELLOW, &two),
+            (centre - g * 1.5, Paint::LANE, PAINT_WHITE, &two),
+            (centre - 4.5, Paint::Solid, PAINT_YELLOW, &three),
+            (centre + 4.5, Paint::Solid, PAINT_YELLOW, &three),
+            (centre - 1.5, Paint::LANE, PAINT_WHITE, &three),
+            (centre + 1.5, Paint::LANE, PAINT_WHITE, &three),
         ];
         let w = f64::from(0.5 * LINE_WIDTH);
-        for (u, paint, color, range) in lines {
+        for (u, paint, color, range) in lines
+            .into_iter()
+            .flat_map(|(u, paint, color, ranges)| ranges.iter().map(move |r| (u, paint, color, *r)))
+        {
             let (lo, hi) = clamp(range);
             for (from, to) in paint.spans(lo, hi) {
                 push_flat_quad(
@@ -920,7 +943,6 @@ pub(crate) fn crossing_geometry(
     // from where the ramp's deck comes up to it; below, from the gore's
     // nose, the rail along the two lanes there meeting the ramp's inner rail
     // at the crash cushion. Each as `(u, from, to)` along `x`.
-    let span = |a: f64, b: f64| if sign > 0.0 { (a, b) } else { (-b, -a) };
     let inf = f64::INFINITY;
     let guardrails: Vec<(f64, f64, f64)> = if crossing.kind.two_way() {
         let (from, to) = clamp((-reach, reach));
@@ -945,13 +967,33 @@ pub(crate) fn crossing_geometry(
             centre + g * f64::from(GUARDRAIL_X),
             centre + g * f64::from(GUARDRAIL_X - LANE_WIDTH),
         );
-        let ((a, b), (c, d)) = if above {
-            ((-inf, lo), (hi, inf))
+        // Out along it on the ramps' side, and mirrored: above, all along
+        // but where a ramp runs beside it; below, in by a lane between the
+        // gores' noses, and out beyond where the ramps join.
+        let runs: Vec<(f64, f64, f64)> = if above {
+            let mut gaps = vec![(open_from, joined)];
+            gaps.extend(mirrored(joined).zip(mirrored(open_from)));
+            gaps.sort_by(|a, b| a.0.total_cmp(&b.0));
+            let mut from = -inf;
+            let mut runs = Vec::new();
+            for (lo, hi) in gaps {
+                runs.push((full, from, lo));
+                from = hi;
+            }
+            runs.push((full, from, inf));
+            runs
         } else {
-            (span(-inf, merge), span(joined, inf))
+            let mut runs = vec![
+                (in_by_a_lane, mirrored(merge).unwrap_or(-inf), merge),
+                (full, joined, inf),
+            ];
+            runs.extend(mirrored(joined).map(|xm| (full, -inf, xm)));
+            runs
         };
-        let near = if above { full } else { in_by_a_lane };
-        [(near, a, b), (full, c, d)]
+        runs.into_iter().map(|(u, a, b)| {
+            let (from, to) = span(a, b);
+            (u, from, to)
+        })
     }))
     .collect();
     let mut rail = |u: f64, from: f64, to: f64| {
@@ -990,17 +1032,21 @@ pub(crate) fn crossing_geometry(
             let nose = lanes::ramp_point(ramp, crossing.side, false, t);
             let edge = narrow;
             let ramp_edge = g * (nose.u - centre) - f64::from(RAMP_HALF) * nose.phi.sin().abs();
-            if !(from_x..=to_x).contains(&nose.x) {
-                continue;
+            // And its mirror's.
+            let mirror = lanes::mirror_line(road, crossing.s).map(|m| 2.0 * f64::from(m) - nose.x);
+            for x in [nose.x].into_iter().chain(mirror) {
+                if !(from_x..=to_x).contains(&x) {
+                    continue;
+                }
+                push_turned_box(
+                    &mut concrete.0,
+                    &mut concrete.1,
+                    at(centre + g * 0.5 * (edge + ramp_edge), x, y + 0.4),
+                    [(0.5 * (ramp_edge - edge)) as f32, 0.4, 1.0],
+                    heading,
+                    CUSHION_COLOR,
+                );
             }
-            push_turned_box(
-                &mut concrete.0,
-                &mut concrete.1,
-                at(centre + g * 0.5 * (edge + ramp_edge), nose.x, y + 0.4),
-                [(0.5 * (ramp_edge - edge)) as f32, 0.4, 1.0],
-                heading,
-                CUSHION_COLOR,
-            );
         }
     }
     let mut x = (from_x / 2.0).ceil() * 2.0;
@@ -1187,15 +1233,26 @@ const CUSHION_COLOR: [f32; 3] = [0.85, 0.62, 0.05];
 /// One `ramp` of the interchange at `crossing` ([`lanes::ramp_point`]): its
 /// deck (textured, lifted a hair above the road's where they overlap), and as
 /// vertex-coloured geometry its paint, guardrails, slab and piers, and the
-/// crash cushion at its gore's nose.
-pub(crate) fn ramp_geometry(lot: Lot<'_>, crossing: &Crossing, ramp: Ramp) -> (Geometry, Geometry) {
+/// crash cushion at its gore's nose. If `mirror`, its mirror across a
+/// two-way road's median instead, for its other carriageway.
+pub(crate) fn ramp_geometry(
+    lot: Lot<'_>,
+    crossing: &Crossing,
+    ramp: Ramp,
+    mirror: bool,
+) -> (Geometry, Geometry) {
     let road = lot.road;
     let shape = lanes::shape();
-    let side = crossing.side;
+    // Mirrored across the median: on the other side, and moved across by
+    // twice the median's offset.
+    let (side, moved) = match lanes::mirror_line(road, crossing.s).filter(|_| mirror) {
+        Some(m) => (crossing.side.other(), 2.0 * f64::from(m)),
+        None => (crossing.side, 0.0),
+    };
     let sign = side.sign();
     let above = crossing.kind.above();
     let theta = road.heading(crossing.s);
-    let at = |u: f64, x: f64, y: f32| lot.relative(lanes::frame(road, crossing, u, x), y);
+    let at = |u: f64, x: f64, y: f32| lot.relative(lanes::frame(road, crossing, u, x + moved), y);
     // `te`: how far along the exit's shape a point `t` along this ramp is.
     let te = |t: f64| match ramp {
         Ramp::Exit => t,
@@ -1589,6 +1646,32 @@ mod tests {
     use super::*;
 
     use crate::config::SEED;
+
+    #[test]
+    fn a_two_way_roads_other_carriageway_is_the_mirror_of_its_own_deck() {
+        let mut road = Road::new(SEED).with_median();
+        road.extend_to(6000.0, 0.5);
+        let c = *road.crossings().next().expect("an interchange");
+        let m = lanes::mirror_line(&road, c.s).expect("two-way");
+        let mut s = c.s - 300.0;
+        while s < c.s + 300.0 {
+            let (left, right) = lanes::deck_edges(&road, s);
+            let (far_out, far_in) = mirrored_edges(&road, s, m);
+            // Meeting at the median, and as far out beyond it as the road's
+            // own reaches on its other side, narrowing where it narrows.
+            assert!(
+                (far_in - left).abs() < 1e-5 && (left - m).abs() < 1e-5,
+                "at {s}"
+            );
+            assert!(((m - far_out) - (right - m)).abs() < 1e-5, "at {s}");
+            s += 1.0;
+        }
+        assert_eq!(
+            mirrored_edges(&road, c.s - 1000.0, m),
+            far_carriageway(Side::Left),
+            "a carriageway's width away from an interchange"
+        );
+    }
 
     #[test]
     fn a_ramp_down_lands_before_the_gore_where_it_meets_the_road_below() {
