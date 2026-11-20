@@ -1084,6 +1084,87 @@ pub(crate) const HUD_HINT_GAP: f32 = 10.0;
 pub(crate) const HUD_HINT_GROUP_GAP: f32 = 36.0;
 /// Distance from the safe area's bottom edge to the hint's key caps.
 pub(crate) const HUD_HINT_BOTTOM: f32 = 48.0;
+/// The least room between the start prompt and the hints under it: on a
+/// screen too short to centre the title over them with this between, the
+/// title rises above them instead (and shrinks, if even that does not fit).
+pub(crate) const HUD_HINT_CLEARANCE: f32 = 28.0;
+
+/// The shorter side, in points, of the window the HUD was laid out for (the
+/// default 800 × 600 one): at that the HUD is its sizes in points as they are.
+pub(crate) const HUD_DESIGN_SHORT: f32 = 600.0;
+/// How much the HUD grows or shrinks with the window, least and most: the
+/// square root of its shorter side over [`HUD_DESIGN_SHORT`], so a phone's
+/// (about 0.8) stays readable and a full screen's (about 1.35) is not huge,
+/// within these.
+pub(crate) const HUD_SCALE_RANGE: [f32; 2] = [0.7, 1.6];
+
+/// How the HUD is tuned for one device, over the sizing and fitting every
+/// screen gets: each part's size times these (the title sign and its prompt,
+/// the key hints, the score plate with its signs, the game-over board and its
+/// prompt), and all of it times `scale`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct HudTuning {
+    /// Every part's size, times this.
+    pub(crate) scale: f32,
+    /// The title sign's and its start prompt's.
+    pub(crate) title: f32,
+    /// The key hints' at the title screen's foot.
+    pub(crate) hints: f32,
+    /// The score plate's, its "×2" sign's and the near-miss signs'.
+    pub(crate) score: f32,
+    /// The game-over plaque's, board's and replay prompt's.
+    pub(crate) board: f32,
+}
+
+impl HudTuning {
+    /// No tuning: every part as the sizing and fitting make it.
+    pub(crate) const NONE: Self = Self {
+        scale: 1.0,
+        title: 1.0,
+        hints: 1.0,
+        score: 1.0,
+        board: 1.0,
+    };
+
+    /// The tuning for the device `id` ([`HUD_DEVICE_TUNING`]), or none.
+    pub(crate) fn for_device(id: Option<&str>) -> Self {
+        id.and_then(|id| HUD_DEVICE_TUNING.iter().find(|(d, _)| *d == id))
+            .map_or(Self::NONE, |(_, tuning)| *tuning)
+    }
+}
+
+/// The HUD's tuning for particular devices (by `--device` id), the knobs for
+/// fitting it to one: a device not listed gets none ([`HudTuning::NONE`]).
+pub(crate) const HUD_DEVICE_TUNING: [(&str, HudTuning); 3] = [
+    // The narrowest screen (375 points): its score plate and board a touch
+    // smaller, so they leave the road more room.
+    (
+        "iphone-13-mini",
+        HudTuning {
+            score: 0.92,
+            board: 0.92,
+            ..HudTuning::NONE
+        },
+    ),
+    // The Duo closed: short for a phone (678 points), so its title screen a
+    // touch smaller, to leave the road showing around it.
+    (
+        "iphone-duo",
+        HudTuning {
+            title: 0.92,
+            ..HudTuning::NONE
+        },
+    ),
+    // The Duo open: nearly square (669 × 951) and held close, so its score
+    // reads a touch larger.
+    (
+        "iphone-duo-open",
+        HudTuning {
+            score: 1.1,
+            ..HudTuning::NONE
+        },
+    ),
+];
 
 /// Width of the game-over stack: the plaque and the board under it.
 pub(crate) const HUD_BOARD_WIDTH: f32 = 480.0;

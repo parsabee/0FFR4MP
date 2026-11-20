@@ -59,7 +59,8 @@
 //!
 //! Positions are derived from [`RenderDevice::surface_size`][surface_size] shrunk
 //! by [`RenderDevice::safe_area_insets`][insets], so the HUD stays clear of notches and
-//! rounded corners. On macOS the insets are zero; the iOS path reports real ones.
+//! rounded corners. A plain macOS window has none; a phone has its own, and so
+//! does a phone-sized window (`--device`), the engine passing them on.
 //!
 //! # UI scale
 //!
@@ -68,6 +69,17 @@
 //! window point. The HUD therefore keeps the same on-screen size at every render
 //! resolution the Graphics menu offers. At 100% on Retina it is drawn with twice
 //! the pixels, not at half the size.
+//!
+//! # Any screen
+//!
+//! Its size follows the window too ([`hud_scale`]): the square root of the
+//! window's shorter side over the one the HUD was laid out for, within bounds,
+//! so smaller on a phone and larger on a full screen. Then each part fits the
+//! safe area on its own: the title sign, its prompt and the key hints each to
+//! its width, then all of them to its height, the sign and the prompt rising
+//! above the hints when centring would crowd them; the game-over board and its
+//! prompt the same. A device's tuning ([`HudTuning`], by its `--device` name)
+//! sizes each part over all that.
 //!
 //! [surface_size]: stickshift_render_api::RenderDevice::surface_size
 //! [insets]: stickshift_render_api::RenderDevice::safe_area_insets
@@ -82,18 +94,19 @@ use stickshift_render_api::{
 };
 
 use crate::config::{
-    HUD_BADGE_ARROW_PT, HUD_BADGE_FRAME, HUD_BADGE_GAP, HUD_BADGE_PAD, HUD_BADGE_PT,
+    HudTuning, HUD_BADGE_ARROW_PT, HUD_BADGE_FRAME, HUD_BADGE_GAP, HUD_BADGE_PAD, HUD_BADGE_PT,
     HUD_BLACK_COLOR, HUD_BOARD_FRAME, HUD_BOARD_LABEL_PT, HUD_BOARD_PAD, HUD_BOARD_ROW_GAP,
     HUD_BOARD_VALUE_PT, HUD_BOARD_WIDTH, HUD_BONUS_ABOVE, HUD_BONUS_FADE, HUD_BONUS_FRAME,
-    HUD_BONUS_PAD, HUD_BONUS_PT, HUD_BONUS_RISE, HUD_BONUS_SECONDS, HUD_DIM_COLOR,
-    HUD_DOUBLE_ASPECT, HUD_DOUBLE_FRAME, HUD_DOUBLE_GAP, HUD_GLOW_MAX, HUD_GLOW_RGB, HUD_GREEN,
-    HUD_HINT_ARROW_PT, HUD_HINT_BOTTOM, HUD_HINT_COLOR, HUD_HINT_GAP, HUD_HINT_GROUP_GAP,
-    HUD_HINT_KEY, HUD_HINT_PT, HUD_INK, HUD_KEY_PAD, HUD_KEY_RADIUS, HUD_MARGIN, HUD_PLAQUE_FRAME,
-    HUD_PLAQUE_PAD, HUD_PLAQUE_PT, HUD_PROMPT_GAP, HUD_PROMPT_PT, HUD_REPLAY_GAP, HUD_SCORE_FRAME,
-    HUD_SCORE_GAP, HUD_SCORE_LABEL_PT, HUD_SCORE_MIN_DIGITS, HUD_SCORE_PAD, HUD_SCORE_PT,
-    HUD_STACK_GAP, HUD_STRIP_PAD, HUD_STRIP_PT, HUD_TITLE_GAP, HUD_TRACK_HINT, HUD_TRACK_KEY,
-    HUD_TRACK_LABEL, HUD_TRACK_PROMPT, HUD_TRACK_ROW, HUD_TRACK_STRIP, HUD_TRACK_WORDMARK,
-    HUD_WHITE, HUD_WORDMARK, HUD_YELLOW,
+    HUD_BONUS_PAD, HUD_BONUS_PT, HUD_BONUS_RISE, HUD_BONUS_SECONDS, HUD_DESIGN_SHORT,
+    HUD_DIM_COLOR, HUD_DOUBLE_ASPECT, HUD_DOUBLE_FRAME, HUD_DOUBLE_GAP, HUD_GLOW_MAX, HUD_GLOW_RGB,
+    HUD_GREEN, HUD_HINT_ARROW_PT, HUD_HINT_BOTTOM, HUD_HINT_CLEARANCE, HUD_HINT_COLOR,
+    HUD_HINT_GAP, HUD_HINT_GROUP_GAP, HUD_HINT_KEY, HUD_HINT_PT, HUD_INK, HUD_KEY_PAD,
+    HUD_KEY_RADIUS, HUD_MARGIN, HUD_PLAQUE_FRAME, HUD_PLAQUE_PAD, HUD_PLAQUE_PT, HUD_PROMPT_GAP,
+    HUD_PROMPT_PT, HUD_REPLAY_GAP, HUD_SCALE_RANGE, HUD_SCORE_FRAME, HUD_SCORE_GAP,
+    HUD_SCORE_LABEL_PT, HUD_SCORE_MIN_DIGITS, HUD_SCORE_PAD, HUD_SCORE_PT, HUD_STACK_GAP,
+    HUD_STRIP_PAD, HUD_STRIP_PT, HUD_TITLE_GAP, HUD_TRACK_HINT, HUD_TRACK_KEY, HUD_TRACK_LABEL,
+    HUD_TRACK_PROMPT, HUD_TRACK_ROW, HUD_TRACK_STRIP, HUD_TRACK_WORDMARK, HUD_WHITE, HUD_WORDMARK,
+    HUD_YELLOW,
 };
 use crate::game::{Bonus, CarRunner, GameState};
 use crate::signs::{inset, Arrow, SignKit};
@@ -280,6 +293,16 @@ fn cap_height(font: &FontAtlas) -> f32 {
     (h.size[1] - 2.0 * pad).max(0.0)
 }
 
+/// How much the HUD grows or shrinks for a drawable `points` across (width,
+/// height, in points): the square root of its shorter side over the one the
+/// HUD was laid out for ([`HUD_DESIGN_SHORT`]), within [`HUD_SCALE_RANGE`]. A
+/// phone's is about 0.8, the default window's 1, a full screen's about 1.35.
+fn hud_scale(points: [f32; 2]) -> f32 {
+    let short = points[0].min(points[1]).max(1.0);
+    let [least, most] = HUD_SCALE_RANGE;
+    (short / HUD_DESIGN_SHORT).sqrt().clamp(least, most)
+}
+
 /// The glow a reflective sign gets at `night` (0 by day, 1 at night): warm
 /// white, at a strength that follows the night level.
 fn glow_color(night: f32) -> [f32; 4] {
@@ -292,16 +315,29 @@ fn glow_color(night: f32) -> [f32; 4] {
 struct Screen {
     /// The safe area, `[x, y, width, height]` in pixels.
     safe: [f32; 4],
-    /// Drawable pixels per point.
+    /// Drawable pixels per HUD point: the drawable's pixels per point, times
+    /// the HUD's scale for the window's size ([`hud_scale`]) and the device's
+    /// tuning (and, for a part, its own tuning and fit).
     ui: f32,
     /// The reflective signs' glow this frame (alpha 0 by day).
     glow: [f32; 4],
+    /// The device's tuning ([`HudTuning`]).
+    tuning: HudTuning,
 }
 
 impl Screen {
     /// `points` in pixels.
     fn pt(&self, points: f32) -> f32 {
         points * self.ui
+    }
+
+    /// The same screen, everything drawn on it `by` times the size: a part's
+    /// tuning, or its fit to the safe area.
+    fn scaled(&self, by: f32) -> Self {
+        Self {
+            ui: self.ui * by,
+            ..*self
+        }
     }
 
     /// The centre of the safe area.
@@ -413,6 +449,15 @@ impl HudAssets {
         self.cap_px(screen.pt(HUD_PROMPT_PT)) + 2.0 * screen.pt(HUD_KEY_PAD[1])
     }
 
+    /// Width of a "PRESS \[SPACE\] `tail`" prompt.
+    fn prompt_width(&self, tail: &str, screen: &Screen) -> f32 {
+        let words = Style::new(screen.pt(HUD_PROMPT_PT), HUD_WHITE).tracked(HUD_TRACK_PROMPT);
+        let key_legend = words.tracked(HUD_TRACK_KEY);
+        let gap = screen.pt(HUD_PROMPT_GAP);
+        let key_w = self.width("SPACE", key_legend) + 2.0 * screen.pt(HUD_KEY_PAD[0]);
+        self.width("PRESS", words) + gap + key_w + gap + self.width(tail, words)
+    }
+
     /// "PRESS [SPACE] `tail`", centred on `centre_x`, its key cap's top at `top`.
     fn prompt(
         &self,
@@ -431,7 +476,10 @@ impl HudAssets {
         let tail_w = self.width(tail, words);
         let baseline = top + pad_y + self.cap_px(words.px);
 
-        let mut x = centre_x - (press + gap + key_w + gap + tail_w) * 0.5;
+        let mut x = centre_x - self.prompt_width(tail, screen) * 0.5;
+        debug_assert!(
+            (self.prompt_width(tail, screen) - (press + gap + key_w + gap + tail_w)).abs() < 1e-3
+        );
         self.text("PRESS", [x, baseline], words, emit);
         x += press + gap;
         let key = [x, top, key_w, self.prompt_height(screen)];
@@ -442,50 +490,114 @@ impl HudAssets {
         self.text(tail, [x, baseline], words, emit);
     }
 
-    /// The title screen: the badge and the start prompt, centred together, and
-    /// the steering hint at the foot.
-    fn title(&self, screen: &Screen, emit: &mut impl FnMut(OverlayQuad)) {
+    /// The title sign's size at `screen`'s scale: width, height.
+    fn badge_size(&self, screen: &Screen) -> [f32; 2] {
+        let frame = HUD_BADGE_FRAME.scaled(screen.ui);
+        let legend = Style::new(screen.pt(HUD_BADGE_PT), HUD_WHITE).tracked(HUD_TRACK_WORDMARK);
+        let arrow = screen.pt(HUD_BADGE_ARROW_PT);
+        let [pad_left, pad_right, pad_y] = HUD_BADGE_PAD.map(|p| screen.pt(p));
+        let edge = frame.edge();
+        let word = self.width(HUD_WORDMARK, legend);
+        [
+            pad_left + word + screen.pt(HUD_BADGE_GAP) + arrow + pad_right + 2.0 * edge,
+            self.cap_px(legend.px).max(arrow) + 2.0 * (pad_y + edge),
+        ]
+    }
+
+    /// The title sign at `screen`'s scale, its top left at `corner`.
+    fn badge(&self, corner: [f32; 2], screen: &Screen, emit: &mut impl FnMut(OverlayQuad)) {
         let frame = HUD_BADGE_FRAME.scaled(screen.ui);
         let legend = Style::new(screen.pt(HUD_BADGE_PT), HUD_WHITE)
             .tracked(HUD_TRACK_WORDMARK)
             .glowing(screen.glow);
         let arrow = screen.pt(HUD_BADGE_ARROW_PT);
-        let gap = screen.pt(HUD_BADGE_GAP);
-        let [pad_left, pad_right, pad_y] = HUD_BADGE_PAD.map(|p| screen.pt(p));
+        let pad_left = screen.pt(HUD_BADGE_PAD[0]);
         let cap = self.cap_px(legend.px);
         let word = self.width(HUD_WORDMARK, legend);
         let edge = frame.edge();
-        let badge_w = pad_left + word + gap + arrow + pad_right + 2.0 * edge;
-        let badge_h = cap.max(arrow) + 2.0 * (pad_y + edge);
-        let title_gap = screen.pt(HUD_TITLE_GAP);
-        let [cx, cy] = screen.centre();
-        let top = cy - (badge_h + title_gap + self.prompt_height(screen)) * 0.5;
-
-        let badge = [cx - badge_w * 0.5, top, badge_w, badge_h];
+        let [badge_w, badge_h] = self.badge_size(screen);
+        let badge = [corner[0], corner[1], badge_w, badge_h];
         self.signs
             .plate(badge, frame, HUD_GREEN, HUD_WHITE, screen.glow, emit);
-        let mid = top + badge_h * 0.5;
+        let mid = corner[1] + badge_h * 0.5;
         let x = badge[0] + edge + pad_left;
         self.text(HUD_WORDMARK, [x, mid + cap * 0.5], legend, emit);
-        let arrow_centre = [x + word + gap + arrow * 0.5, mid];
+        let arrow_centre = [x + word + screen.pt(HUD_BADGE_GAP) + arrow * 0.5, mid];
         if screen.glow[3] > 0.0 {
             self.signs
                 .arrow_glow(arrow_centre, arrow, screen.glow, emit);
         }
         self.signs
             .arrow(arrow_centre, arrow, Arrow::UpRight, HUD_WHITE, emit);
-
-        self.prompt("TO START", cx, top + badge_h + title_gap, screen, emit);
-        self.steer_hint(screen, emit);
     }
 
-    /// "← → STEER  ↑ ACCELERATE" at the foot of the title screen, in the hint
-    /// colour: each control's keys as key caps, then what they do.
-    fn steer_hint(&self, screen: &Screen, emit: &mut impl FnMut(OverlayQuad)) {
-        const CONTROLS: [(&[Arrow], &str); 2] = [
-            (&[Arrow::Left, Arrow::Right], "STEER"),
-            (&[Arrow::Up], "ACCELERATE"),
-        ];
+    /// The title screen: the sign and the start prompt, centred together, and
+    /// the steering hint at the foot.
+    ///
+    /// Each is measured at its tuned size, and shrinks, if it must, to fit the
+    /// safe area's width on its own (so a sign too wide for a phone does not
+    /// take the prompt and the hints down with it); then all of them shrink
+    /// together, if they must, to fit its height with room between. The sign
+    /// and the prompt are centred on the safe area, or where that would crowd
+    /// the hints, in the room above them.
+    fn title(&self, screen: &Screen, emit: &mut impl FnMut(OverlayQuad)) {
+        let title = screen.scaled(screen.tuning.title);
+        let hints = screen.scaled(screen.tuning.hints);
+        let margin = screen.pt(HUD_MARGIN);
+        let [_, top, width, height] = screen.safe;
+        let fits = |wide: f32| ((width - 2.0 * margin) / wide).min(1.0);
+        let badge = title.scaled(fits(self.badge_size(&title)[0]));
+        let prompt = title.scaled(fits(self.prompt_width("TO START", &title)));
+        let hints = hints.scaled(fits(self.hint_size(&hints)[0]));
+        let tall = self.badge_size(&badge)[1]
+            + badge.pt(HUD_TITLE_GAP)
+            + self.prompt_height(&prompt)
+            + hints.pt(HUD_HINT_CLEARANCE)
+            + self.hint_size(&hints)[1]
+            + hints.pt(HUD_HINT_BOTTOM);
+        let fit = ((height - margin) / tall).min(1.0);
+        let (badge, prompt, hints) = (badge.scaled(fit), prompt.scaled(fit), hints.scaled(fit));
+
+        let [badge_w, badge_h] = self.badge_size(&badge);
+        let gap = badge.pt(HUD_TITLE_GAP);
+        let foot_top = top + height - hints.pt(HUD_HINT_BOTTOM) - self.hint_size(&hints)[1];
+        let stack = badge_h + gap + self.prompt_height(&prompt);
+        let [cx, cy] = screen.centre();
+        let stack_top = (cy - stack * 0.5)
+            .min(foot_top - hints.pt(HUD_HINT_CLEARANCE) - stack)
+            .max(top);
+        self.badge([cx - badge_w * 0.5, stack_top], &badge, emit);
+        self.prompt("TO START", cx, stack_top + badge_h + gap, &prompt, emit);
+        self.steer_hint(foot_top, &hints, emit);
+    }
+
+    /// The controls of [`steer_hint`](Self::steer_hint): each's keys, and what
+    /// they do.
+    const CONTROLS: [(&'static [Arrow], &'static str); 2] = [
+        (&[Arrow::Left, Arrow::Right], "STEER"),
+        (&[Arrow::Up], "ACCELERATE"),
+    ];
+
+    /// The width of one of [`Self::CONTROLS`] in the steering hint.
+    fn control_width(&self, keys: &[Arrow], words: &str, screen: &Screen) -> f32 {
+        let label = Style::new(screen.pt(HUD_HINT_PT), HUD_HINT_COLOR).tracked(HUD_TRACK_HINT);
+        let step = screen.pt(HUD_HINT_KEY[0]) + screen.pt(HUD_HINT_GAP);
+        keys.len() as f32 * step + self.width(words, label)
+    }
+
+    /// The steering hint's size at `screen`'s scale: width, height.
+    fn hint_size(&self, screen: &Screen) -> [f32; 2] {
+        let width = Self::CONTROLS
+            .iter()
+            .map(|(keys, words)| self.control_width(keys, words, screen))
+            .sum::<f32>()
+            + screen.pt(HUD_HINT_GROUP_GAP);
+        [width, screen.pt(HUD_HINT_KEY[1])]
+    }
+
+    /// "← → STEER  ↑ ACCELERATE" in the hint colour, its top at `top`,
+    /// centred: each control's keys as key caps, then what they do.
+    fn steer_hint(&self, top: f32, screen: &Screen, emit: &mut impl FnMut(OverlayQuad)) {
         let label = Style::new(screen.pt(HUD_HINT_PT), HUD_HINT_COLOR).tracked(HUD_TRACK_HINT);
         let [key_w, key_h] = HUD_HINT_KEY.map(|p| screen.pt(p));
         let gap = screen.pt(HUD_HINT_GAP);
@@ -493,15 +605,10 @@ impl HudAssets {
         let radius = screen.pt(HUD_KEY_RADIUS);
         let arrow = screen.pt(HUD_HINT_ARROW_PT);
         let [cx, _] = screen.centre();
-        let top = screen.safe[1] + screen.safe[3] - screen.pt(HUD_HINT_BOTTOM) - key_h;
         let baseline = top + (key_h + self.cap_px(label.px)) * 0.5;
 
-        let width = |(keys, words): &(&[Arrow], &str)| {
-            keys.len() as f32 * (key_w + gap) + self.width(words, label)
-        };
-        let total = CONTROLS.iter().map(width).sum::<f32>() + between;
-        let mut x = cx - total * 0.5;
-        for control @ (keys, words) in &CONTROLS {
+        let mut x = cx - self.hint_size(screen)[0] * 0.5;
+        for (keys, words) in &Self::CONTROLS {
             let start = x;
             for &direction in *keys {
                 let key = [x, top, key_w, key_h];
@@ -512,7 +619,7 @@ impl HudAssets {
                 x += key_w + gap;
             }
             self.text(words, [x, baseline], label, emit);
-            x = start + width(control) + between;
+            x = start + self.control_width(keys, words, screen) + between;
         }
     }
 
@@ -524,6 +631,7 @@ impl HudAssets {
         screen: &Screen,
         emit: &mut impl FnMut(OverlayQuad),
     ) {
+        let screen = &screen.scaled(screen.tuning.score);
         let frame = HUD_SCORE_FRAME.scaled(screen.ui);
         let label = Style::new(screen.pt(HUD_SCORE_LABEL_PT), HUD_WHITE)
             .tracked(HUD_TRACK_LABEL)
@@ -638,13 +746,64 @@ impl HudAssets {
     }
 
     /// The game-over screen: the plaque, the board (with the NEW BEST strip when
-    /// `new_best`) and the replay prompt, centred together.
+    /// `new_best`) and the replay prompt, centred together: at their tuned
+    /// size, or smaller, if they must be, to fit the safe area.
     fn game_over(
         &self,
         score: u64,
         best: u64,
         new_best: bool,
         screen: &Screen,
+        emit: &mut impl FnMut(OverlayQuad),
+    ) {
+        let tuned = screen.scaled(screen.tuning.board);
+        let margin = screen.pt(HUD_MARGIN);
+        let [_, _, safe_w, safe_h] = screen.safe;
+        let fits = |wide: f32| ((safe_w - 2.0 * margin) / wide).min(1.0);
+        let board = tuned.scaled(fits(tuned.pt(HUD_BOARD_WIDTH)));
+        let prompt = tuned.scaled(fits(self.prompt_width("TO REPLAY", &tuned)));
+        let tall = self.board_height(new_best, &board)
+            + board.pt(HUD_REPLAY_GAP)
+            + self.prompt_height(&prompt);
+        let fit = ((safe_h - 2.0 * margin) / tall).min(1.0);
+        self.game_over_board(
+            score,
+            best,
+            new_best,
+            &board.scaled(fit),
+            &prompt.scaled(fit),
+            emit,
+        );
+    }
+
+    /// The height of the game-over plaque and the board under it (with the
+    /// NEW BEST strip when `new_best`) at `screen`'s scale.
+    fn board_height(&self, new_best: bool, screen: &Screen) -> f32 {
+        let plaque_frame = HUD_PLAQUE_FRAME.scaled(screen.ui);
+        let plaque_cap = self.cap_px(screen.pt(HUD_PLAQUE_PT));
+        let plaque_h = plaque_cap + 2.0 * (screen.pt(HUD_PLAQUE_PAD) + plaque_frame.edge());
+        let board_frame = HUD_BOARD_FRAME.scaled(screen.ui);
+        let [_, pad_top, pad_bottom] = HUD_BOARD_PAD.map(|p| screen.pt(p));
+        let value_cap = self.cap_px(screen.pt(HUD_BOARD_VALUE_PT));
+        let rows_h = pad_top + value_cap + screen.pt(HUD_BOARD_ROW_GAP) + value_cap + pad_bottom;
+        let strip_h = if new_best {
+            self.cap_px(screen.pt(HUD_STRIP_PT)) + 2.0 * screen.pt(HUD_STRIP_PAD)
+        } else {
+            0.0
+        };
+        let board_h = rows_h + strip_h + 2.0 * board_frame.edge();
+        plaque_h + screen.pt(HUD_STACK_GAP) + board_h
+    }
+
+    /// The game-over screen, centred on the safe area: the plaque and the
+    /// board at `screen`'s scale, the replay prompt at `prompt`'s.
+    fn game_over_board(
+        &self,
+        score: u64,
+        best: u64,
+        new_best: bool,
+        screen: &Screen,
+        prompt: &Screen,
         emit: &mut impl FnMut(OverlayQuad),
     ) {
         let width = screen.pt(HUD_BOARD_WIDTH);
@@ -673,7 +832,7 @@ impl HudAssets {
         let board_h = rows_h + strip_h + 2.0 * board_frame.edge();
 
         let (stack_gap, replay_gap) = (screen.pt(HUD_STACK_GAP), screen.pt(HUD_REPLAY_GAP));
-        let block_h = plaque_h + stack_gap + board_h + replay_gap + self.prompt_height(screen);
+        let block_h = self.board_height(new_best, screen) + replay_gap + self.prompt_height(prompt);
         let [cx, cy] = screen.centre();
         let left = cx - width * 0.5;
         let mut top = cy - block_h * 0.5;
@@ -713,7 +872,7 @@ impl HudAssets {
         }
         top += board_h + replay_gap;
 
-        self.prompt("TO REPLAY", cx, top, screen, emit);
+        self.prompt("TO REPLAY", cx, top, prompt, emit);
     }
 }
 
@@ -747,6 +906,11 @@ impl CarRunner {
         let (surface_w, surface_h) = renderer.surface_size();
         let (screen_w, screen_h) = (surface_w as f32, surface_h as f32);
         let [inset_top, inset_right, inset_bottom, inset_left] = renderer.safe_area_insets();
+        // Sized for the window (its points, whatever the render scale) and
+        // tuned for the device, if it is one.
+        let pixels_per_point = renderer.surface_scale().max(f32::EPSILON);
+        let tuning = HudTuning::for_device(self.device);
+        let scale = hud_scale([screen_w / pixels_per_point, screen_h / pixels_per_point]);
         let screen = Screen {
             safe: [
                 inset_left,
@@ -754,8 +918,9 @@ impl CarRunner {
                 screen_w - inset_left - inset_right,
                 screen_h - inset_top - inset_bottom,
             ],
-            ui: renderer.surface_scale(),
+            ui: pixels_per_point * scale * tuning.scale,
             glow: glow_color(self.day.look().night),
+            tuning,
         };
         let mut emit = |quad: OverlayQuad| renderer.draw_overlay_quad(&quad);
 
@@ -800,7 +965,7 @@ impl CarRunner {
                             anchor,
                             screen.pt(rise),
                             alpha,
-                            &screen,
+                            &screen.scaled(screen.tuning.score),
                             &mut emit,
                         );
                     }
@@ -1492,6 +1657,128 @@ mod tests {
             .iter()
             .filter(|q| q.fill == field && q.color[..3] == HUD_INK[..3])
             .collect()
+    }
+
+    /// A booted game run as `device` held `orientation`: its points at three
+    /// pixels each (as the phone draws them), and its safe area.
+    fn as_device(
+        device: &stickshift_core::DeviceScreen,
+        orientation: stickshift_core::Orientation,
+    ) -> (CarRunner, Headless) {
+        let (game, mut h) = boot(CarRunner::new().with_device(Some(device.id)));
+        let (w, ht) = device.size(orientation);
+        let renderer = h.renderer_mut();
+        renderer.resize_surface(w * 3, ht * 3, 3.0);
+        renderer.set_safe_area_insets(device.safe_area(orientation).map(|i| i * 3.0));
+        (game, h)
+    }
+
+    /// Assert every one of `quads` lies within the safe area, `[x, y, w, h]`
+    /// in pixels (give or take a pixel for rounding).
+    fn assert_within_safe(quads: &[OverlayQuad], safe: [f32; 4], what: &str) {
+        let [sx, sy, sw, sh] = safe;
+        for q in quads {
+            let [x, y, w, h] = q.rect;
+            assert!(
+                x >= sx - 1.0 && y >= sy - 1.0 && x + w <= sx + sw + 1.0 && y + h <= sy + sh + 1.0,
+                "{what}: {:?} out of the safe area {safe:?}",
+                q.rect
+            );
+        }
+    }
+
+    #[test]
+    fn on_every_device_either_way_up_the_hud_fits_its_safe_area_and_nothing_overlaps() {
+        use stickshift_core::Orientation;
+        for device in stickshift_core::DeviceScreen::all() {
+            for orientation in [Orientation::Portrait, Orientation::Landscape] {
+                let what = format!("{} {orientation:?}", device.id);
+                let (mut game, mut h) = as_device(device, orientation);
+                let (w, ht) = h.renderer().surface_size();
+                let [top, right, bottom, left] = h.renderer().safe_area_insets();
+                let safe = [left, top, w as f32 - left - right, ht as f32 - top - bottom];
+
+                // The title: inside the safe area, past its wash; the start
+                // prompt (white, under the sign) clear of the hints (grey).
+                let title = hud_frame(&mut game, &mut h);
+                assert_within_safe(&title[1..], safe, &format!("{what} title"));
+                let hints_top = title
+                    .iter()
+                    .filter(|q| q.color == HUD_HINT_COLOR)
+                    .map(|q| q.rect[1])
+                    .fold(f32::INFINITY, f32::min);
+                let prompt_bottom = title[1..]
+                    .iter()
+                    .filter(|q| q.color == HUD_WHITE)
+                    .map(|q| q.rect[1] + q.rect[3])
+                    .fold(0.0, f32::max);
+                assert!(
+                    prompt_bottom <= hints_top,
+                    "{what}: the prompt ({prompt_bottom}) over the hints ({hints_top})"
+                );
+
+                // Driving, Up held: the score plate and its "×2" sign.
+                let (mut game, mut h) = start((game, h));
+                let _ = past_the_fade(&mut game, &mut h);
+                h.input_mut().press_key(Key::Up);
+                let playing = hud_frame(&mut game, &mut h);
+                h.input_mut().release_key(Key::Up);
+                assert!(
+                    !ink_quads(&game, &playing).is_empty(),
+                    "{what}: the ×2 sign"
+                );
+                assert_within_safe(&playing, safe, &format!("{what} playing"));
+
+                // Game over with a new best: the tallest board.
+                game.state = GameState::GameOver;
+                game.new_best = true;
+                let over = hud_frame(&mut game, &mut h);
+                assert_within_safe(&over[1..], safe, &format!("{what} game over"));
+            }
+        }
+    }
+
+    #[test]
+    fn the_hud_grows_and_shrinks_with_the_window_and_takes_a_devices_tuning() {
+        // Its sizes as laid out on the window it was laid out for; smaller on
+        // a phone, larger on a full screen, within bounds.
+        assert_eq!(hud_scale([800.0, 600.0]), 1.0);
+        assert!((hud_scale([393.0, 852.0]) - (393.0f32 / 600.0).sqrt()).abs() < 1e-6);
+        assert!((hud_scale([1728.0, 1117.0]) - (1117.0f32 / 600.0).sqrt()).abs() < 1e-6);
+        assert_eq!(hud_scale([100.0, 100.0]), HUD_SCALE_RANGE[0]);
+        assert_eq!(hud_scale([8000.0, 8000.0]), HUD_SCALE_RANGE[1]);
+
+        // The score plate's size on two windows, and on one as a tuned device.
+        let plate = |game: CarRunner, size: (u32, u32)| {
+            let (game, mut h) = boot(game);
+            h.renderer_mut().resize_surface(size.0, size.1, 1.0);
+            let (mut game, mut h) = start((game, h));
+            let quads = past_the_fade(&mut game, &mut h);
+            let green = bounds(sign_quads(&game, &quads, HUD_GREEN));
+            green[2] - green[0]
+        };
+        let window = plate(CarRunner::new(), (800, 600));
+        let big = plate(CarRunner::new(), (1600, 1200));
+        assert!(
+            (big / window - 2.0f32.sqrt()).abs() < 0.01,
+            "{window} then {big}"
+        );
+        // And no larger past the most it grows.
+        let huge = plate(CarRunner::new(), (4000, 3000));
+        assert!((huge / window - HUD_SCALE_RANGE[1]).abs() < 0.01, "{huge}");
+        let mini = plate(CarRunner::new(), (375, 812));
+        let tuned = plate(
+            CarRunner::new().with_device(Some("iphone-13-mini")),
+            (375, 812),
+        );
+        let score = HudTuning::for_device(Some("iphone-13-mini")).score;
+        assert!((tuned / mini - score).abs() < 0.01, "{mini} then {tuned}");
+        assert_eq!(HudTuning::for_device(Some("iphone-16")), HudTuning::NONE);
+        assert_eq!(HudTuning::for_device(None), HudTuning::NONE);
+        // Every device tuned is one the engine knows.
+        for (id, _) in crate::config::HUD_DEVICE_TUNING {
+            assert!(stickshift_core::DeviceScreen::find(id).is_some(), "{id}");
+        }
     }
 
     #[test]
