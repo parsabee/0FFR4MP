@@ -1,2 +1,4 @@
 /target
 .DS_Store
+# Movies recorded with --record (when no file is named)
+/recordings/

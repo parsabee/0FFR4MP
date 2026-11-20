@@ -34,6 +34,7 @@ cargo run -p offramp -- --speed 3           # begin each run faster: 1 (the usua
 cargo run -p offramp -- --descent           # begin just short of where the freeway comes down
 cargo run -p offramp -- --ascent            # begin just short of where a road on the ground rises
 cargo run -p offramp -- --seed 42           # drive the road seed 42 lays (each launch prints its own)
+cargo run -p offramp -- --record            # record the run to recordings/offramp-<time>.mp4 (720p)
 ```
 
 The windowed path opens a Metal window. The `--smoke` path boots the same game under
@@ -41,6 +42,17 @@ the engine's headless driver against a `NullRenderer`, simulates 120 frames with
 GPU and no Metal device**, prints `smoke: 120 frames OK`, and exits 0 — so it runs on
 headless CI runners. Headless input is empty after the opening start tap, so the car
 runs straight down the middle lane: a fully deterministic run.
+
+### Recording a run
+
+`--record` records the window, HUD and all, to an H.264 movie for diagnosis: to the file named
+(`--record run.mp4`), or without one to `recordings/offramp-<time>.mp4` (kept out of git).
+`--record-res 480p` makes it 480 high instead of the default 720; it is as wide as the window's
+shape makes it. The movie is finished when the window closes, and the game prints where it went,
+its size, and how many frames it holds (and dropped). Frames are captured on the GPU and encoded by
+the system (AVFoundation), so recording never stalls the game: a frame the encoder is not ready for
+is dropped, and the movie still plays at the game's pace. No sound is recorded. The seed is printed
+too, as always, so `--seed` drives the same road again.
 
 ### Where the assets come from
 
