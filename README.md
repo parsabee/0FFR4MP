@@ -33,6 +33,7 @@ cargo run -p offramp -- --ramp 2-left-oneway # begin just short of an exit: the 
 cargo run -p offramp -- --speed 3           # begin each run faster: 1 (the usual) to 5 (top speed)
 cargo run -p offramp -- --descent           # begin just short of where the freeway comes down
 cargo run -p offramp -- --ascent            # begin just short of where a road on the ground rises
+cargo run -p offramp -- --seed 42           # drive the road seed 42 lays (each launch prints its own)
 ```
 
 The windowed path opens a Metal window. The `--smoke` path boots the same game under
@@ -215,11 +216,11 @@ and `5` the top speed, 45.
 
 ## Road levels
 
-The run starts on level 2, the elevated one-way freeway. Every so often a road on the
-other level crosses it square at an interchange, and the edge lane becomes exit-only, then
-leaves as a ramp that turns a right angle onto the crossing road. Stay in it past the
-crash cushion at the gore's nose and you take it, and the run slows by half. Going
-along a ramp, the car slows to what its turn allows, about 32, however fast the run is.
+The run starts on level 2, the elevated one-way freeway. Every 700 or so units a road on
+the other level crosses it square at an interchange, and the edge lane becomes exit-only,
+then leaves as a ramp that turns a right angle onto the crossing road. Stay in it past the
+crash cushion at the gore's nose and you take it, and the run slows by half. Going along a
+ramp, the car slows to what its turn allows, about 32, however fast the run is.
 
 - **Where an exit goes.** Down from the freeway or up from the ground, an exit on the
   right leads to a two-way road or as likely a one-way one; one on the left only to a
@@ -282,6 +283,10 @@ down to the ground (`--descent --two-way` on a two-way freeway).
 `--ascent` begins one a few seconds short of where a two-way road on the ground splits and
 rises (`--ascent --one-way` on a one-way road): stay in the middle lane to climb with it,
 or take the right one to leave on the ground.
+
+Each launch lays a road of its own, so its first exit and everything after it differ from
+the last; it prints the seed it laid it from (`seed: N`), and `--seed N` drives that road
+again. The `--smoke` oracle keeps to one fixed road.
 
 The names `--ramp` took before (`2-left`, `2-right`, `2w-two-way`, `2w-one-way`, `1-right`,
 `1-left`) still work.

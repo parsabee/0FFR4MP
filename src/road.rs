@@ -66,9 +66,9 @@ use crate::config::{
     CURVE_ANGLE_START_DEG, CURVE_GRIP_SHARE, CURVE_HEADING_LIMIT_DEG, CURVE_RADIUS_START_SCALE,
     CURVE_RAMP_SECONDS, CURVE_SPIRAL_MAX, CURVE_SPIRAL_MIN, CURVE_SPIRAL_SHARE,
     CURVE_START_STRAIGHT, CURVE_STRAIGHT_END, CURVE_STRAIGHT_START, DESCENT_FROM, GRIP, GROUND_Y,
-    GUARDRAIL_DECK_Y, INTERCHANGE_AFTER, INTERCHANGE_BEFORE, INTERCHANGE_FIRST,
-    INTERCHANGE_HEADING_DEG, INTERCHANGE_LEAD, INTERCHANGE_OPEN, INTERCHANGE_OPEN_BLEND,
-    INTERCHANGE_SPACING, SPEED_MAX,
+    GUARDRAIL_DECK_Y, INTERCHANGE_AFTER, INTERCHANGE_BEFORE, INTERCHANGE_BEND_SCALE,
+    INTERCHANGE_FIRST, INTERCHANGE_HEADING_DEG, INTERCHANGE_LEAD, INTERCHANGE_OPEN,
+    INTERCHANGE_OPEN_BLEND, INTERCHANGE_SPACING, SPEED_MAX,
 };
 use crate::rng::{hash_u64, Rng};
 
@@ -800,6 +800,16 @@ impl Road {
         min_radius() * lerp(f64::from(CURVE_RADIUS_START_SCALE), 1.0, u) * lerp(1.0, 1.5, wide)
     }
 
+    /// The radius of the bend into an interchange laid at `u` through the
+    /// session's ramp, `wide` (`0` to `1`) of the way from the narrowest to
+    /// half as wide again: as a curve's ([`Self::curve_radius`]), but only
+    /// [`INTERCHANGE_BEND_SCALE`] as much wider early on, so interchanges can
+    /// come close together.
+    fn bend_radius(u: f64, wide: f64) -> f64 {
+        let lerp = |a: f64, b: f64, t: f64| a + (b - a) * t;
+        min_radius() * lerp(f64::from(INTERCHANGE_BEND_SCALE), 1.0, u) * lerp(1.0, 1.5, wide)
+    }
+
     /// Lay an interchange: a straight lead-in, a bend to
     /// [`INTERCHANGE_HEADING_DEG`] toward its ramps' side, and the straight
     /// through the crossing. Which it is, and on which side, is the next a
@@ -863,7 +873,7 @@ impl Road {
         self.push(0.0, 0.0, f64::from(INTERCHANGE_LEAD));
         self.push_curve(
             target - heading,
-            Self::curve_radius(u, f64::from(rng.next_unit())),
+            Self::bend_radius(u, f64::from(rng.next_unit())),
         );
         self.push(0.0, 0.0, f64::from(INTERCHANGE_BEFORE + INTERCHANGE_AFTER));
         let at = self.end() - f64::from(INTERCHANGE_AFTER);
@@ -951,6 +961,13 @@ impl Road {
             lerp(end_lo, end_hi, unit()),
             u,
         );
+        // But no further than where the next interchange is due: then the
+        // road runs straight on to it, and it comes next.
+        let due = self.next_interchange - self.end();
+        if straight >= due {
+            self.push(0.0, 0.0, due);
+            return;
+        }
         self.push(0.0, 0.0, straight);
 
         // The curve's angle: up to the session's current largest.
@@ -1232,6 +1249,28 @@ mod tests {
         let far = f64::from(INTERCHANGE_OPEN + INTERCHANGE_OPEN_BLEND) + 1.0;
         assert_eq!(road.openness(c.s - far, c.side), 0.0);
         assert!(!road.kept_clear(c.s - far, c.side));
+    }
+
+    #[test]
+    fn interchanges_come_every_700_or_so_and_never_crowd_each_other() {
+        let open = 2.0 * f64::from(INTERCHANGE_OPEN + INTERCHANGE_OPEN_BLEND);
+        for seed in 0..8 {
+            for progress in [0.0, 1.0] {
+                let mut road = Road::new(seed);
+                road.extend_to(40_000.0, progress);
+                let at: Vec<f64> = road.crossings().map(|c| c.s).collect();
+                assert!(at[0] < 1000.0, "the first at {}", at[0]);
+                let gaps: Vec<f64> = at.windows(2).map(|w| w[1] - w[0]).collect();
+                let mean = gaps.iter().sum::<f64>() / gaps.len() as f64;
+                assert!(
+                    (550.0..900.0).contains(&mean),
+                    "seed {seed} at {progress}: one every {mean:.0}"
+                );
+                // Each one's open ground clear of the next's.
+                let closest = gaps.iter().copied().fold(f64::INFINITY, f64::min);
+                assert!(closest > open, "seed {seed}: two {closest:.0} apart");
+            }
+        }
     }
 
     #[test]
