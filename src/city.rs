@@ -87,8 +87,8 @@ pub(crate) fn roadside_building(
         _ => 0.0,
     };
     // Along a stretch of two lanes, in by the lane that is gone.
-    let narrowed = crate::lanes::narrow_side(road, s)
-        .is_some_and(|n| n == if side == 0 { Side::Left } else { Side::Right });
+    let narrowed =
+        crate::lanes::narrowed_on(road, s, if side == 0 { Side::Left } else { Side::Right });
     let nearer = if narrowed {
         crate::config::LANE_WIDTH
     } else {

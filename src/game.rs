@@ -288,7 +288,7 @@ struct LotMeshes {
     /// The interchange pieces drawn from it: the road crossing under it,
     /// and the ramps that leave or join it here. Each a textured mesh (the
     /// asphalt) and a vertex-coloured one (everything else).
-    extras: [Option<Extra>; 3],
+    extras: [Option<Extra>; 5],
     /// The interchange whose entrance ramp is drawn from it, if one is: its
     /// first cars come up the ramp when it streams in.
     entrance: Option<Crossing>,
@@ -624,6 +624,9 @@ enum Piece {
     Crossing,
     /// A ramp.
     Ramp(Ramp),
+    /// One of a two-way road's other carriageway's ramps: the mirror of the
+    /// road's own across its median ([`lanes::mirror_line`]).
+    Mirrored(Ramp),
 }
 
 /// One interchange piece a lot draws: which, of which interchange, its two
@@ -658,6 +661,10 @@ pub(crate) struct RampRider {
     /// The driver it becomes on the road: for a car coming up an entrance,
     /// once it joins; for one going down an exit, if the player takes it too.
     pub(crate) driver: Option<Driver>,
+    /// Whether it is a car of a two-way road's other carriageway, taking its
+    /// exit: the road's exit turned half round about where the median meets
+    /// the crossing road, the mirror of the road's entrance.
+    pub(crate) mirrored: bool,
 }
 
 /// How far down a ramp a car taking it eases onto its centreline.
@@ -676,11 +683,18 @@ impl RampRider {
         let next = lanes::ramp_point(self.ramp, side, self.crossing.kind.above(), self.t + 1.0);
         let settle = (1.0 - (self.t - self.from) / RIDER_SETTLE).max(0.0);
         let x = p.x + f64::from(self.drift) * settle;
-        let plane = lanes::frame(road, &self.crossing, p.u, x);
+        // On the other carriageway, half round about the median at the
+        // crossing road.
+        let (u, x, phi) = match lanes::mirror_line(road, self.crossing.s).filter(|_| self.mirrored)
+        {
+            Some(m) => (-p.u, 2.0 * f64::from(m) - x, p.phi + std::f64::consts::PI),
+            None => (p.u, x, p.phi),
+        };
+        let plane = lanes::frame(road, &self.crossing, u, x);
         let lift = config::PLAYER_Y - config::GUARDRAIL_DECK_Y;
         let position = road.world(plane, p.y + lift);
         let grade = (next.y - p.y).atan();
-        let heading = road.heading(self.crossing.s) + p.phi;
+        let heading = road.heading(self.crossing.s) + phi;
         (
             position,
             Road::rotation(heading) * Quat::from_rotation_x(grade),
@@ -888,29 +902,42 @@ impl CarRunner {
         self
     }
 
-    /// The same game begun on road `level`: `2`, the freeway (as ever), or
-    /// `1`, a road on the ground ([`Road::on_ground`]), two-way if `two_way`.
-    /// The freeway is one-way either way.
+    /// The same game begun on road `level`: `2`, the freeway, or `1`, a road
+    /// on the ground ([`Road::on_ground`]); two-way if `two_way`
+    /// ([`Road::with_median`]).
     pub(crate) fn with_level(mut self, level: u8, two_way: bool) -> Self {
-        if level == 1 {
-            self.road = Road::new(config::SEED).on_ground(two_way);
-        }
+        self.road = Self::road_for(level, two_way);
         self
     }
 
-    /// The same game begun a few seconds short of the first exit of an
-    /// interchange with its ramps on `side`, on road `level`, in that exit's
-    /// lane: on the freeway, an exit down (on the left to a one-way road, on
-    /// the right to a two-way one); on the ground, an exit up, from a two-way
-    /// road on the right or a one-way one on the left. The `--ramp` flag.
-    pub(crate) fn at_ramp(mut self, level: u8, side: crate::road::Side) -> Self {
+    /// The road a session on `level` begins on, two-way if `two_way`.
+    fn road_for(level: u8, two_way: bool) -> Road {
         let road = Road::new(config::SEED);
-        let road = if level == 1 {
-            road.on_ground(side == crate::road::Side::Right)
-        } else {
-            road
+        match (level, two_way) {
+            (1, two_way) => road.on_ground(two_way),
+            (_, true) => road.with_median(),
+            (_, false) => road,
+        }
+    }
+
+    /// The same game begun a few seconds short of the first exit of an
+    /// interchange with its ramps on `side`, on road `level` (two-way if
+    /// `two_way`, whose ramps are on the right), in that exit's lane: on the
+    /// freeway, an exit down (on the left to a one-way road, on the right to
+    /// a two-way one, or `onto` the kind of road given); on the ground, an
+    /// exit up. The `--ramp` flag.
+    pub(crate) fn at_ramp(
+        mut self,
+        level: u8,
+        two_way: bool,
+        side: crate::road::Side,
+        onto: Option<crate::road::Kind>,
+    ) -> Self {
+        let road = Self::road_for(level, two_way).with_first_exit(side);
+        self.road = match onto {
+            Some(kind) => road.with_first_kind(kind),
+            None => road,
         };
-        self.road = road.with_first_exit(side);
         let progress = ramp_progress(self.session_time);
         let exit = loop {
             if let Some(c) = self.road.crossings().next() {
@@ -1232,6 +1259,7 @@ impl CarRunner {
             drift: driver.car.offset - at.x as f32,
             from: t,
             driver: Some(driver),
+            mirrored: false,
         };
         let world = ctx.world_mut();
         let _ = world.remove_one::<Driver>(entity);
@@ -1367,8 +1395,11 @@ impl CarRunner {
         let mut joining = Vec::new();
         for (entity, rider) in riders {
             match rider.ramp {
-                Ramp::Exit => joining.push((entity, rider.pose(&self.road).0, rider)),
-                Ramp::Entrance => {
+                Ramp::Exit if !rider.mirrored => {
+                    joining.push((entity, rider.pose(&self.road).0, rider));
+                }
+                // Coming up its entrance, or leaving the other carriageway.
+                _ => {
                     ctx.scene_mut().despawn(entity);
                 }
             }
@@ -1408,7 +1439,7 @@ impl CarRunner {
                             }
                         }
                     }
-                    Piece::Ramp(_) => {}
+                    Piece::Ramp(_) | Piece::Mirrored(_) => {}
                 }
             }
         }
@@ -1488,6 +1519,49 @@ impl CarRunner {
         self.slowing = (q < 1.0).then_some((from, to, t));
     }
 
+    /// Take the cars coming the other way in their edge lane, past the nose
+    /// of their carriageway's exit (the mirror of the road's entrance), off
+    /// down it ([`RampRider::mirrored`]).
+    fn oncoming_take_exits(&mut self, ctx: &mut EngineCtx) {
+        let road = &self.road;
+        let taking: Vec<(Entity, Crossing, Driver)> = ctx
+            .world()
+            .query::<&Oncoming>()
+            .iter()
+            .filter_map(|(entity, oncoming)| {
+                let driver = &oncoming.driver;
+                let (c, lane) = lanes::oncoming_taking(road, driver.s)?;
+                (driver.lane == lane).then(|| (entity, c, driver.clone()))
+            })
+            .collect();
+        for (entity, crossing, driver) in taking {
+            let Some(m) = lanes::mirror_line(road, crossing.s) else {
+                continue;
+            };
+            let Some(median) = road.two_way(driver.s) else {
+                continue;
+            };
+            // Where it is across the road, and on the exit's ramp turned half
+            // round, how far along.
+            let across = median.sign() as f32 * lanes::far_centre() - driver.car.offset;
+            let t = lanes::along_ramp(-(driver.s - crossing.s));
+            let at = lanes::ramp_point(Ramp::Exit, crossing.side, crossing.kind.above(), t);
+            let rider = RampRider {
+                crossing,
+                ramp: Ramp::Exit,
+                t,
+                speed: driver.speed,
+                drift: (2.0 * f64::from(m) - at.x - f64::from(across)) as f32,
+                from: t,
+                driver: None,
+                mirrored: true,
+            };
+            let world = ctx.world_mut();
+            let _ = world.remove_one::<Oncoming>(entity);
+            let _ = world.insert_one(entity, rider);
+        }
+    }
+
     /// Drive the cars left on the road the player turned off ([`Ghost`]s) on
     /// along it, until they stream out or run past what of it was laid.
     fn drive_ghosts(&mut self, ctx: &mut EngineCtx, dt: f32) {
@@ -1561,9 +1635,11 @@ impl CarRunner {
                     lanes: driver.lanes(),
                 },
                 curvature: -road.curvature(driver.s) as f32,
-                rails: lanes::Rails::default(),
-                joinable: [true; config::LANES],
-                shift: [lanes::Shift::default(); config::LANES],
+                // Its carriageway mirrors the road's own: in its own frame,
+                // the same rails and lanes where it is.
+                rails: lanes::rails(road, driver.s),
+                joinable: lanes::joinable(road, driver.s),
+                shift: lanes::oncoming_shift(road, driver.s),
             });
         }
         // The player, as far as they are concerned: nowhere near, at its speed
@@ -1609,6 +1685,8 @@ impl CarRunner {
         for entity in gone {
             ctx.scene_mut().despawn(entity);
         }
+        // Past the nose of their carriageway's exit, off down it.
+        self.oncoming_take_exits(ctx);
     }
 
     /// Move the sparks' floor to the road's surface where the player is, when
@@ -2214,7 +2292,7 @@ impl CarRunner {
         player_speed: f32,
         priming: bool,
         cx: &mut stickshift_scene::SpawnCtx<'_>,
-    ) -> (Entity, [Option<Extra>; 3]) {
+    ) -> (Entity, [Option<Extra>; 5]) {
         let s = lot as f64 * f64::from(interval);
         let pose = road.pose(s);
         let middle = road.world(pose.at, 0.0);
@@ -2322,6 +2400,9 @@ impl CarRunner {
             let mut pick = Rng::new(crate::rng::hash_u64(key as u64));
             if lot != 0 && pick.next_unit() < config::ONCOMING_CHANCE {
                 let lane = pick.next_below(config::LANES as u32) as usize;
+                // Its carriageway mirrors the road's own: only in a lane open
+                // there.
+                let open = lanes::open(road, s)[lane];
                 let variant = variant_for_slot(key, config::TRAFFIC_CAR_ASSETS.len());
                 let half_width = halves.get(variant).copied().unwrap_or(0.0);
                 let driver = Driver::for_lot(key, s, lane, half_width, player_speed);
@@ -2329,7 +2410,7 @@ impl CarRunner {
                     (other.driver.car.offset - driver.car.offset).abs() > config::LANE_WIDTH * 0.75
                         || (other.driver.s - s).abs() > f64::from(config::TRAFFIC_SPAWN_GAP)
                 });
-                if room {
+                if room && open {
                     let oncoming = Oncoming { driver };
                     let (position, rotation) = oncoming.pose(road, median);
                     let handle = cx
@@ -2372,6 +2453,7 @@ impl CarRunner {
                     drift: 0.0,
                     from: 0.0,
                     driver: Some(driver),
+                    mirrored: false,
                 };
                 let (position, rotation) = rider.pose(road);
                 let handle = cx
@@ -2425,16 +2507,17 @@ impl CarRunner {
                     continue;
                 }
                 let sign: f64 = if side == 0 { -1.0 } else { 1.0 };
-                let median = road.two_way(s).is_some_and(|m| m.sign() == sign);
-                // In a stretch of two lanes, in by the lane that is gone.
-                let narrowed = lanes::narrow_side(road, s).is_some_and(|n| n.sign() == sign);
-                let out = if median {
-                    lanes::far_centre()
-                } else if narrowed {
-                    -config::LANE_WIDTH
+                let side = if side == 0 {
+                    crate::road::Side::Left
                 } else {
-                    0.0
+                    crate::road::Side::Right
                 };
+                let median = road.two_way(s) == Some(side);
+                // In a stretch of two lanes, in by the lane that is gone (on a
+                // two-way road's median side, mirroring its own).
+                let narrowed = lanes::narrowed_on(road, s, side);
+                let out = if median { lanes::far_centre() } else { 0.0 }
+                    - if narrowed { config::LANE_WIDTH } else { 0.0 };
                 let across = sign * f64::from(out + config::WALL_X);
                 let wall = cx.world.spawn((
                     TransformComponent::new(Transform {
@@ -2489,11 +2572,18 @@ impl CarRunner {
             // carriageway's outer edge reaching in over it.
             let poles = if lanes::two_way(road, s).is_some_and(|m| m.sign() == median_sign(median))
             {
-                vec![
+                let mut poles = vec![
                     (sign * lanes::median_x(), inward),
                     (sign * lanes::median_x(), inward * half_turn),
-                    (sign * (lanes::far_centre() + config::STREETLIGHT_X), inward),
-                ]
+                ];
+                // The other carriageway's outer lamps mirror the road's own:
+                // none by its ramps, nor along a stretch of two lanes.
+                let mirrored =
+                    road.crossing_near(s, reach).is_some() || lanes::narrow_side(road, s).is_some();
+                if !mirrored {
+                    poles.push((sign * (lanes::far_centre() + config::STREETLIGHT_X), inward));
+                }
+                poles
             } else {
                 // None along a stretch of two lanes' near side: the road is
                 // narrow enough there to light from the median.
@@ -2574,18 +2664,28 @@ impl CarRunner {
                 if holds(c.s) {
                     built.push((Piece::Crossing, c.index, crossing_geometry(piece, c, None)));
                 }
-                if holds(exit) && c.kind.has_exit() {
-                    let ramp = Ramp::Exit;
-                    built.push((Piece::Ramp(ramp), c.index, ramp_geometry(piece, c, ramp)));
-                }
-                if holds(entrance) && c.kind.has_entrance() {
-                    let ramp = Ramp::Entrance;
-                    built.push((Piece::Ramp(ramp), c.index, ramp_geometry(piece, c, ramp)));
-                    entrance_here = Some(*c);
+                // A two-way road's other carriageway has the mirror of each.
+                let mirrored = lanes::mirror_line(&self.road, c.s).is_some();
+                for (ramp, at, there) in [
+                    (Ramp::Exit, exit, c.kind.has_exit()),
+                    (Ramp::Entrance, entrance, c.kind.has_entrance()),
+                ] {
+                    if !holds(at) || !there {
+                        continue;
+                    }
+                    let geometry = ramp_geometry(piece, c, ramp, false);
+                    built.push((Piece::Ramp(ramp), c.index, geometry));
+                    if mirrored {
+                        let geometry = ramp_geometry(piece, c, ramp, true);
+                        built.push((Piece::Mirrored(ramp), c.index, geometry));
+                    }
+                    if ramp == Ramp::Entrance {
+                        entrance_here = Some(*c);
+                    }
                 }
             }
             let renderer = ctx.renderer();
-            let mut extras = [None; 3];
+            let mut extras = [None; 5];
             for (slot, (piece, crossing, (asphalt, concrete))) in extras.iter_mut().zip(built) {
                 *slot = Some(Extra {
                     piece,
@@ -4290,9 +4390,74 @@ mod tests {
 
     #[test]
     fn begun_on_the_ground_the_road_is_two_way_with_oncoming_traffic_and_median_lamps() {
-        let (mut game, mut h) = start(CarRunner::new().with_level(1, true));
         let down = lanes::crossing_y() - config::GUARDRAIL_DECK_Y;
-        assert!((game.road.rise(game.s) - down).abs() < 1e-6, "a level down");
+        two_way_road_has_oncoming_traffic_and_median_lamps(1, down);
+    }
+
+    #[test]
+    fn the_traffic_coming_the_other_way_leaves_by_the_mirrored_exits() {
+        // On a two-way road, the cars beyond the median keep out of their
+        // carriageway's edge lane where it is gone, the mirror of the road's
+        // own, and those in it take the mirrored exit off down its ramp.
+        for level in [2, 1] {
+            let (mut game, mut h) = start(CarRunner::new().with_level(level, true));
+            let mut pilot = Autopilot::new();
+            let mut took = 0;
+            // On past the first interchange with an entrance (whose mirror
+            // is their exit).
+            let mut past = false;
+            for _ in 0..60 * 400 {
+                past = past
+                    || game
+                        .road
+                        .crossings()
+                        .any(|c| c.kind.has_entrance() && game.s > c.s + 100.0);
+                if past {
+                    break;
+                }
+                take_the_wheel(&game, &mut h, &mut pilot);
+                h.run(&mut game, 1);
+                for (_, oncoming) in h.world().query::<&Oncoming>().iter() {
+                    let d = &oncoming.driver;
+                    if lanes::narrow_side(&game.road, d.s).is_some() {
+                        assert_ne!(
+                            d.lane,
+                            config::LANES - 1,
+                            "level {level}: coming the other way in a lane gone at {}",
+                            d.s
+                        );
+                    }
+                }
+                took = took.max(
+                    h.world()
+                        .query::<&RampRider>()
+                        .iter()
+                        .filter(|(_, r)| r.mirrored)
+                        .count(),
+                );
+                if game.road.taken().is_some() {
+                    break;
+                }
+            }
+            assert!(past, "level {level}: never got past an entrance");
+            assert!(took > 0, "level {level}: no one took a mirrored exit");
+        }
+    }
+
+    #[test]
+    fn begun_on_a_two_way_freeway_it_has_oncoming_traffic_and_median_lamps_up_there_too() {
+        two_way_road_has_oncoming_traffic_and_median_lamps(2, 0.0);
+    }
+
+    /// Begun on a two-way road on `level`, `rise` from the freeway's level:
+    /// the traffic beyond the median comes the other way, on the other
+    /// carriageway, and the lamps in the median carry one arm over each.
+    fn two_way_road_has_oncoming_traffic_and_median_lamps(level: u8, rise: f32) {
+        let (mut game, mut h) = start(CarRunner::new().with_level(level, true));
+        assert!(
+            (game.road.rise(game.s) - rise).abs() < 1e-6,
+            "on level {level}"
+        );
         assert!(game.road.two_way(game.s).is_some());
         let mut pilot = Autopilot::new();
         let mut seen: Vec<(Entity, f64)> = Vec::new();
@@ -4356,16 +4521,31 @@ mod tests {
         }
     }
 
+    /// Every exit `--ramp` begins at: the level, whether the road is two-way,
+    /// the side its ramp is on, the kind of road it is asked to lead onto,
+    /// and the kind of interchange it is.
+    fn ramp_starts() -> [(
+        u8,
+        bool,
+        crate::road::Side,
+        Option<crate::road::Kind>,
+        crate::road::Kind,
+    ); 6] {
+        use crate::road::{Kind, Side};
+        [
+            (2, false, Side::Left, None, Kind::BelowExit),
+            (2, false, Side::Right, None, Kind::Below),
+            (2, true, Side::Right, Some(Kind::Below), Kind::Below),
+            (2, true, Side::Right, Some(Kind::BelowExit), Kind::BelowExit),
+            (1, true, Side::Right, None, Kind::AboveExit),
+            (1, false, Side::Left, None, Kind::AboveExit),
+        ]
+    }
+
     #[test]
     fn begun_at_a_ramp_hands_off_the_car_takes_it() {
-        use crate::road::{Kind, Side};
-        for (level, side, kind) in [
-            (2, Side::Left, Kind::BelowExit),
-            (2, Side::Right, Kind::Below),
-            (1, Side::Right, Kind::AboveExit),
-            (1, Side::Left, Kind::AboveExit),
-        ] {
-            let game = CarRunner::new().at_ramp(level, side);
+        for (level, two_way, side, onto, kind) in ramp_starts() {
+            let game = CarRunner::new().at_ramp(level, two_way, side, onto);
             let exit = *game.road.crossings().next().expect("an exit ahead");
             assert_eq!((exit.side, exit.kind), (side, kind));
             // A few seconds short of its exit-only lane, in its lane.
@@ -4402,7 +4582,7 @@ mod tests {
         use crate::road::Side;
         for speed in [config::SPEED, config::SPEED_MAX] {
             let game = CarRunner::new()
-                .at_ramp(1, Side::Right)
+                .at_ramp(1, true, Side::Right, None)
                 .with_start_speed(speed);
             let (mut game, mut h) = start(game);
             // Hands off, into the ramp's turn.
@@ -4445,15 +4625,9 @@ mod tests {
 
     #[test]
     fn even_at_top_speed_the_car_slows_for_a_ramp_and_takes_it() {
-        use crate::road::Side;
-        for (level, side) in [
-            (2, Side::Left),
-            (2, Side::Right),
-            (1, Side::Right),
-            (1, Side::Left),
-        ] {
+        for (level, two_way, side, onto, _) in ramp_starts() {
             let game = CarRunner::new()
-                .at_ramp(level, side)
+                .at_ramp(level, two_way, side, onto)
                 .with_start_speed(config::SPEED_MAX);
             let (mut game, mut h) = start(game);
             let mut fastest_on_it = 0.0f32;
@@ -4493,9 +4667,8 @@ mod tests {
 
     #[test]
     fn taking_an_exit_the_camera_turns_with_the_car_and_the_ramp_stays_drawn() {
-        use crate::road::Side;
-        for (level, side) in [(1, Side::Right), (2, Side::Left), (2, Side::Right)] {
-            let (mut game, mut h) = start(CarRunner::new().at_ramp(level, side));
+        for (level, two_way, side, onto, _) in ramp_starts() {
+            let (mut game, mut h) = start(CarRunner::new().at_ramp(level, two_way, side, onto));
             let exit = *game.road.crossings().next().expect("an exit ahead");
             let mut last = game.camera_heading();
             let mut after = 0;

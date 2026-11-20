@@ -666,6 +666,23 @@ pub(crate) fn two_way(road: &Road, s: f64) -> Option<Side> {
     road.two_way(s)
 }
 
+/// Where across the road at `s` a two-way road's median runs, if it is
+/// two-way there. Its other carriageway is the mirror of its own across that
+/// line: lanes narrowing and coming back, ramps leaving and joining, as its
+/// own do. (The mirror of its exit is where the traffic coming the other way
+/// joins it, and of its entrance, where that traffic leaves.)
+pub(crate) fn mirror_line(road: &Road, s: f64) -> Option<f32> {
+    two_way(road, s).map(|side| side.sign() as f32 * median_x())
+}
+
+/// Whether the road at `s` is in by a lane on `side` ([`narrow_side`]): its
+/// own edge lane gone, or on a two-way road's median side, its other
+/// carriageway's, the mirror of its own.
+pub(crate) fn narrowed_on(road: &Road, s: f64, side: Side) -> bool {
+    let narrow = narrow_side(road, s);
+    narrow == Some(side) || (two_way(road, s) == Some(side) && narrow == Some(side.other()))
+}
+
 /// How far out from the centreline a two-way road's median barrier stands: as
 /// far as its guardrail on the other side, so the gap from the yellow line to
 /// either is the same.
@@ -947,6 +964,34 @@ pub(crate) fn lane_heading(road: &Road, s: f64, offset: f32) -> f64 {
     let line = 0.5 * f64::from(LANE_WIDTH);
     let into = ((f64::from(offset) * sign - line) / (p.x - line)).clamp(0.0, 1.0);
     into * sign * p.phi
+}
+
+/// Where each lane's line runs at `s` for the traffic coming the other way
+/// on a two-way road's other carriageway, in its own frame (its right
+/// toward that carriageway's outer edge): where it leaves by the mirror of
+/// the road's entrance, the lane it leaves from runs out along that ramp.
+pub(crate) fn oncoming_shift(road: &Road, s: f64) -> [Shift; LANES] {
+    let mut shift = [Shift::default(); LANES];
+    if let Some((c, u, Part::Joining(_))) = here(road, s) {
+        // Driving back down the road, out along the entrance's ramp the way
+        // a car comes up it.
+        let p = shape().at_u(-u);
+        shift[edge_lane(c.side)] = Shift {
+            by: p.x as f32 - LANE_WIDTH,
+            slope: p.phi.tan() as f32,
+        };
+    }
+    shift
+}
+
+/// The exit a car coming the other way on a two-way road's other
+/// carriageway, in its edge lane at `s`, has just taken, and that lane: the
+/// mirror of the road's entrance, past its gore's nose (from its side) by
+/// less than [`TAKING`].
+pub(crate) fn oncoming_taking(road: &Road, s: f64) -> Option<(Crossing, usize)> {
+    let nose = -shape().nose_u();
+    let (c, u) = around(road, s)?;
+    (c.kind.has_entrance() && (nose - TAKING..=nose).contains(&u)).then(|| (c, edge_lane(c.side)))
 }
 
 /// How far along an exit's ramp a car in its lane `u` along the road from
@@ -1502,6 +1547,104 @@ mod tests {
             .find(|k| k.s > left)
             .expect("an interchange ahead");
         assert_eq!(next.kind, Kind::AboveExit, "an exit up from the ground");
+    }
+
+    #[test]
+    fn a_two_way_freeway_exits_on_the_right_to_two_way_and_one_way_roads() {
+        let mut road = Road::new(SEED).with_median();
+        road.extend_to(40000.0, 0.5);
+        assert_eq!(road.two_way(100.0), Some(Side::Left));
+        assert!((road.rise(100.0)).abs() < 1e-6, "up on the freeway's level");
+        let crossings: Vec<Crossing> = road.crossings().copied().collect();
+        // All on the right: to a two-way road below with an entrance back
+        // up, or to a one-way one, its entrance at the next interchange.
+        for (i, c) in crossings.iter().enumerate() {
+            assert_eq!(
+                c.side,
+                Side::Right,
+                "a two-way road's ramps are on the right"
+            );
+            match c.kind {
+                Kind::Below => {}
+                Kind::BelowExit => {
+                    if let Some(next) = crossings.get(i + 1) {
+                        assert_eq!(next.kind, Kind::BelowEntrance);
+                    }
+                }
+                Kind::BelowEntrance => assert_eq!(crossings[i - 1].kind, Kind::BelowExit),
+                other => panic!("{other:?} on the freeway"),
+            }
+        }
+        for kind in [Kind::Below, Kind::BelowExit] {
+            assert!(crossings.iter().any(|c| c.kind == kind), "no {kind:?}");
+        }
+        // Its median as on the ground, and two lanes on the right between an
+        // exit to a one-way road and its entrance.
+        assert!((rails(&road, 100.0).left + (median_x() - 0.3)).abs() < 1e-6);
+        let i = crossings
+            .iter()
+            .position(|c| c.kind == Kind::BelowExit)
+            .expect("an exit to a one-way road");
+        let between = 0.5 * (crossings[i].s + crossings[i + 1].s);
+        assert_eq!(narrow_side(&road, between), Some(Side::Right));
+        // Taken, it goes down onto a one-way road: no median past it.
+        let exit = crossings[i];
+        let left = exit.s + shape().diverge();
+        take_exit(&mut road, &exit);
+        road.extend_to(left + 3000.0, 0.5);
+        assert!(
+            road.two_way(left - 10.0).is_some(),
+            "two-way up to the ramp"
+        );
+        assert_eq!(
+            road.two_way(left + shape().length + 10.0),
+            None,
+            "one-way below"
+        );
+    }
+
+    #[test]
+    fn a_two_way_roads_other_carriageway_mirrors_its_own_through_an_interchange() {
+        for road in [
+            Road::new(SEED).with_median(),
+            Road::new(SEED).on_ground(true),
+        ] {
+            let mut road = road;
+            road.extend_to(6000.0, 0.5);
+            let c = *road.crossings().next().expect("an interchange");
+            let m = mirror_line(&road, c.s).expect("two-way");
+            assert_eq!(m, -median_x(), "its median on the left");
+            let (diverge, _) = span(&c);
+            let shape = shape();
+            // Narrowed on the median side wherever it is on the ramps' side.
+            let mut s = diverge - 50.0;
+            while s < c.s - diverge + 50.0 {
+                assert_eq!(
+                    narrowed_on(&road, s, Side::Left),
+                    narrowed_on(&road, s, Side::Right),
+                    "at {s}"
+                );
+                s += 2.0;
+            }
+            // The traffic coming the other way leaves by the mirror of the
+            // entrance: its edge lane runs out along it, and past its nose (from
+            // its side, before the crossing's) it has taken it.
+            let lane = edge_lane(c.side);
+            if c.kind.has_entrance() {
+                let leaving = c.s - shape.diverge() - 5.0;
+                assert!(oncoming_shift(&road, leaving)[lane].by > 0.0);
+                let nose = c.s - shape.nose_u();
+                assert!(oncoming_taking(&road, nose + 0.5).is_none());
+                assert_eq!(
+                    oncoming_taking(&road, nose - 0.5).map(|(_, l)| l),
+                    Some(lane)
+                );
+            }
+            assert_eq!(oncoming_shift(&road, c.s), [Shift::default(); LANES]);
+        }
+        // A one-way road mirrors nothing.
+        let road = Road::new(SEED);
+        assert_eq!(mirror_line(&road, 100.0), None);
     }
 
     #[test]
