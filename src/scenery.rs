@@ -264,11 +264,12 @@ pub(crate) fn deck_geometry(lot: Lot<'_>) -> Geometry {
 
 /// The surface height of the road's deck at `s`: the freeway's, moved by
 /// however far the road has climbed or dropped there, and a hair higher on a
-/// ramp taken, whose start overlaps the deck of the road it left.
+/// ramp taken ([`TAKEN_LIFT`]), whose start overlaps the deck of the road it
+/// left, and all of it the deck the ramp was drawn with before it was taken.
 fn deck_y(road: &Road, s: f64) -> f32 {
     let lift = road.taken().map_or(0.0, |t| {
         if s >= t.s && s < t.s + t.length {
-            0.012
+            TAKEN_LIFT
         } else {
             0.0
         }
@@ -388,6 +389,14 @@ const PAINT_YELLOW: [f32; 3] = [0.79, 0.46, 0.012];
 const LINE_WIDTH: f32 = 0.14;
 /// How far above its surface a road's paint lies, so the two never fight.
 const PAINT_LIFT: f32 = 0.01;
+
+/// How far a ramp's deck stands above the road's it leaves ([`ramp_geometry`]).
+const RAMP_LIFT: f32 = 0.012;
+/// How far a ramp taken's deck stands above the road's it left: over the deck
+/// the ramp was drawn with before ([`RAMP_LIFT`]), which stays until it
+/// streams out behind, and under that one's paint, its own above both.
+const TAKEN_LIFT: f32 = 0.018;
+const _: () = assert!(RAMP_LIFT < TAKEN_LIFT && TAKEN_LIFT < RAMP_LIFT + PAINT_LIFT);
 
 /// A guardrail's two horizontal rails `half_len` either side of `centre`
 /// (its `y` ignored), standing on a deck at `base`, along heading `heading`.
@@ -789,16 +798,14 @@ pub(crate) fn crossing_geometry(
     let merge = shape.at(shape.landed(false)).x;
     let narrow = half - f64::from(LANE_WIDTH);
     let beside = beside_ramp(crossing, centres[0]);
-    let merging = merging_ramp(crossing);
     let outer_edge = |x: f64| {
         if above {
             return deck_edge(&beside, sign * x, joined, half);
         }
-        let xs = sign * x;
-        if xs >= joined {
+        // Three lanes wide from the gore's nose, the ramp's own deck carrying
+        // on from its edge ([`lanes::ramp_inside`]).
+        if sign * x >= merge {
             half
-        } else if xs >= merge {
-            along_polyline(&merging, xs).max(narrow)
         } else {
             narrow
         }
@@ -1133,44 +1140,6 @@ fn deck_edge(beside: &[(f64, f64)], xs: f64, joined: f64, half: f64) -> f64 {
     (a.1 + (b.1 - a.1) * f).clamp(lanes::BESIDE_RAMP, half)
 }
 
-/// Where the ramp down to a crossing road below merges into its carriageway,
-/// from the nose of the gore where they meet to where it joins as its outer
-/// lane: how far out from the carriageway's centre the ramp's lane's centre
-/// is, every unit along the ramp, by how far out along the crossing road it
-/// is on the ramps' side, in order out. Nothing for a road above.
-fn merging_ramp(crossing: &Crossing) -> Vec<(f64, f64)> {
-    if crossing.kind.above() {
-        return Vec::new();
-    }
-    let shape = lanes::shape();
-    let end = shape.centre(shape.length);
-    let from = shape.landed(false);
-    let steps = (shape.length - from).ceil() as u32;
-    (0..=steps)
-        .map(|i| {
-            let p = shape.at((from + f64::from(i)).min(shape.length));
-            (p.x, end.u - p.u)
-        })
-        .collect()
-}
-
-/// The value `xs` along a polyline of `(along, value)` points in order
-/// along: its ends' values beyond them.
-fn along_polyline(points: &[(f64, f64)], xs: f64) -> f64 {
-    let Some(first) = points.first() else {
-        return 0.0;
-    };
-    if points.len() == 1 || xs <= first.0 {
-        return first.1;
-    }
-    let i = points
-        .partition_point(|p| p.0 <= xs)
-        .clamp(1, points.len() - 1);
-    let (a, b) = (points[i - 1], points[i]);
-    let f = ((xs - a.0) / (b.0 - a.0).max(1e-9)).clamp(0.0, 1.0);
-    a.1 + (b.1 - a.1) * f
-}
-
 /// Where the ramp of a crossing road above runs beside its carriageway,
 /// centred `centre` across from the interchange: how far out from that centre
 /// the ramp's deck's inner edge is, every unit along the ramp, by how far out
@@ -1247,18 +1216,39 @@ pub(crate) fn ramp_geometry(lot: Lot<'_>, crossing: &Crossing, ramp: Ramp) -> (G
     };
     let inner_rail = |t: f64| f64::from(lanes::ramp_inside(te(t), above).1);
     let up = [0.0, 1.0, 0.0];
-    let lift = 0.012;
+    let lift = RAMP_LIFT;
 
     let mut deck = (Vec::new(), Vec::new());
     let mut colored = (Vec::new(), Vec::new());
+    // Its rows along it, a unit apart, and where its deck's inner edge stops
+    // meeting a road's deck and runs clear of it (or the other way about), a
+    // row each side of the change: then its deck changes width square across
+    // the road, where the road's does at the gore's nose. Each row as the
+    // `t` it stands at and the `t` its deck's width is taken at.
     let steps = shape.length.ceil() as u32;
-    let ts: Vec<f64> = (0..=steps)
-        .map(|i| (f64::from(i)).min(shape.length))
-        .collect();
-    for &t in &ts {
+    let mut changes = vec![shape.meets];
+    if !above {
+        changes.push(shape.length - shape.meets);
+    }
+    // Along this ramp, which an entrance runs the other way.
+    let mut changes: Vec<f64> = changes.into_iter().map(te).collect();
+    changes.sort_by(f64::total_cmp);
+    let mut rows: Vec<(f64, f64)> = Vec::new();
+    for i in 0..=steps {
+        let t = f64::from(i).min(shape.length);
+        if let Some(&(last, _)) = rows.last() {
+            for &at in changes.iter().filter(|at| last < **at && t > **at) {
+                rows.push((at, at - 1e-6));
+                rows.push((at, at + 1e-6));
+            }
+        }
+        rows.push((t, t));
+    }
+    let ts: Vec<f64> = rows.iter().map(|&(t, _)| t).collect();
+    for &(t, look) in &rows {
         let p = lanes::ramp_point(ramp, side, above, t);
         let right = p.right();
-        let (left_edge, right_edge) = edges(t);
+        let (left_edge, right_edge) = edges(look);
         let v = (t / f64::from(ROAD_MARKING_PERIOD)) as f32;
         for edge in [left_edge, right_edge] {
             let (u, x) = (p.u + right.x * edge, p.x + right.y * edge);
@@ -1266,7 +1256,7 @@ pub(crate) fn ramp_geometry(lot: Lot<'_>, crossing: &Crossing, ramp: Ramp) -> (G
             push_textured(&mut deck.0, at(u, x, p.y + lift), up, tex);
         }
     }
-    for r in 0..steps {
+    for r in 0..rows.len() as u32 - 1 {
         let (bl, br, fl, fr) = (2 * r, 2 * r + 1, 2 * r + 2, 2 * r + 3);
         deck.1.extend_from_slice(&[bl, br, fr, bl, fr, fl]);
     }
@@ -1293,6 +1283,9 @@ pub(crate) fn ramp_geometry(lot: Lot<'_>, crossing: &Crossing, ramp: Ramp) -> (G
     let painted = if above { joins } else { shape.length - 3.0 };
     for pair in ts.windows(2) {
         let (a, b) = (pair[0], pair[1]);
+        if b - a < 1e-9 {
+            continue;
+        }
         let mid = 0.5 * (a + b);
         let p = lanes::ramp_point(ramp, side, above, mid);
         let (ea, eb, em) = (te(a), te(b), te(mid));
@@ -1601,10 +1594,10 @@ mod tests {
     fn a_ramp_down_lands_before_the_gore_where_it_meets_the_road_below() {
         let shape = lanes::shape();
         let at = shape.landed(false);
-        for (side, ramp, kind) in [
-            (Side::Right, Ramp::Exit, Kind::BelowExit),
-            (Side::Left, Ramp::Exit, Kind::BelowExit),
-            (Side::Right, Ramp::Entrance, Kind::BelowEntrance),
+        for (side, ramp) in [
+            (Side::Right, Ramp::Exit),
+            (Side::Left, Ramp::Exit),
+            (Side::Right, Ramp::Entrance),
         ] {
             let t = if ramp == Ramp::Exit {
                 at
@@ -1624,19 +1617,28 @@ mod tests {
                 (gap - f64::from(crate::config::GORE_GAP)).abs() < 0.3,
                 "{gap}"
             );
-            // The road paved out to the ramp's lane from there to where it
-            // joins as the road's outer lane.
-            let crossing = Crossing {
-                index: 0,
-                s: 0.0,
-                side,
-                kind,
-            };
-            let merging = merging_ramp(&crossing);
-            let (merge, joined) = (shape.at(at).x, shape.at(shape.length).x);
-            assert!((along_polyline(&merging, merge) - out).abs() < 0.1);
-            let lane = along_polyline(&merging, joined);
-            assert!((lane - f64::from(LANE_WIDTH)).abs() < 0.05, "{lane}");
+            // Along it the road below is three lanes wide from there (two
+            // before), and the ramp's deck meets its edge, never over it,
+            // until none of it is left where it is the road's outer lane.
+            let (merge, end_u) = (shape.at(at).x, shape.centre(shape.length).u);
+            let mut t = at - 5.0;
+            while t <= shape.length {
+                let p = shape.at(t);
+                let inside = f64::from(lanes::ramp_inside(t, false).0);
+                let x = p.x - inside * p.phi.cos();
+                let out = end_u - p.u - inside * p.phi.sin();
+                let road = if x >= merge {
+                    0.5 * ROAD_WIDTH
+                } else {
+                    0.5 * ROAD_WIDTH - LANE_WIDTH
+                };
+                assert!(
+                    out >= f64::from(road) - 1e-6,
+                    "over the road below at {t}: {out}"
+                );
+                t += 0.25;
+            }
+            assert_eq!(lanes::ramp_inside(shape.length, false).0, -RAMP_HALF);
         }
     }
 

@@ -264,6 +264,9 @@ pub(crate) struct CarRunner {
     /// cleared from around the car, as a replay's is, and from that lane up to
     /// the nose, so the way to the ramp is open.
     ramp_start: Option<(usize, f64)>,
+    /// The interchange whose exit the player just took, its ramp as it was
+    /// drawn kept until the road taken's lots stream in over it.
+    kept_ramp: Option<u64>,
 }
 
 /// The meshes built for one lot of road: its deck and its guardrails, and,
@@ -854,6 +857,7 @@ impl CarRunner {
             tyre_rates: (0.0, 0.0),
             day: DayClock::new(TimeOfDay::Cycle),
             ramp_start: None,
+            kept_ramp: None,
         }
     }
 
@@ -1242,14 +1246,17 @@ impl CarRunner {
     ///
     /// The road left stays in the world as it was until it streams out: its
     /// lots ahead, the cars on it (which drive on along it as [`Ghost`]s), its
-    /// ground. Of the interchange, the exit's own ramp goes (the road taken
-    /// draws it now), the cars coming up its entrance go, the cars going down
-    /// its exit become the road taken's traffic, and the crossing road is cut
-    /// where the road taken carries it on. The lots built ahead are laid
+    /// ground. Of the interchange, the exit's own ramp stays until the road
+    /// taken's lots stream in (for the stretch already streamed, a moment
+    /// later), so none of it goes missing meanwhile ([`Self::kept_ramp`]),
+    /// the cars coming up its entrance go, the cars going down its exit
+    /// become the road taken's traffic, and the crossing road is cut where the
+    /// road taken carries it on. The lots built ahead are laid
     /// again along the road taken, and the run's speed eases off by half
     /// ([`Self::ease_off`]).
     fn take_exit(&mut self, ctx: &mut EngineCtx, crossing: Crossing) {
         let interval = f64::from(ctx.scene().config().spawn_interval);
+        self.kept_ramp = Some(crossing.index);
         let shape = lanes::shape();
 
         // The cars following the exit's ramp off the road in its lane go with
@@ -1340,17 +1347,7 @@ impl CarRunner {
                             }
                         }
                     }
-                    Piece::Ramp(Ramp::Exit) => {
-                        if let Some((a, b)) = extra.entities {
-                            ctx.scene_mut().despawn(a);
-                            ctx.scene_mut().despawn(b);
-                        }
-                        let renderer = ctx.renderer();
-                        renderer.destroy_mesh(extra.meshes.0);
-                        renderer.destroy_mesh(extra.meshes.1);
-                        *slot = None;
-                    }
-                    Piece::Ramp(Ramp::Entrance) => {}
+                    Piece::Ramp(_) => {}
                 }
             }
         }
@@ -2041,6 +2038,29 @@ impl CarRunner {
     /// so the scene's (private) spawn frontier stays valid and the road ahead is
     /// unbroken. In a curve the car comes back on the centreline pointing down
     /// the road, and has to steer from there. Fully deterministic: no PRNG reseed, no wall-clock read.
+    /// Take the exit's ramp of the interchange `index` out of the lots that
+    /// drew it: its entities and meshes.
+    fn drop_exit_ramp(&mut self, ctx: &mut EngineCtx, index: u64) {
+        for lot in self.live.iter_mut() {
+            for slot in lot.extras.iter_mut() {
+                let Some(extra) = slot else {
+                    continue;
+                };
+                if extra.crossing != index || extra.piece != Piece::Ramp(Ramp::Exit) {
+                    continue;
+                }
+                if let Some((a, b)) = extra.entities {
+                    ctx.scene_mut().despawn(a);
+                    ctx.scene_mut().despawn(b);
+                }
+                let renderer = ctx.renderer();
+                renderer.destroy_mesh(extra.meshes.0);
+                renderer.destroy_mesh(extra.meshes.1);
+                *slot = None;
+            }
+        }
+    }
+
     /// Clear the traffic within a window around the player, so the lane it
     /// starts in is safe, and any car wrecked in a crash. Obstacles are the
     /// streamed entities with the `Obstacle` marker; despawn removes the ECS
@@ -2068,10 +2088,7 @@ impl CarRunner {
         self.car = CarState::default();
         self.place_player(ctx);
         // The camera left drifting by the crash comes straight back behind the car.
-        let (at, forward) = (
-            self.player_position(),
-            Road::forward(self.road.heading(self.s)),
-        );
+        let (at, forward) = (self.player_position(), Road::forward(self.camera_heading()));
         let (position, target) = (
             self.chase.desired_position(at, forward),
             self.chase.desired_target(at),
@@ -2582,6 +2599,7 @@ impl CarRunner {
     /// with the meshes [`Self::prepare_road`] built for it, then free the
     /// meshes of the lots the scene has despawned.
     fn stream_road(&mut self, ctx: &mut EngineCtx, priming: bool) {
+        let first = self.next_lot;
         self.prepare_road(ctx);
         let focus = self.player_position();
         let interval = ctx.scene().config().spawn_interval;
@@ -2612,6 +2630,15 @@ impl CarRunner {
                 *next_lot += 1;
             }
         });
+
+        // Once the road taken's lots stream in (all of them up to the
+        // streaming edge at once), the exit's ramp as it was drawn goes: they
+        // draw it now.
+        if self.next_lot != first {
+            if let Some(index) = self.kept_ramp.take() {
+                self.drop_exit_ramp(ctx, index);
+            }
+        }
 
         // A lot's deck and guardrails stand at its middle on the centreline,
         // so they despawn together. Lots of a road the player left despawn
@@ -2650,9 +2677,16 @@ impl CarRunner {
     /// change turns the car in the frame and leaves the view still, and
     /// through a curve the view turns with the road.
     fn follow_camera(&self, ctx: &mut EngineCtx, dt: f32) {
-        let forward = Road::forward(self.road.heading(self.s));
+        let forward = Road::forward(self.camera_heading());
         let at = self.player_position();
         self.chase.follow(ctx.camera_mut(), at, forward, dt);
+    }
+
+    /// The way the chase camera looks: down the road, or where an exit's ramp
+    /// is leaving it and the car is going off along its lane, down that
+    /// ([`lanes::lane_heading`]).
+    fn camera_heading(&self) -> f64 {
+        self.road.heading(self.s) + lanes::lane_heading(&self.road, self.s, self.car.offset)
     }
 
     /// The streamed obstacles the player touches at `speed`, and how
@@ -4292,6 +4326,55 @@ mod tests {
             );
             let taken = game.road.taken().expect("it took the exit");
             assert_eq!(taken.side, side);
+        }
+    }
+
+    #[test]
+    fn taking_an_exit_the_camera_turns_with_the_car_and_the_ramp_stays_drawn() {
+        use crate::road::Side;
+        for (level, side) in [(1, Side::Right), (2, Side::Left), (2, Side::Right)] {
+            let (mut game, mut h) = start(CarRunner::new().at_ramp(level, side));
+            let exit = *game.road.crossings().next().expect("an exit ahead");
+            let mut last = game.camera_heading();
+            let mut after = 0;
+            while after < 60 && game.state == GameState::Playing {
+                let was = game.road.taken().is_some();
+                h.run(&mut game, 1);
+                let heading = game.camera_heading();
+                // It turns as the car does, never at a stroke.
+                assert!(
+                    (heading - last).abs() < 0.03,
+                    "level {level} {side:?}: the camera turned {} in a frame",
+                    heading - last
+                );
+                last = heading;
+                if game.road.taken().is_some() {
+                    // The ramp as it was drawn stays until the road taken's
+                    // lots have streamed in over where the car is: none of it
+                    // goes missing meanwhile.
+                    let kept = game.live.iter().any(|lot| {
+                        lot.extras.iter().flatten().any(|extra| {
+                            extra.crossing == exit.index && extra.piece == Piece::Ramp(Ramp::Exit)
+                        })
+                    });
+                    let interval = f64::from(h.scene().config().spawn_interval);
+                    let streamed = game.next_lot > (game.s / interval).ceil() as i64;
+                    assert!(kept || streamed, "level {level} {side:?}: the ramp went");
+                    if !was {
+                        assert!(kept, "level {level} {side:?}: the ramp went at once");
+                    }
+                    // And once they have, it goes.
+                    if streamed && after > 0 {
+                        assert!(!kept, "level {level} {side:?}: the ramp drawn twice");
+                    }
+                    after += 1;
+                }
+            }
+            assert_eq!(game.state, GameState::Playing);
+            assert!(
+                game.road.taken().is_some(),
+                "level {level} {side:?}: not taken"
+            );
         }
     }
 
