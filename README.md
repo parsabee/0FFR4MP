@@ -61,7 +61,7 @@ cargo run -p offramp -- --print-assets-dir
 OFFRAMP_ASSETS=/path/to/assets cargo run -p offramp -- --smoke
 ```
 
-Only the files the demo loads ship in an installed `assets/` (the models, `road.gltf`, the two
+Only the files the demo loads ship in an installed `assets/` (the models, `road.gltf` and `road_wear.gltf`, the two
 WAVs, `font.bin` and its licence `font-OFL.txt`); the baker sources (`asphalt_src.jpg`,
 `font.ttf`) stay in the source tree.
 
@@ -279,7 +279,7 @@ One line per module in [`src/`](src), and what it owns:
 
 ## Asset bakers (`examples/`)
 
-Two assets are *derived*, and each has a one-shot generator. **The generated assets
+Three assets are *derived*, from two one-shot generators. **The generated assets
 are committed**, so a clean checkout builds and runs with no asset step — a normal
 build never runs these. That is why they are examples: it keeps `image` and `fontdue`
 as **dev-dependencies only**, so the shipped binary gains neither an image codec nor
@@ -287,7 +287,7 @@ a font parser.
 
 | Example | Produces | From |
 | --- | --- | --- |
-| [`gen_asphalt`](examples/gen_asphalt.rs) | `assets/road.gltf` — a road-tile quad with an embedded asphalt PNG, dashed white lane dividers and solid yellow edge lines | `assets/asphalt_src.jpg` |
+| [`gen_asphalt`](examples/gen_asphalt.rs) | `assets/road.gltf`, the road's clean asphalt (the photo with its cracks erased and its shading evened out), and `assets/road_wear.gltf`, the worn pieces (cracks, a patch, a sealed crack) the game lays here and there on the road | `assets/asphalt_src.jpg` |
 | [`gen_font`](examples/gen_font.rs) | `assets/font.bin` — a self-contained `KFNT` SDF atlas (metrics + distance field) | `assets/font.ttf` |
 
 ```sh
@@ -330,7 +330,7 @@ font's full licence text is committed alongside it as `assets/font-OFL.txt`.
 | `sports_car.glb` (player), `car.glb`, `car2.glb`, `police_car.glb` (traffic) | **Quaternius** car models | CC0 1.0 — public domain, no attribution required |
 | `skyscraper_a.glb`, `skyscraper_b.glb`, `large_a.glb`, `large_b.glb`, `large_c.glb`, `small_a.glb`, `small_b.glb`, `low_a.glb` | **Kenney** City Kit | CC0 1.0 — public domain, no attribution required |
 | `wall.glb` (the walls along the road on the ground) | **Kenney** City Kit (Suburban) 2.0, its `fence` model, with its colour map turned grey and embedded ([kenney.nl](https://kenney.nl/assets/city-kit-suburban)) | CC0 1.0 — public domain, no attribution required |
-| `asphalt_src.jpg` (baked into `road.gltf`) | **Poly Haven** [`asphalt_02`](https://polyhaven.com/a/asphalt_02) diffuse | CC0 1.0 — public domain, no attribution required |
+| `asphalt_src.jpg` (baked into `road.gltf` and `road_wear.gltf`) | **Poly Haven** [`asphalt_02`](https://polyhaven.com/a/asphalt_02) diffuse | CC0 1.0 — public domain, no attribution required |
 | `font.ttf` (baked into `font.bin`) | **Overpass** ExtraBold, © 2021 The Overpass Project Authors ([RedHatOfficial/Overpass](https://github.com/RedHatOfficial/Overpass)) | SIL Open Font License 1.1 — see `assets/font-OFL.txt` |
 | `runner_loop.wav` (music) | Generated for this project with **Claude** (Anthropic) | CC0 1.0 — public domain, no attribution required |
 | `traffic_ambience.wav` | "standing on overpass above highway traffic (seamless)" by **msx2plus** ([Freesound 678350](https://freesound.org/s/678350/)) | CC0 1.0 — public domain, no attribution required |

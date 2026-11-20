@@ -15,13 +15,14 @@
 use stickshift_math::glam::{DVec2, Vec3};
 
 use crate::config::{
-    CROSSING_REACH, DECK_THICKNESS, GROUND_Y, GUARDRAIL_DECK_Y, GUARDRAIL_H, GUARDRAIL_POST_HALF,
-    GUARDRAIL_POST_SPACING, GUARDRAIL_X, HILL_CREST, INTERCHANGE_CUT, INTERCHANGE_FLAT_HALF,
-    INTERCHANGE_OPEN, LANES, LANE_WIDTH, PIER_HALF, PIER_SPACING, RAMP_HALF, RAMP_RAIL,
-    ROAD_MARKING_PERIOD, ROAD_WIDTH, STREETLIGHT_H, STREETLIGHT_REACH, TERRAIN_COLUMNS,
-    TERRAIN_FLAT_HALF, TERRAIN_ROW, TERRAIN_W,
+    ASPHALT_TILE, CROSSING_REACH, DECK_THICKNESS, GROUND_Y, GUARDRAIL_DECK_Y, GUARDRAIL_H,
+    GUARDRAIL_POST_HALF, GUARDRAIL_POST_SPACING, GUARDRAIL_X, HILL_CREST, INTERCHANGE_CUT,
+    INTERCHANGE_FLAT_HALF, INTERCHANGE_OPEN, LANES, LANE_WIDTH, PIER_HALF, PIER_SPACING, RAMP_HALF,
+    RAMP_RAIL, ROAD_MARKING_PERIOD, ROAD_WIDTH, STREETLIGHT_H, STREETLIGHT_REACH, TERRAIN_COLUMNS,
+    TERRAIN_FLAT_HALF, TERRAIN_ROW, TERRAIN_W, WEAR_CHANCE, WEAR_PIECES, WEAR_PIECE_LENGTH,
 };
 use crate::lanes::{self, Ramp};
+use crate::rng::hash_u64;
 use crate::road::{Crossing, Kind, Road, Side};
 
 /// Concrete: the deck's slab, the piers and the crossing road's barriers.
@@ -284,6 +285,89 @@ fn mirrored_edges(road: &Road, s: f64, m: f32) -> (f32, f32) {
     let (left, right) = lanes::deck_edges(road, s);
     let (a, b) = (2.0 * m - right, 2.0 * m - left);
     (a.min(b), a.max(b))
+}
+
+/// How far a worn piece of asphalt stands above the deck ([`wear_geometry`]):
+/// under the markings' paint, so lines are painted over a crack or a patch.
+const WEAR_LIFT: f32 = 0.005;
+const _: () = assert!(WEAR_LIFT < PAINT_LIFT);
+
+/// Where a worn piece of asphalt (a crack, a patch, a sealed crack) is laid on
+/// a lot: one tile across ([`ASPHALT_TILE`]) and [`WEAR_PIECE_LENGTH`] along,
+/// on the asphalt texture's tile grid.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct WearSpot {
+    /// Which of the wear atlas's [`WEAR_PIECES`] pieces it is.
+    pub(crate) piece: usize,
+    /// Its left edge across the road.
+    pub(crate) left: f32,
+    /// Where its front end is along the road.
+    pub(crate) front: f64,
+}
+
+impl WearSpot {
+    /// Where its rows are along the road, back to front, every [`LOT_ROW`].
+    fn rows(self) -> impl Iterator<Item = f64> {
+        let length = f64::from(WEAR_PIECE_LENGTH);
+        let n = (length / LOT_ROW).round().max(1.0) as usize;
+        (0..=n).map(move |i| self.front - length + length * i as f64 / n as f64)
+    }
+}
+
+/// The worn piece laid on `lot`, if any, chosen by `seed`: on about
+/// [`WEAR_CHANCE`] of lots, a piece at a column of the asphalt texture's tile
+/// grid across the road and a tile step along the lot. The grid is where the
+/// texture repeats, so the piece's clean edges meet the same asphalt round it.
+/// None where the piece would not lie wholly on the deck (through an
+/// interchange, where the deck narrows).
+pub(crate) fn wear_spot(lot: Lot<'_>, seed: u64) -> Option<WearSpot> {
+    let roll = |k: u64| hash_u64(seed ^ k.wrapping_mul(0x9E37_79B9_7F4A_7C15));
+    if (roll(1) >> 40) as f32 / (1u64 << 24) as f32 >= WEAR_CHANCE {
+        return None;
+    }
+    let tile = f64::from(ASPHALT_TILE);
+    let steps = ((lot.length - f64::from(WEAR_PIECE_LENGTH)) / tile + 1e-9).floor();
+    if steps < 0.0 {
+        return None;
+    }
+    let columns = (ROAD_WIDTH / ASPHALT_TILE).round() as u64;
+    let spot = WearSpot {
+        piece: (roll(2) % WEAR_PIECES as u64) as usize,
+        left: -0.5 * ROAD_WIDTH + (roll(3) % columns) as f32 * ASPHALT_TILE,
+        front: lot.back() + lot.length - (roll(4) % (steps as u64 + 1)) as f64 * tile,
+    };
+    spot.rows()
+        .all(|s| {
+            let (left, right) = lanes::deck_edges(lot.road, s);
+            left <= spot.left && spot.left + ASPHALT_TILE <= right
+        })
+        .then_some(spot)
+}
+
+/// Build the worn piece laid on `lot` ([`wear_spot`]), if any, on the textured
+/// `[pos,normal,uv]` layout: a strip one tile across, bent along the road like
+/// the deck and [`WEAR_LIFT`] above it, mapping its piece of the wear atlas.
+pub(crate) fn wear_geometry(lot: Lot<'_>, seed: u64) -> Option<Geometry> {
+    let spot = wear_spot(lot, seed)?;
+    let mut bytes = Vec::new();
+    let mut indices = Vec::new();
+    let up = [0.0, 1.0, 0.0];
+    let rows: Vec<f64> = spot.rows().collect();
+    for pair in rows.windows(2) {
+        let base = (bytes.len() / 32) as u32;
+        for s in pair {
+            let v = ((spot.front - s) / f64::from(WEAR_PIECE_LENGTH)) as f32;
+            let y = deck_y(lot.road, *s) + WEAR_LIFT;
+            for (x, across) in [(spot.left, 0.0), (spot.left + ASPHALT_TILE, 1.0)] {
+                let u = (spot.piece as f32 + across) / WEAR_PIECES as f32;
+                push_textured(&mut bytes, lot.local(*s, x, y), up, [u, v]);
+            }
+        }
+        // Back left, back right, front right, front left, as the deck.
+        let (bl, br, fl, fr) = (base, base + 1, base + 2, base + 3);
+        indices.extend_from_slice(&[bl, br, fr, bl, fr, fl]);
+    }
+    Some((bytes, indices))
 }
 
 /// The edges of a two-way road's other carriageway, whose median is on
@@ -1646,6 +1730,90 @@ mod tests {
     use super::*;
 
     use crate::config::SEED;
+
+    /// The lots of the first `count` slots of a road laid `length` along.
+    fn lots(road: &Road, count: i64) -> impl Iterator<Item = (i64, Lot<'_>)> {
+        (1..=count).map(move |i| {
+            (
+                i,
+                Lot {
+                    road,
+                    centre: i as f64 * 6.0,
+                    length: 6.0,
+                },
+            )
+        })
+    }
+
+    #[test]
+    fn worn_pieces_lie_on_the_asphalt_grid_and_only_on_the_deck() {
+        let mut road = Road::new(SEED);
+        road.extend_to(6000.0, 0.5);
+        let mut worn = 0;
+        for (i, lot) in lots(&road, 900) {
+            let Some(spot) = wear_spot(lot, hash_u64(i as u64)) else {
+                continue;
+            };
+            worn += 1;
+            // On the grid the texture repeats on: across the road from its left
+            // edge, and along the lot from its front, where the deck's texture
+            // starts over.
+            let across = (spot.left + 0.5 * ROAD_WIDTH) / ASPHALT_TILE;
+            assert!((across - across.round()).abs() < 1e-5, "{}", spot.left);
+            let front = lot.back() + lot.length;
+            let along = (front - spot.front) / f64::from(ASPHALT_TILE);
+            assert!((along - along.round()).abs() < 1e-9);
+            assert!(
+                spot.front <= front
+                    && spot.front - f64::from(WEAR_PIECE_LENGTH) >= lot.back() - 1e-9
+            );
+            assert!(spot.piece < WEAR_PIECES);
+            for s in spot.rows() {
+                let (left, right) = lanes::deck_edges(&road, s);
+                assert!(
+                    left <= spot.left && spot.left + ASPHALT_TILE <= right,
+                    "off the deck at {s}"
+                );
+            }
+            // The same seed lays the same piece in the same place.
+            assert_eq!(wear_spot(lot, hash_u64(i as u64)), Some(spot));
+        }
+        let share = worn as f32 / 900.0;
+        assert!(
+            (share - WEAR_CHANCE).abs() < 0.06,
+            "{share} of lots worn, for a chance of {WEAR_CHANCE}"
+        );
+    }
+
+    #[test]
+    fn a_worn_piece_maps_its_own_piece_of_the_atlas_just_above_the_deck() {
+        let mut road = Road::new(SEED);
+        road.extend_to(6000.0, 0.5);
+        let (i, lot, spot) = lots(&road, 900)
+            .find_map(|(i, lot)| wear_spot(lot, hash_u64(i as u64)).map(|s| (i, lot, s)))
+            .expect("a worn lot");
+        let (bytes, indices) = wear_geometry(lot, hash_u64(i as u64)).expect("its piece");
+        let vertex = |k: usize| -> [f32; 8] {
+            std::array::from_fn(|f| {
+                let at = k * 32 + f * 4;
+                f32::from_ne_bytes(bytes[at..at + 4].try_into().unwrap())
+            })
+        };
+        let count = bytes.len() / 32;
+        assert_eq!(indices.len(), (count / 4) * 6);
+        let deck = deck_y(&road, spot.front);
+        for k in 0..count {
+            let v = vertex(k);
+            let (u, tex_v) = (v[6], v[7]);
+            let piece = spot.piece as f32 / WEAR_PIECES as f32;
+            assert!(u >= piece - 1e-6 && u <= piece + 1.0 / WEAR_PIECES as f32 + 1e-6);
+            assert!((-1e-6..=1.0 + 1e-6).contains(&tex_v));
+            assert!(v[1] > deck - 0.5 && v[1] < deck + 0.5);
+        }
+        // The two ends of the strip map the top and bottom of the atlas.
+        let vs: Vec<f32> = (0..count).map(|k| vertex(k)[7]).collect();
+        assert!(vs.iter().any(|v| v.abs() < 1e-6) && vs.iter().any(|v| (v - 1.0).abs() < 1e-6));
+    }
 
     #[test]
     fn a_two_way_roads_other_carriageway_is_the_mirror_of_its_own_deck() {

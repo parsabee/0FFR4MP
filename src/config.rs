@@ -686,6 +686,11 @@ pub(crate) const BUILDING_WEIGHTS: [u32; 8] = [4, 4, 18, 18, 19, 12, 12, 13];
 /// The committed asphalt road-tile glTF, imported at startup: a flat
 /// textured quad carrying the tiling UVs plus an embedded asphalt base-color PNG.
 pub(crate) const ROAD_ASSET: &str = "road.gltf";
+/// The committed wear atlas glTF, imported at startup for its texture: the
+/// worn pieces of asphalt (cracks, a patch, a sealed crack) laid here and there
+/// on the road ([`WEAR_CHANCE`]). Baked with the road by
+/// `examples/gen_asphalt.rs`.
+pub(crate) const ROAD_WEAR_ASSET: &str = "road_wear.gltf";
 
 /// The committed driving-music track: a ~27 s 16-bit stereo PCM WAV,
 /// looped seamlessly for the whole session once a run starts.
@@ -772,6 +777,22 @@ pub(crate) const ROAD_WIDTH: f32 = LANES as f32 * LANE_WIDTH + LANE_WIDTH;
 /// gap): `road.gltf` repeats them three times over a six-unit tile
 /// (`examples/gen_asphalt.rs`).
 pub(crate) const ROAD_MARKING_PERIOD: f32 = 2.0;
+/// The asphalt texture's tile, both across the road and along it: the road's
+/// texture is the same clean asphalt every this many units each way
+/// (`examples/gen_asphalt.rs`), so a worn piece laid on that grid meets the
+/// same asphalt at its edges.
+pub(crate) const ASPHALT_TILE: f32 = 2.0;
+const _: () = assert!(ROAD_MARKING_PERIOD == ASPHALT_TILE);
+const _: () = assert!(ROAD_WIDTH == 6.0 * ASPHALT_TILE);
+/// How many worn pieces the wear atlas holds, side by side.
+pub(crate) const WEAR_PIECES: usize = 4;
+/// How long a worn piece is along the road: two asphalt tiles. It is one tile
+/// across.
+pub(crate) const WEAR_PIECE_LENGTH: f32 = 2.0 * ASPHALT_TILE;
+/// The share of the road's lots with a worn piece (a crack, a patch or a
+/// sealed crack) laid on them somewhere: here and there, so the road is clean
+/// for the most part.
+pub(crate) const WEAR_CHANCE: f32 = 0.22;
 
 // ---------------------------------------------------------------------------
 // Terrain
