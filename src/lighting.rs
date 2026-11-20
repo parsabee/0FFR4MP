@@ -19,11 +19,14 @@
 //! fades in with distance (below), out where the fog hides it doing so.
 //!
 //! The tighter budget is the Metal backend's count of screen regions the lights
-//! cover: a light whose reach takes in the camera covers the whole screen, and a
-//! handful of those use it up. So every light here reaches only as far as it has
-//! to (the streetlights a few units past the road below them, a traffic car's beam
-//! less far than the player's), and a traffic car's two lamps share one beam.
-//! (A light wholly behind the camera costs nothing: the backend skips it.)
+//! cover: a light that can reach the camera covers the whole screen, and a
+//! handful of those use it up. A beam is measured by its cone, not its range, so
+//! one pointing away from the camera does not count, however near its lamp; one
+//! pointing at it does (an oncoming car's). So every light here reaches only as
+//! far as it has to (the streetlights a few units past the road below them, a
+//! traffic car's beam less far than the player's), and a traffic car's two lamps
+//! share one beam. (A light wholly behind the camera costs nothing: the backend
+//! skips it.)
 //!
 //! # Fading out far ahead
 //!

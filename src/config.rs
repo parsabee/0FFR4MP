@@ -1449,9 +1449,9 @@ pub(crate) const HEADLIGHT_PITCH_DEG: f32 = 4.0;
 /// standing in for both, so a little brighter than one of the player's.
 pub(crate) const TRAFFIC_BEAM_INTENSITY: f32 = 320.0;
 /// How far a traffic car's beam reaches. Shorter than the player's, which keeps
-/// the frame inside the renderer's light budget: a light whose reach takes in the
-/// camera covers the whole screen and costs as much as dozens of small ones, and
-/// with this reach only the cars right by the camera do.
+/// the frame inside the renderer's light budget: a beam that can reach the camera
+/// covers the whole screen and costs as much as dozens of small ones, and with
+/// this reach only oncoming cars right by the camera do.
 pub(crate) const TRAFFIC_BEAM_RANGE: f32 = 24.0;
 /// Half angle, in degrees, of a traffic beam's full-strength core: a little wider
 /// than one of the player's, since it stands in for two lamps side by side.
