@@ -41,7 +41,7 @@ use stickshift_render_api::{MaterialParams, MeshHandle};
 use crate::assets::{pick_model, Glow, ModelPart};
 use crate::components::{
     BuildingVariant, GuardrailTag, LotMesh, Obstacle, PlacedModel, RoadTag, StreetlightTag,
-    TrafficVariant, WindowLight,
+    TrafficVariant, WearTag, WindowLight,
 };
 use crate::config::{
     BLINKER_GLOW, BRAKE_LIGHT_GLOW, HEADLAMP_GLOW, STREETLAMP_GLOW, TAIL_LIGHT_GLOW, WINDOW_GLOW,
@@ -71,6 +71,12 @@ impl CarRunner {
         let road_draws: Vec<(Transform, MeshHandle)> = ctx
             .world()
             .query::<(&TransformComponent, &LotMesh, &RoadTag)>()
+            .iter()
+            .map(|(_, (t, mesh, _))| (t.transform, mesh.0))
+            .collect();
+        let wear_draws: Vec<(Transform, MeshHandle)> = ctx
+            .world()
+            .query::<(&TransformComponent, &LotMesh, &WearTag)>()
             .iter()
             .map(|(_, (t, mesh, _))| (t.transform, mesh.0))
             .collect();
@@ -149,6 +155,7 @@ impl CarRunner {
         let textured_pipeline = self.textured_pipeline.expect("textured pipeline in init");
         let pipeline = self.pipeline.expect("pipeline created in init");
         let asphalt = self.asphalt.expect("asphalt texture created in init");
+        let road_wear = self.road_wear.expect("wear atlas created in init");
         // The HUD places the near-miss bonuses over the car through the camera.
         let view_projection = ctx.camera().view_projection_matrix();
         let renderer = ctx.renderer();
@@ -164,11 +171,17 @@ impl CarRunner {
 
         renderer.set_pipeline(textured_pipeline);
 
-        // Textured pass: the asphalt road, then every textured model part (each
-        // binds its own base-color texture).
+        // Textured pass: the asphalt road, the worn pieces laid on it, then
+        // every textured model part (each binds its own base-color texture).
         renderer.bind_texture(asphalt);
         for (transform, mesh) in &road_draws {
             renderer.draw_mesh(*mesh, transform, &MaterialParams::default());
+        }
+        if !wear_draws.is_empty() {
+            renderer.bind_texture(road_wear);
+            for (transform, mesh) in &wear_draws {
+                renderer.draw_mesh(*mesh, transform, &MaterialParams::default());
+            }
         }
         for (entity_transform, model) in &model_draws {
             for part in self.model_parts(*model) {

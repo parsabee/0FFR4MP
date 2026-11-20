@@ -78,6 +78,12 @@ pub(crate) struct StreamSlot(
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct RoadTag;
 
+/// A game-side ECS marker for the worn piece of asphalt laid on a lot (a crack
+/// or a patch), so the renderer draws it with its own [`LotMesh`] and the wear
+/// atlas, just above the deck.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct WearTag;
+
 /// A game-side ECS marker for a lot's guardrails (both sides), so the renderer
 /// draws them with their own [`LotMesh`]. Non-colliding decoration.
 #[derive(Debug, Clone, Copy)]

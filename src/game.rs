@@ -38,17 +38,17 @@ use crate::assets::{
 use crate::city::roadside_building;
 use crate::components::{
     BuildingVariant, GuardrailTag, LotMesh, Obstacle, RoadTag, StreamSlot, StreetlightTag,
-    TrafficVariant, WallTag, WindowLight,
+    TrafficVariant, WallTag, WearTag, WindowLight,
 };
 use crate::config;
 use crate::crash::{magnitude, touch, Spark, Struck, Touch, Who, Wreck, Wrecked};
 use crate::daytime::{DayClock, Look, TimeOfDay};
 use crate::lanes::{self, Ramp};
-use crate::rng::{variant_for_slot, Rng};
+use crate::rng::{hash_u64, variant_for_slot, Rng};
 use crate::road::{ramp_progress, Crossing, Road};
 use crate::scenery::{
     crossing_geometry, deck_geometry, ground_geometry, rail_geometry, ramp_geometry,
-    streetlight_geometry, terrain_geometry, Geometry, Lot,
+    streetlight_geometry, terrain_geometry, wear_geometry, Geometry, Lot,
 };
 use crate::traffic::{self, Car, Driver};
 use crate::vehicle::{reach, CarState, Footprint, Side};
@@ -144,6 +144,10 @@ pub(crate) struct CarRunner {
     /// `assets/road.gltf`; bound before the road deck draws so the textured
     /// pipeline samples it.
     pub(crate) asphalt: Option<TextureHandle>,
+    /// The wear atlas texture, imported once in `init` from
+    /// `assets/road_wear.gltf`: the worn pieces of asphalt laid here and there
+    /// on the road, bound before their draws.
+    pub(crate) road_wear: Option<TextureHandle>,
     /// The streetlight pole-and-arm mesh, built once and streamed along both
     /// road edges ([`crate::scenery::streetlight_geometry`]).
     pub(crate) streetlight_mesh: Option<MeshHandle>,
@@ -285,6 +289,9 @@ struct LotMeshes {
     deck: MeshHandle,
     /// Its guardrails, on the vertex-colour layout.
     rails: MeshHandle,
+    /// The worn piece of asphalt laid on its deck, if any, on the textured
+    /// layout ([`crate::scenery::wear_geometry`]).
+    wear: Option<MeshHandle>,
     /// The interchange pieces drawn from it: the road crossing under it,
     /// and the ramps that leave or join it here. Each a textured mesh (the
     /// asphalt) and a vertex-coloured one (everything else).
@@ -734,6 +741,13 @@ fn median_sign(side: Side) -> f64 {
 /// middle's distance along the world's forward axis falls in, lots and slots
 /// both being `interval` apart (along the road and along the axis). On a
 /// straight road lot and slot coincide.
+/// The seed that picks lot `lot`'s worn piece of asphalt, if it has one
+/// ([`crate::scenery::wear_spot`]): from its index alone, independent of the
+/// lane PRNG, so the road wears the same way every run.
+fn wear_seed(lot: i64) -> u64 {
+    hash_u64(lot as u64 ^ 0x0A5F_A17E_4EA2_0000)
+}
+
 fn lot_slot(road: &Road, lot: i64, interval: f64) -> i64 {
     let d = road.pose(lot as f64 * interval).at.y;
     (d / interval + 0.5).floor() as i64
@@ -743,6 +757,9 @@ fn lot_slot(road: &Road, lot: i64, interval: f64) -> i64 {
 fn free_lot(renderer: &mut dyn stickshift_core::Renderer, lot: &LotMeshes) {
     renderer.destroy_mesh(lot.deck);
     renderer.destroy_mesh(lot.rails);
+    if let Some(wear) = lot.wear {
+        renderer.destroy_mesh(wear);
+    }
     for extra in lot.extras.iter().flatten() {
         renderer.destroy_mesh(extra.meshes.0);
         renderer.destroy_mesh(extra.meshes.1);
@@ -851,6 +868,7 @@ impl CarRunner {
             pipeline: None,
             textured_pipeline: None,
             asphalt: None,
+            road_wear: None,
             streetlight_mesh: None,
             ground_mesh: None,
             streetlamp_mesh: None,
@@ -2313,6 +2331,16 @@ impl CarRunner {
             StaticTag,
         ));
         cx.spawned(rails);
+        // The worn piece of asphalt on its deck, if it has one.
+        if let Some(wear) = meshes.wear {
+            let wear = cx.world.spawn((
+                TransformComponent::from_position(middle),
+                LotMesh(wear),
+                WearTag,
+                StaticTag,
+            ));
+            cx.spawned(wear);
+        }
         // The interchange pieces drawn from it, from the same point.
         let mut extras = meshes.extras;
         for extra in extras.iter_mut().flatten() {
@@ -2648,6 +2676,7 @@ impl CarRunner {
                 length: interval,
             };
             let (deck, rails) = (deck_geometry(piece), rail_geometry(piece));
+            let wear = wear_geometry(piece, wear_seed(lot));
             // The interchange pieces whose anchor falls in this lot: the
             // crossing road at its crossing, an exit at its diverge and an
             // entrance where it has joined, so each streams in before the
@@ -2701,6 +2730,7 @@ impl CarRunner {
                 lot,
                 deck: upload(renderer, deck, PipelineKind::Textured.vertex_layout()),
                 rails: upload(renderer, rails, color_layout()),
+                wear: wear.map(|w| upload(renderer, w, PipelineKind::Textured.vertex_layout())),
                 extras,
                 entrance: entrance_here,
                 entity: None,
@@ -3389,6 +3419,10 @@ impl Game for CarRunner {
         let (_tile, asphalt) =
             load_textured_mesh(&mut cache, renderer, &asset_path(config::ROAD_ASSET));
         self.asphalt = Some(asphalt);
+        // And the wear atlas, the same way, for the worn pieces on the road.
+        let (_tile, road_wear) =
+            load_textured_mesh(&mut cache, renderer, &asset_path(config::ROAD_WEAR_ASSET));
+        self.road_wear = Some(road_wear);
 
         self.player_car = load_model(
             &mut cache,
@@ -3900,6 +3934,49 @@ mod tests {
             game.run_time < game.day.seconds() - opening,
             "the run clock restarted; the day did not"
         );
+    }
+
+    #[test]
+    fn a_worn_piece_meets_the_road_texture_at_its_edges() {
+        // The road texture is one tile of clean asphalt repeated, and each worn
+        // piece is that same clean asphalt, worn only in its middle. So all
+        // round its edge a piece is exactly the road texture, and laid on the
+        // tile grid it shows no seam.
+        let texture = |name: &str| {
+            let scene = stickshift_assets::import_gltf(asset_path(name)).expect(name);
+            scene.meshes[0]
+                .base_color
+                .clone()
+                .expect("an embedded texture")
+        };
+        let (road, wear) = (
+            texture(config::ROAD_ASSET),
+            texture(config::ROAD_WEAR_ASSET),
+        );
+        let tiles_across = (config::ROAD_WIDTH / config::ASPHALT_TILE).round() as u32;
+        let tile = road.width / tiles_across;
+        assert_eq!(road.height, tile, "the road texture is one tile along");
+        assert_eq!(wear.width, tile * config::WEAR_PIECES as u32);
+        let along = (config::WEAR_PIECE_LENGTH / config::ASPHALT_TILE).round() as u32;
+        assert_eq!(wear.height, tile * along);
+
+        fn pixel(t: &stickshift_assets::BaseColorTexture, x: u32, y: u32) -> &[u8] {
+            let at = ((y * t.width + x) * 4) as usize;
+            &t.rgba8[at..at + 4]
+        }
+        let mut worn = 0;
+        for x in 0..wear.width {
+            for y in 0..wear.height {
+                let edge = x % tile == 0 || x % tile == tile - 1 || y == 0 || y == wear.height - 1;
+                let same = pixel(&wear, x, y) == pixel(&road, x % tile, y % tile);
+                if edge {
+                    assert!(same, "a piece's edge differs from the road at ({x}, {y})");
+                } else if !same {
+                    worn += 1;
+                }
+            }
+        }
+        assert!(worn > 0, "the pieces are worn in their middles");
     }
 
     #[test]
