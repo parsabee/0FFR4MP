@@ -65,8 +65,8 @@ use crate::config::{
     CROSSING_CUT_BLEND, CROSSING_CUT_HALF, CROSSING_LIFT, CURVE_ANGLE_MAX_DEG,
     CURVE_ANGLE_START_DEG, CURVE_GRIP_SHARE, CURVE_HEADING_LIMIT_DEG, CURVE_RADIUS_START_SCALE,
     CURVE_RAMP_SECONDS, CURVE_SPIRAL_MAX, CURVE_SPIRAL_MIN, CURVE_SPIRAL_SHARE,
-    CURVE_START_STRAIGHT, CURVE_STRAIGHT_END, CURVE_STRAIGHT_START, GRIP, GROUND_Y,
-    GUARDRAIL_DECK_Y, INTERCHANGE_AFTER, INTERCHANGE_BEFORE, INTERCHANGE_FIRST,
+    CURVE_START_STRAIGHT, CURVE_STRAIGHT_END, CURVE_STRAIGHT_START, DESCENT_CHANCE, DESCENT_FROM,
+    GRIP, GROUND_Y, GUARDRAIL_DECK_Y, INTERCHANGE_AFTER, INTERCHANGE_BEFORE, INTERCHANGE_FIRST,
     INTERCHANGE_HEADING_DEG, INTERCHANGE_LEAD, INTERCHANGE_OPEN, INTERCHANGE_OPEN_BLEND,
     INTERCHANGE_SPACING, SPEED_MAX,
 };
@@ -211,6 +211,11 @@ pub(crate) enum Kind {
     /// A one-way road on the level above, headed back the other way: an
     /// entrance down from it after the crossing.
     AboveEntrance,
+    /// A one-way road on the level below, headed back the other way, as
+    /// [`Self::BelowEntrance`]; but the freeway comes down to it, passing
+    /// over it and down by the gore past it, and the entrance from it, at its
+    /// level all the way, merges in there. The freeway goes on on the ground.
+    Descent,
 }
 
 impl Kind {
@@ -226,7 +231,7 @@ impl Kind {
     pub(crate) fn has_entrance(self) -> bool {
         matches!(
             self,
-            Self::Below | Self::BelowEntrance | Self::Above | Self::AboveEntrance
+            Self::Below | Self::BelowEntrance | Self::Above | Self::AboveEntrance | Self::Descent
         )
     }
 
@@ -354,6 +359,9 @@ pub(crate) struct Road {
     /// What its first interchange's exit leads to, if it is set
     /// ([`Self::with_first_kind`]), until that interchange is laid.
     first_kind: Option<Kind>,
+    /// Whether the first entrance that ends a two-lane stretch of the
+    /// freeway brings it down to the ground ([`Self::with_descent_next`]).
+    descent_next: bool,
 }
 
 impl Road {
@@ -388,6 +396,7 @@ impl Road {
             base: 0.0,
             first_side: None,
             first_kind: None,
+            descent_next: false,
         }
         .sampled()
     }
@@ -523,6 +532,14 @@ impl Road {
         self
     }
 
+    /// The same road with the first entrance that gives a two-lane stretch
+    /// of the freeway its lane back bringing it down to the ground
+    /// ([`Kind::Descent`]), for `--descent`.
+    pub(crate) fn with_descent_next(mut self) -> Self {
+        self.descent_next = true;
+        self
+    }
+
     /// The side of the road its median is on at `s`, if it is two-way there.
     pub(crate) fn two_way(&self, s: f64) -> Option<Side> {
         self.two_way
@@ -590,6 +607,8 @@ impl Road {
         // Down to a road below, landed by the nose of the gore where it
         // meets it, as far from the end as the one it left by is from the
         // start; up to a road above, by the end.
+        // Laid ahead, a freeway coming down to the ground goes with the rest.
+        self.rises.retain(|r| r.from < s);
         self.rises.push(Rise {
             from: s + nose,
             to: s + if kind.above() { length } else { length - nose },
@@ -738,7 +757,20 @@ impl Road {
         let (side, kind) = match open {
             // Two lanes since an exit with no way back: the entrance that
             // gives the lane back, on its side.
-            Some(side) if self.level == 2 => (side, Kind::BelowEntrance),
+            // On the freeway, as likely one that brings it down to the
+            // ground there.
+            Some(side) if self.level == 2 => {
+                let down =
+                    std::mem::take(&mut self.descent_next) || rng.next_unit() < DESCENT_CHANCE;
+                (
+                    side,
+                    if down {
+                        Kind::Descent
+                    } else {
+                        Kind::BelowEntrance
+                    },
+                )
+            }
             Some(side) => (side, Kind::AboveEntrance),
             None => {
                 // Leaning right, the road heads left of the axis and its
@@ -788,6 +820,17 @@ impl Road {
             if let Some(open) = self.narrows.back_mut() {
                 open.1 = at;
             }
+        }
+        if kind == Kind::Descent {
+            // Down to the ground: from a little short of the crossing to the
+            // nose of the gore past it, where the lane merges in.
+            let nose = -crate::lanes::shape().nose_u();
+            self.rises.push(Rise {
+                from: at - f64::from(DESCENT_FROM),
+                to: at + nose,
+                by: GROUND_Y + CROSSING_LIFT - GUARDRAIL_DECK_Y,
+            });
+            self.level = 1;
         }
         self.interchanges += 1;
         let [lo, hi] = INTERCHANGE_SPACING.map(f64::from);

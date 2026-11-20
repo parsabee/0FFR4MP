@@ -40,7 +40,8 @@
 //! exit of one kind instead, in its lane, named `ROAD-SIDE-DESTINATION`: the
 //! road it leaves (`2`, `2w`, `1` or `1w`, `w` for two-way), the side its ramp
 //! is on, and the road it leads to (`oneway` or `twoway`), as
-//! `2-right-oneway`.
+//! `2-right-oneway`. `--descent` begins a few seconds short of where the
+//! freeway, down to two lanes, comes down to the ground.
 //! `--speed <1-5>` begins each run faster: 1 is the usual 14, 5 the top speed.
 //!
 //! # Controls
@@ -204,6 +205,12 @@ struct Cli {
         conflicts_with_all = ["level", "one_way", "two_way"]
     )]
     ramp: Option<StartRamp>,
+
+    /// Begin a few seconds short of where the freeway, down to two lanes,
+    /// comes down to the ground and a lane of the road it crosses merges in
+    /// (on a two-way freeway with `--two-way`).
+    #[arg(long, conflicts_with_all = ["level", "one_way", "ramp"])]
+    descent: bool,
 }
 
 /// The exits `--ramp` can begin at, each named `ROAD-SIDE-DESTINATION`: the
@@ -283,6 +290,9 @@ impl Cli {
         let game = CarRunner::new()
             .with_time_of_day(self.time_of_day())
             .with_start_speed(speed);
+        if self.descent {
+            return game.at_descent(self.two_way);
+        }
         match self.ramp.map(StartRamp::start) {
             Some((level, two_way, side, onto)) => game.at_ramp(level, two_way, side, onto),
             None => {
@@ -488,6 +498,27 @@ mod tests {
         }
         // With the others.
         assert!(Cli::try_parse_from(["offramp", "--speed", "3", "--ramp", "2-left"]).is_ok());
+    }
+
+    #[test]
+    fn the_descent_flag_begins_short_of_where_the_freeway_comes_down() {
+        for args in [
+            &["offramp", "--descent"][..],
+            &["offramp", "--descent", "--two-way"],
+        ] {
+            let cli = Cli::try_parse_from(args).expect("valid flags");
+            let game = cli.game();
+            let descent = game
+                .road
+                .crossings()
+                .find(|c| c.kind == Kind::Descent)
+                .expect("a descent ahead");
+            assert!(descent.s > game.s, "ahead of where it begins");
+            assert_eq!(game.road.two_way(game.s).is_some(), args.len() == 3);
+            run_smoke(SMOKE_FRAMES, cli.game());
+        }
+        assert!(Cli::try_parse_from(["offramp", "--descent", "--ramp", "2-left"]).is_err());
+        assert!(Cli::try_parse_from(["offramp", "--descent", "--level", "1"]).is_err());
     }
 
     #[test]
