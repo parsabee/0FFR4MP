@@ -38,6 +38,7 @@
 //! on a two-way road, or a one-way one with `--one-way`. `--ramp <RAMP>` begins
 //! a few seconds short of an exit of one kind instead, in its lane: `2-left`,
 //! `2-right`, `1-right` or `1-left` (the level, and the side its ramp is on).
+//! `--speed <1-5>` begins each run faster: 1 is the usual 14, 5 the top speed.
 //!
 //! # Controls
 //!
@@ -179,6 +180,11 @@ struct Cli {
     #[arg(long)]
     one_way: bool,
 
+    /// How fast each run begins, from 1, the usual 14, to 5, the top speed of
+    /// 45 (22, 30 and 37 between). It speeds up from there as ever.
+    #[arg(long, value_name = "1-5", default_value_t = 1, value_parser = clap::value_parser!(u8).range(1..=5))]
+    speed: u8,
+
     /// Begin a few seconds short of an exit of this kind, in its lane: the
     /// level it leaves, and the side its ramp is on.
     #[arg(long, value_enum, value_name = "RAMP", conflicts_with_all = ["level", "one_way"])]
@@ -221,9 +227,13 @@ impl Cli {
         self.time_of_day.map_or(TimeOfDay::Cycle, TimeOfDay::Fixed)
     }
 
-    /// The game the flags ask for: its time of day, and where it begins.
+    /// The game the flags ask for: its time of day, how fast and where it
+    /// begins.
     fn game(&self) -> CarRunner {
-        let game = CarRunner::new().with_time_of_day(self.time_of_day());
+        let speed = config::START_SPEEDS[usize::from(self.speed - 1)];
+        let game = CarRunner::new()
+            .with_time_of_day(self.time_of_day())
+            .with_start_speed(speed);
         match self.ramp.map(StartRamp::level_and_side) {
             Some((level, side)) => game.at_ramp(level, side),
             None => game.with_level(self.level, !self.one_way),
@@ -371,6 +381,32 @@ mod tests {
         // It says where the run begins, so it takes no level of its own.
         assert!(Cli::try_parse_from(["offramp", "--ramp", "2-left", "--level", "1"]).is_err());
         assert!(Cli::try_parse_from(["offramp", "--ramp", "1-left", "--one-way"]).is_err());
+    }
+
+    #[test]
+    fn the_speed_flag_takes_five_presets() {
+        for speed in 1..=5u8 {
+            let flag = speed.to_string();
+            let cli = Cli::try_parse_from(["offramp", "--speed", flag.as_str()]).expect("valid");
+            let game = cli.game();
+            let want = config::START_SPEEDS[usize::from(speed - 1)];
+            assert!(
+                (game.run_speed() - want).abs() < 1e-3,
+                "{speed}: {}",
+                game.run_speed()
+            );
+            run_smoke(SMOKE_FRAMES, game);
+        }
+        let usual = Cli::try_parse_from(["offramp"]).expect("valid").game();
+        assert!(
+            (usual.run_speed() - config::SPEED).abs() < 1e-6,
+            "the usual start by default"
+        );
+        for bad in ["0", "6", "fast"] {
+            assert!(Cli::try_parse_from(["offramp", "--speed", bad]).is_err());
+        }
+        // With the others.
+        assert!(Cli::try_parse_from(["offramp", "--speed", "3", "--ramp", "2-left"]).is_ok());
     }
 
     #[test]

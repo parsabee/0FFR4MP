@@ -29,6 +29,7 @@ cargo run -p offramp -- --time-of-day night # hold one time of day instead of cy
 cargo run -p offramp -- --level 1           # begin on the two-way road on the ground
 cargo run -p offramp -- --level 1 --one-way # begin on a one-way road on the ground
 cargo run -p offramp -- --ramp 2-left       # begin just short of an exit: here the freeway's left one
+cargo run -p offramp -- --speed 3           # begin each run faster: 1 (the usual) to 5 (top speed)
 ```
 
 The windowed path opens a Metal window. The `--smoke` path boots the same game under
@@ -205,12 +206,17 @@ lights come up through dusk and go out as night turns to dawn.
 `--time-of-day <PHASE>` holds one time of day for the whole session, where `PHASE` is
 `dawn`, `morning`, `noon`, `afternoon`, `dusk` or `night`. It works with `--smoke` too.
 
+`--speed <1-5>` begins every run (replays too) faster than the usual 14 units a second,
+and it speeds up from there as ever: `1` is the usual 14, then `2` 22, `3` 30, `4` 37,
+and `5` the top speed, 45.
+
 ## Road levels
 
 The run starts on level 2, the elevated one-way freeway. Every so often a road on the
 other level crosses it square at an interchange, and the edge lane becomes exit-only, then
 leaves as a ramp that turns a right angle onto the crossing road. Stay in it past the
-crash cushion at the gore's nose and you take it, and the run slows by half.
+crash cushion at the gore's nose and you take it, and the run slows by half. Going
+along a ramp, the car slows to what its turn allows, about 32, however fast the run is.
 
 - **Down to level 1.** An exit on the right drops to a two-way road; one on the left (a
   two-way road there would keep left) to a one-way road. The ramp lands before the gore

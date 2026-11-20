@@ -214,9 +214,15 @@ pub(crate) struct CarRunner {
     /// bumps: hits that did not end it ([`Self::bump`]), and to the ramps it
     /// has taken ([`Self::take_exit`]).
     ramp_lost: f32,
+    /// How far into its speed-up every run begins ([`Self::with_start_speed`]):
+    /// `0`, at the usual [`config::SPEED`].
+    head_start: f32,
     /// A ramp taken easing the speed-up back: from and to how far into it
     /// the run is, and the seconds it has eased so far.
     slowing: Option<(f32, f32, f32)>,
+    /// The most the car may go, slowing for a ramp it is going along
+    /// ([`Self::brake_for_ramps`]): unlimited elsewhere.
+    ramp_cap: f32,
     /// How far the road's surface was moved where the sparks' floor was last
     /// set: they bounce off the road, wherever it is.
     spark_rise: f32,
@@ -682,6 +688,18 @@ impl RampRider {
     }
 }
 
+/// The most a car going along a ramp can go and still take its turn, keeping
+/// to [`config::RAMP_GRIP_SHARE`] of its grip on [`config::RAMP_RADIUS`].
+pub(crate) fn ramp_limit() -> f32 {
+    (config::RAMP_GRIP_SHARE * config::GRIP * config::RAMP_RADIUS).sqrt()
+}
+
+/// How long a run speeds up for to reach `speed` from the usual
+/// [`config::SPEED`] ([`CarRunner::run_speed`]).
+fn ramped_to(speed: f32) -> f32 {
+    config::SPEED_RAMP_SECONDS * (speed / config::SPEED).ln() / config::SPEED_RAMP.ln()
+}
+
 /// The tilt of something standing on `road` at `s` with its grade there: its
 /// nose down where the road drops ahead, up where it climbs.
 fn grade(road: &Road, s: f64) -> Quat {
@@ -842,7 +860,9 @@ impl CarRunner {
             fade_remaining: 0.0,
             run_time: 0.0,
             ramp_lost: 0.0,
+            head_start: 0.0,
             slowing: None,
+            ramp_cap: f32::INFINITY,
             spark_rise: 0.0,
             bump_cooldown: 0.0,
             boost: 0.0,
@@ -908,6 +928,16 @@ impl CarRunner {
         self
     }
 
+    /// The same game with every run beginning at `speed` (the `--speed`
+    /// flag) rather than the usual [`config::SPEED`]: as far into its
+    /// speed-up as a run reaches it, and speeding up from there as ever. No
+    /// slower than the usual, nor faster than the most, [`config::SPEED_MAX`].
+    pub(crate) fn with_start_speed(mut self, speed: f32) -> Self {
+        self.head_start = ramped_to(speed.clamp(config::SPEED, config::SPEED_MAX));
+        self.run_time = self.head_start;
+        self
+    }
+
     /// The same game already `seconds` of driving into the session, so the
     /// road it lays has the curves of that far through their ramp: for the
     /// tests of the sharpest curves, and the demo recorder.
@@ -927,7 +957,38 @@ impl CarRunner {
     /// run's speed ([`Self::run_speed`]), up to [`config::BOOST_MAX`] times it
     /// while accelerating.
     pub(crate) fn current_speed(&self) -> f32 {
+        self.free_speed().min(self.ramp_cap)
+    }
+
+    /// The car's speed with nothing to slow for: the run's, up to
+    /// [`config::BOOST_MAX`] times it while accelerating.
+    fn free_speed(&self) -> f32 {
         self.run_speed() * (1.0 + (config::BOOST_MAX - 1.0) * self.boost)
+    }
+
+    /// Slow for a ramp the car is going along (taken, or following its lane
+    /// off the road), down to what its turn allows ([`ramp_limit`]) at
+    /// [`config::RAMP_BRAKE`], and once off it, pick up again as fast. The
+    /// run's own speed, and with it the score, carries on regardless.
+    fn brake_for_ramps(&mut self, dt: f32) {
+        let free = self.free_speed();
+        let target = if lanes::on_ramp(&self.road, self.s, self.car.offset) {
+            ramp_limit()
+        } else {
+            f32::INFINITY
+        };
+        let now = free.min(self.ramp_cap);
+        let change = config::RAMP_BRAKE * dt;
+        let next = if now > target {
+            (now - change).max(target)
+        } else {
+            now + change
+        };
+        self.ramp_cap = if target.is_infinite() && next >= free {
+            f32::INFINITY
+        } else {
+            next.min(target)
+        };
     }
 
     /// The run's speed this frame, in world units per second: the car's speed
@@ -1409,11 +1470,8 @@ impl CarRunner {
         // Taking a ramp halves the run's speed, but never below where it
         // started.
         let speed = self.run_speed();
-        let into = |speed: f32| {
-            config::SPEED_RAMP_SECONDS * (speed / config::SPEED).ln() / config::SPEED_RAMP.ln()
-        };
-        let to = into((0.5 * speed).max(config::SPEED));
-        self.slowing = Some((into(speed), to, 0.0));
+        let to = ramped_to((0.5 * speed).max(config::SPEED));
+        self.slowing = Some((ramped_to(speed), to, 0.0));
     }
 
     /// Ease the run's speed-up back while a ramp taken slows it: over
@@ -2085,7 +2143,13 @@ impl CarRunner {
         self.wreck = None;
         self.camera_drift = Vec3::ZERO;
 
-        self.car = CarState::default();
+        // It begins again in the open lane nearest where it crashed, straight
+        // down the road: on a ramp taken, the ramp's lane.
+        let lane = lanes::nearest_open(&self.road, self.s, self.car.offset);
+        self.car = CarState {
+            offset: Self::lane_x(lane),
+            ..CarState::default()
+        };
         self.place_player(ctx);
         // The camera left drifting by the crash comes straight back behind the car.
         let (at, forward) = (self.player_position(), Road::forward(self.camera_heading()));
@@ -2105,10 +2169,13 @@ impl CarRunner {
         // The wreck's steam, smoke or fire dies down, and the engine starts again.
         self.ignite_wreck(ctx, None);
         self.start_engine(ctx);
-        // A fresh run starts at the base speed again, and no traffic car is ever
-        // faster than the player.
-        self.run_time = 0.0;
+        // A fresh run starts at its starting speed again, and no traffic car is
+        // ever faster than the player.
+        self.run_time = self.head_start;
         self.ramp_lost = 0.0;
+        // Nor is it still slowing for a ramp the last one took.
+        self.slowing = None;
+        self.ramp_cap = f32::INFINITY;
         self.bump_cooldown = 0.0;
         self.boost = 0.0;
         (self.pitch, self.pitch_rate) = (0.0, 0.0);
@@ -3356,6 +3423,7 @@ impl Game for CarRunner {
         let was = self.boost;
         self.accelerate(Self::accelerating(ctx), dt);
         self.squat(self.boost - was, dt);
+        self.brake_for_ramps(dt);
         let speed = self.current_speed();
         let steer = Self::steering(ctx);
         let before = (self.s, self.car);
@@ -4326,6 +4394,100 @@ mod tests {
             );
             let taken = game.road.taken().expect("it took the exit");
             assert_eq!(taken.side, side);
+        }
+    }
+
+    #[test]
+    fn a_replay_in_a_ramps_turn_begins_in_its_lane_at_the_start_speed() {
+        use crate::road::Side;
+        for speed in [config::SPEED, config::SPEED_MAX] {
+            let game = CarRunner::new()
+                .at_ramp(1, Side::Right)
+                .with_start_speed(speed);
+            let (mut game, mut h) = start(game);
+            // Hands off, into the ramp's turn.
+            while game.state == GameState::Playing
+                && game.road.taken().is_none_or(|t| game.s < t.s + 70.0)
+            {
+                h.run(&mut game, 1);
+            }
+            assert_eq!(game.state, GameState::Playing, "{speed}: crashed taking it");
+            // As though it had crashed there, turned into the inner rail.
+            game.car.offset = 1.4;
+            game.car.heading = -0.3;
+            game.state = GameState::GameOver;
+            h.input_mut().press_key(Key::Space);
+            h.run(&mut game, 1);
+            h.input_mut().release_key(Key::Space);
+            assert_eq!(game.state, GameState::Playing);
+            let lane = CarRunner::lane_x(lanes::edge_lane(Side::Right));
+            assert!(
+                (game.car.offset - lane).abs() < 0.1,
+                "{speed}: at {}",
+                game.car.offset
+            );
+            assert!(
+                game.slowing.is_none(),
+                "{speed}: still slowing for the last run's ramp"
+            );
+            assert!(
+                game.run_speed() <= speed + 0.1,
+                "{speed}: replayed at {}",
+                game.run_speed()
+            );
+            // And it drives on.
+            for _ in 0..240 {
+                h.run(&mut game, 1);
+            }
+            assert_eq!(game.state, GameState::Playing, "{speed}: crashed again");
+        }
+    }
+
+    #[test]
+    fn even_at_top_speed_the_car_slows_for_a_ramp_and_takes_it() {
+        use crate::road::Side;
+        for (level, side) in [
+            (2, Side::Left),
+            (2, Side::Right),
+            (1, Side::Right),
+            (1, Side::Left),
+        ] {
+            let game = CarRunner::new()
+                .at_ramp(level, side)
+                .with_start_speed(config::SPEED_MAX);
+            let (mut game, mut h) = start(game);
+            let mut fastest_on_it = 0.0f32;
+            loop {
+                h.run(&mut game, 1);
+                assert_eq!(
+                    game.state,
+                    GameState::Playing,
+                    "level {level} {side:?}: crashed"
+                );
+                let Some(t) = game.road.taken() else {
+                    continue;
+                };
+                let along = game.s - t.s;
+                if along > t.length + 20.0 {
+                    break;
+                }
+                // Slowed to what the turn allows by the time it is in it.
+                if along > lanes::shape().nose + 10.0 && along < t.length {
+                    fastest_on_it = fastest_on_it.max(game.current_speed());
+                }
+            }
+            assert!(
+                fastest_on_it <= ramp_limit() + 1e-3,
+                "level {level} {side:?}: {fastest_on_it} on the ramp"
+            );
+            // Off it, nothing holds it back.
+            for _ in 0..120 {
+                h.run(&mut game, 1);
+            }
+            assert!(
+                game.ramp_cap.is_infinite(),
+                "level {level} {side:?}: still braking"
+            );
         }
     }
 
@@ -6267,6 +6429,45 @@ mod tests {
             }
         }
         panic!("the centre runner never crashed in 3000 frames");
+    }
+
+    #[test]
+    fn a_run_begun_faster_speeds_up_from_there_and_a_replay_begins_there_again() {
+        let (mut game, mut h) = start(CarRunner::new().with_start_speed(30.0));
+        assert!(
+            (game.run_speed() - 30.0).abs() < 1e-3,
+            "{}",
+            game.run_speed()
+        );
+        // Driving straight down the middle, it speeds up as ever until it hits
+        // something.
+        let mut fastest = game.run_speed();
+        for _ in 0..3000 {
+            h.run(&mut game, 1);
+            if game.state != GameState::Playing {
+                break;
+            }
+            fastest = fastest.max(game.run_speed());
+        }
+        assert_eq!(game.state, GameState::Crashing, "it crashed in the end");
+        assert!(fastest > 30.0 * config::SPEED_RAMP, "sped up to {fastest}");
+        while game.state == GameState::Crashing {
+            h.run(&mut game, 1);
+        }
+        h.input_mut().press_key(Key::Space);
+        h.run(&mut game, 1);
+        h.input_mut().release_key(Key::Space);
+        assert_eq!(game.state, GameState::Playing);
+        assert!(
+            (game.run_speed() - 30.0).abs() < 0.1,
+            "replayed at {}",
+            game.run_speed()
+        );
+        // Never past the top speed, never under the usual.
+        let top = CarRunner::new().with_start_speed(99.0);
+        assert!((top.run_speed() - config::SPEED_MAX).abs() < 1e-3);
+        let usual = CarRunner::new().with_start_speed(1.0);
+        assert!((usual.run_speed() - config::SPEED).abs() < 1e-6);
     }
 
     #[test]
