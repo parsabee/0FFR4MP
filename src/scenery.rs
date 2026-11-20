@@ -15,12 +15,12 @@
 use stickshift_math::glam::{DVec2, Vec2, Vec3};
 
 use crate::config::{
-    ASPHALT_TILE, CROSSING_REACH, DECK_THICKNESS, GROUND_Y, GUARDRAIL_DECK_Y, GUARDRAIL_H,
-    GUARDRAIL_POST_HALF, GUARDRAIL_POST_SPACING, GUARDRAIL_X, HILL_CREST, INTERCHANGE_CUT,
-    INTERCHANGE_FLAT_HALF, INTERCHANGE_OPEN, LANES, LANE_WIDTH, PIER_HALF, PIER_SPACING, RAMP_HALF,
-    RAMP_RAIL, ROAD_MARKING_PERIOD, ROAD_WIDTH, SIGN_PANEL_FACE, SIGN_PANEL_SPAN, SIGN_PANEL_Y,
-    SIGN_SCALE, STREETLIGHT_H, STREETLIGHT_REACH, TERRAIN_COLUMNS, TERRAIN_FLAT_HALF, TERRAIN_ROW,
-    TERRAIN_W, WEAR_CHANCE, WEAR_PIECES, WEAR_PIECE_LENGTH,
+    ASPHALT_TILE, CROSSING_REACH, DECK_THICKNESS, FOREST_FLOOR, GROUND_Y, GUARDRAIL_DECK_Y,
+    GUARDRAIL_H, GUARDRAIL_POST_HALF, GUARDRAIL_POST_SPACING, GUARDRAIL_X, HILL_CREST,
+    INTERCHANGE_CUT, INTERCHANGE_FLAT_HALF, INTERCHANGE_OPEN, LANES, LANE_WIDTH, PIER_HALF,
+    PIER_SPACING, RAMP_HALF, RAMP_RAIL, ROAD_MARKING_PERIOD, ROAD_WIDTH, SIGN_PANEL_FACE,
+    SIGN_PANEL_SPAN, SIGN_PANEL_Y, SIGN_SCALE, STREETLIGHT_H, STREETLIGHT_REACH, TERRAIN_COLUMNS,
+    TERRAIN_FLAT_HALF, TERRAIN_ROW, TERRAIN_W, WEAR_CHANCE, WEAR_PIECES, WEAR_PIECE_LENGTH,
 };
 use crate::lanes::{self, Ramp};
 use crate::rng::hash_u64;
@@ -153,7 +153,7 @@ pub(crate) struct Lot<'a> {
 
 impl Lot<'_> {
     /// Where its back end is along the road.
-    fn back(&self) -> f64 {
+    pub(crate) fn back(&self) -> f64 {
         self.centre - 0.5 * self.length
     }
 
@@ -167,7 +167,7 @@ impl Lot<'_> {
 
     /// A plane point at height `y`, relative to the centreline at the lot's
     /// middle, in world axes.
-    fn relative(&self, at: DVec2, y: f32) -> [f32; 3] {
+    pub(crate) fn relative(&self, at: DVec2, y: f32) -> [f32; 3] {
         let at = at - self.road.pose(self.centre).at;
         [at.x as f32, y, -at.y as f32]
     }
@@ -178,7 +178,7 @@ impl Lot<'_> {
     }
 
     /// Whether `s` lies in this lot (its back end in, its front end out).
-    fn holds(&self, s: f64) -> bool {
+    pub(crate) fn holds(&self, s: f64) -> bool {
         s >= self.back() && s < self.back() + self.length
     }
 
@@ -1876,6 +1876,16 @@ pub(crate) fn interchange_floor(x: f32) -> f32 {
 /// The sheet is [`TERRAIN_W`] / 2 = 130 to each side, inside the road's tightest
 /// radius, so its rows never cross on the inside of a curve.
 pub(crate) fn terrain_geometry(lot: Lot<'_>) -> (Vec<u8>, Vec<u32>) {
+    terrain_geometry_under(lot, &|_, _| 0.0)
+}
+
+/// [`terrain_geometry`], its ground the forest's floor ([`FOREST_FLOOR`])
+/// as much as `cover` says at each place along the road and across it, `0`
+/// to `1` ([`crate::forest`]).
+pub(crate) fn terrain_geometry_under(
+    lot: Lot<'_>,
+    cover: &dyn Fn(f64, f32) -> f32,
+) -> (Vec<u8>, Vec<u32>) {
     let valley_color = VALLEY_COLOR;
     let hill_color = [0.36, 0.42, 0.33];
 
@@ -1917,11 +1927,10 @@ pub(crate) fn terrain_geometry(lot: Lot<'_>) -> (Vec<u8>, Vec<u32>) {
             let y = y + lot.road.corridor(s) * (GROUND_Y - y);
             // Blend the color with how high this column climbed.
             let t = ((y - GROUND_Y) / (HILL_CREST - GROUND_Y)).clamp(0.0, 1.0);
-            let color = [
-                valley_color[0] + (hill_color[0] - valley_color[0]) * t,
-                valley_color[1] + (hill_color[1] - valley_color[1]) * t,
-                valley_color[2] + (hill_color[2] - valley_color[2]) * t,
-            ];
+            let grass = [0, 1, 2].map(|c| valley_color[c] + (hill_color[c] - valley_color[c]) * t);
+            // And under the forest, its floor.
+            let under = cover(s, x);
+            let color = [0, 1, 2].map(|c| grass[c] + (FOREST_FLOOR[c] - grass[c]) * under);
             push_vertex(&mut bytes, lot.local(s, x, y), color);
         }
     }

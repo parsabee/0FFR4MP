@@ -131,6 +131,7 @@ mod config;
 mod crash;
 mod daytime;
 mod exit_signs;
+mod forest;
 mod game;
 mod hud;
 mod lanes;

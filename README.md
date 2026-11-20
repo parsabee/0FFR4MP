@@ -242,6 +242,12 @@ ramp, the car slows to what its turn allows, about 32, however fast the run is.
   two-way road has a concrete median with twin lamps and oncoming traffic beyond it.
   Exits climb to crossing roads above; each carriageway of the road above is only as
   wide as its two lanes beside its climbing ramp, so the ramp never runs under it.
+- **Woods.** An interchange's open ground, between the road, the road it crosses and their
+  ramps, is a Pacific Northwest wood: tall firs and hemlocks, young ones at its edge,
+  salal, Oregon grape and sword ferns under them, now and then a nurse log, a stump or a
+  mossy boulder, on a dark forest floor. Tall trees stand well back from every road and
+  ramp, so they stay in sight. The wood is baked into the ground's own meshes, so it costs
+  no more draws than bare grass, and grows the same each time the road is the same.
 - **Exit signs.** Where an exit's lane becomes exit-only, 160 before its ramp leaves, a
   sign spans the road overhead, its one panel over the lanes on the exit's side and on it
   an arrow slanting off toward the exit. It hangs just high enough for the camera to pass
@@ -315,6 +321,7 @@ One line per module in [`src/`](src), and what it owns:
 | [`city.rs`](src/city.rs) | The roadside city: where each lot of road has its buildings, along the road's curve (one pure function the stream and the band share), and the **far city band** that draws the buildings of the lots beyond the streaming edge, real models at their real placements, out to 450 along the road, rising out of the ground at its far end, so a building never pops into view. |
 | [`daytime.rs`](src/daytime.rs) | The time of day: the six phases, the blend between two looks (the sun along its arc, or a fade through darkness between sun and moon), and the driving-time clock. |
 | [`exit_signs.rs`](src/exit_signs.rs) | The exit signs: Kenney's highway gantry over the road where each exit's lane becomes exit-only (and its mirror over a two-way road's other carriageway), read off the road's crossings each frame out to 450 ahead like the far city, one panel over the exit's side (the sign mirrored for an exit on the left) and on it an arrow (built in `scenery.rs`) slanting off toward the exit. |
+| [`forest.rs`](src/forest.rs) | The woods on the interchanges' open ground: Kenney's Nature Kit loaded once and recoloured, a grid of places each with room enough from every road, ramp and crossing road for its layer (tall trees well back, young trees and undergrowth at the edge), baked into the terrain chunk it stands in with a dark forest floor under it. |
 | [`traffic.rs`](src/traffic.rs) | Traffic that drives: each car's own cruising speed (a share of the player's), following the car ahead (the intelligent driver model), lane changes to pass and on a whim into safe gaps only, blinkers for three drivers in four, brake lights, and the rule that traffic never moves into the player. |
 | [`vehicle.rs`](src/vehicle.rs) | The car in motion: a kinematic bicycle model in the road's frame, with the road's curvature turning it under the car (wheels that turn at a limited rate, grip that narrows full lock at speed, an assist that straightens the car on a straight), the guardrails, and the car footprints the crash test compares. |
 | [`autopilot.rs`](src/autopilot.rs) | Built only for the tests and the demo recorder: a driver that plans a lane clear of the traffic ahead and steers there by holding the arrow keys, through the game's own input. |
@@ -379,6 +386,7 @@ font's full licence text is committed alongside it as `assets/font-OFL.txt`.
 | `skyscraper_a.glb`, `skyscraper_b.glb`, `large_a.glb`, `large_b.glb`, `large_c.glb`, `small_a.glb`, `small_b.glb`, `low_a.glb` | **Kenney** City Kit | CC0 1.0 — public domain, no attribution required |
 | `wall.glb` (the walls along the road on the ground) | **Kenney** City Kit (Suburban) 2.0, its `fence` model, with its colour map turned grey and embedded ([kenney.nl](https://kenney.nl/assets/city-kit-suburban)) | CC0 1.0 — public domain, no attribution required |
 | `sign_highway.glb` (the exit signs over the road) | **Kenney** City Kit (Roads) 2.2, its `sign-highway` model, its left panel taken off and its colour map embedded ([kenney.nl](https://kenney.nl/assets/city-kit-roads)) | CC0 1.0 — public domain, no attribution required |
+| `forest/*.glb` (the woods on the interchanges' open ground: `tree_pineTallA`–`D`, `tree_pineSmallC`, `plant_bush`, `plant_bushLarge`, `plant_flatTall`, `plant_flatShort`, `log_large`, `stump_old`, `rock_largeA`) | **Kenney** Nature Kit 2.1 ([kenney.nl](https://kenney.nl/assets/nature-kit)), recoloured in code to a northwest wood's | CC0 1.0 — public domain, no attribution required |
 | `asphalt_src.jpg` (baked into `road.gltf` and `road_wear.gltf`) | **Poly Haven** [`asphalt_02`](https://polyhaven.com/a/asphalt_02) diffuse | CC0 1.0 — public domain, no attribution required |
 | `font.ttf` (baked into `font.bin`) | **Overpass** ExtraBold, © 2021 The Overpass Project Authors ([RedHatOfficial/Overpass](https://github.com/RedHatOfficial/Overpass)) | SIL Open Font License 1.1 — see `assets/font-OFL.txt` |
 | `runner_loop.wav` (music) | Generated for this project with **Claude** (Anthropic) | CC0 1.0 — public domain, no attribution required |
