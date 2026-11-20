@@ -164,19 +164,33 @@ const RAIL_INSET: f64 = (RAMP_HALF - RAMP_RAIL) as f64;
 
 /// How far in from the centre of its lane a ramp's deck reaches, and where
 /// its inner guardrail stands, `t` along it as an exit: [`RAMP_HALF`] and
-/// [`RAMP_RAIL`], but where it runs up beside a crossing road above
-/// (`above`), never nearer that road's carriageway's centre than
-/// [`BESIDE_RAMP`], its guardrail coming in with its deck's edge as far as
-/// its lane's line. (Down to a road below, it lands before it meets it.)
+/// [`RAMP_RAIL`], but never over the deck of a road it runs alongside, which
+/// it meets edge to edge (negative where its lane is still all on that deck):
+/// the road it leaves, all three lanes wide until its gore's nose; down at a
+/// road below, the one it merges into, all three lanes wide from the nose of
+/// the gore where they meet; and up beside a road above (`above`), never
+/// nearer that road's carriageway's centre than [`BESIDE_RAMP`], its
+/// guardrail coming in with its deck's edge as far as its lane's line.
 pub(crate) fn ramp_inside(t: f64, above: bool) -> (f32, f32) {
-    if !above {
-        return (RAMP_HALF, RAMP_RAIL);
-    }
     let shape = shape();
     let full = f64::from(RAMP_HALF);
-    let deck = shape
-        .across_to(t, -BESIDE_RAMP)
-        .map_or(full, |edge| (f64::from(LANE_WIDTH) - edge).min(full));
+    let half = f64::from(0.5 * ROAD_WIDTH);
+    let p = shape.at(t);
+    let mut deck = full;
+    // The road it leaves.
+    if t < shape.meets {
+        deck = deck.min((p.x - half) / p.phi.cos());
+    }
+    if above {
+        if let Some(edge) = shape.across_to(t, -BESIDE_RAMP) {
+            deck = deck.min(f64::from(LANE_WIDTH) - edge);
+        }
+    } else if t > shape.length - shape.meets {
+        // The road below it merges into.
+        let out = shape.centre(shape.length).u - p.u;
+        deck = deck.min((out - half) / p.phi.sin());
+    }
+    let deck = deck.max(-full);
     let line = 0.5 * f64::from(LANE_WIDTH) + f64::from(GUARDRAIL_POST_HALF);
     let rail = (deck - RAIL_INSET).clamp(line, f64::from(RAMP_RAIL));
     (deck as f32, rail as f32)
@@ -194,7 +208,16 @@ pub(crate) fn breaks(road: &Road, from: f64, to: f64) -> Vec<f64> {
         .flat_map(|c| [c.s + shape.nose_u(), c.s - shape.nose_u()])
         .collect();
     if let Some(t) = road.taken() {
-        at.extend([t.s, t.s + t.nose, t.s + shape.joins(t.up), t.s + t.length]);
+        at.extend([
+            t.s,
+            t.s + shape.meets,
+            t.s + t.nose,
+            t.s + shape.joins(t.up),
+            t.s + t.length,
+        ]);
+        if !t.up {
+            at.push(t.s + t.length - shape.meets);
+        }
     }
     at.retain(|s| *s > from && *s < to);
     at.sort_by(f64::total_cmp);
@@ -218,6 +241,12 @@ pub(crate) struct RampShape {
     /// [`GORE_GAP`] clear of the freeway's two-lane edge. The ramp stays level
     /// with the freeway until here.
     pub(crate) nose: f64,
+    /// Where along it the inner edge of its deck comes level with its gore's
+    /// nose along the road: short of here the road's deck (all three lanes
+    /// wide until the nose) runs under its lane and it meets that deck's edge;
+    /// from here its own edge is clear of the road's ([`ramp_inside`]). Both
+    /// decks so change width on the one line square across the road.
+    pub(crate) meets: f64,
     /// The radius its centreline turns on.
     pub(crate) radius: f64,
     /// The spirals its turn eases in and out over.
@@ -433,6 +462,7 @@ fn lay_shape() -> RampShape {
         centre,
         length,
         nose: 0.0,
+        meets: 0.0,
         radius,
         spiral,
     };
@@ -446,6 +476,22 @@ fn lay_shape() -> RampShape {
         t += STEP;
     }
     shape.nose = t;
+    // Where its deck's inner edge is level with the nose, by halving.
+    let nose_u = shape.at(shape.nose).u;
+    let edge_u = |t: f64| {
+        let p = shape.at(t);
+        p.u + f64::from(RAMP_HALF) * p.phi.sin()
+    };
+    let (mut lo, mut hi) = (0.0, shape.nose);
+    for _ in 0..50 {
+        let mid = 0.5 * (lo + hi);
+        if edge_u(mid) < nose_u {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    shape.meets = hi;
     let top = GUARDRAIL_DECK_Y;
     for (i, p) in shape.centre.clone().iter().enumerate() {
         let t = (i as f64 * STEP).min(length);
@@ -743,15 +789,14 @@ pub(crate) fn deck_edges(road: &Road, s: f64) -> (f32, f32) {
         Some(Side::Right) => (-half, median_x()),
         None => (-half, half),
     };
-    let Some((side, u, part)) = section(road, s) else {
+    let Some((side, _, part)) = section(road, s) else {
         return (left, right);
     };
-    let shape = shape();
     let edge = match part {
-        Part::Full | Part::ExitOnly => half,
-        Part::Leaving(_) => half.max(shape.x_at(u) as f32),
+        // All three lanes wide where a ramp leaves or joins: its own deck
+        // carries on from the edge ([`ramp_inside`]).
+        Part::Full | Part::ExitOnly | Part::Leaving(_) | Part::Joining(_) => half,
         Part::Narrow => half - LANE_WIDTH,
-        Part::Joining(_) => half.max(shape.x_at(-u) as f32),
     };
     match side {
         Side::Left => (-edge, right),
@@ -858,6 +903,23 @@ pub(crate) fn shift(road: &Road, s: f64) -> [Shift; LANES] {
         };
     }
     shift
+}
+
+/// The heading against the road of the lane a car `offset` across it at `s`
+/// keeps to: along the road, but where an exit's ramp is leaving it, turned
+/// with the ramp's lane as far as the car is into that lane, from none at the
+/// line into it to all of it on the lane's centre. The chase camera looks
+/// that way, so it turns with the car going off along the ramp, and is
+/// already looking down the ramp when the car takes it.
+pub(crate) fn lane_heading(road: &Road, s: f64, offset: f32) -> f64 {
+    let Some((c, u, Part::Leaving(_))) = here(road, s) else {
+        return 0.0;
+    };
+    let sign = c.side.sign();
+    let p = shape().at_u(u);
+    let line = 0.5 * f64::from(LANE_WIDTH);
+    let into = ((f64::from(offset) * sign - line) / (p.x - line)).clamp(0.0, 1.0);
+    into * sign * p.phi
 }
 
 /// How far along an exit's ramp a car in its lane `u` along the road from
@@ -1460,7 +1522,39 @@ mod tests {
         };
         assert_eq!(edge(diverge - 1.0), 0.5 * ROAD_WIDTH);
         let nose = c.s + shape().nose_u();
-        assert!(edge(nose - 1.0) > 0.5 * ROAD_WIDTH);
+        assert_eq!(edge(nose - 1.0), 0.5 * ROAD_WIDTH);
         assert_eq!(edge(c.s), 0.5 * ROAD_WIDTH - LANE_WIDTH);
+        // The ramp's deck carries on from its edge, never over it: nothing
+        // of it where its lane is still on the road's, and all of it once its
+        // own edge is clear of the road's, which is three lanes wide up to
+        // the nose and two from there, across the road.
+        let shape = shape();
+        let nose_u = shape.at(shape.nose).u;
+        let inner_edge = |t: f64| {
+            let p = shape.at(t);
+            let inside = f64::from(ramp_inside(t, false).0);
+            (p.u + inside * p.phi.sin(), p.x - inside * p.phi.cos())
+        };
+        assert_eq!(ramp_inside(0.0, false).0, -RAMP_HALF);
+        let mut t = 0.0;
+        while t < shape.nose + 5.0 {
+            let (u, x) = inner_edge(t);
+            let road = if u < nose_u {
+                0.5 * ROAD_WIDTH
+            } else {
+                0.5 * ROAD_WIDTH - LANE_WIDTH
+            };
+            assert!(x >= f64::from(road) - 1e-6, "over the road at {t}: {x}");
+            t += 0.25;
+        }
+        assert_eq!(ramp_inside(shape.nose, false).0, RAMP_HALF);
+        // It changes from meeting the road's edge to running clear of it on
+        // the line where the road's deck changes width, square across it at
+        // the nose.
+        let (u, _) = inner_edge(shape.meets);
+        assert!((u - nose_u).abs() < 1e-3, "{u} against {nose_u}");
+        // Mirrored where it merges into a road below: none of it left by
+        // where it is that road's outer lane.
+        assert_eq!(ramp_inside(shape.length, false).0, -RAMP_HALF);
     }
 }
