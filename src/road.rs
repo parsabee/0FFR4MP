@@ -200,8 +200,13 @@ pub(crate) enum Kind {
     /// A one-way road on the level below, headed back the other way: an
     /// entrance up from it after the crossing.
     BelowEntrance,
+    /// A two-way road on the level above: an exit up onto it before the
+    /// crossing, and an entrance down from it after. Its ramps are on the
+    /// right, so its traffic keeps right.
+    Above,
     /// A one-way road on the level above, headed the way the ramps turn: an
-    /// exit up onto it before the crossing, and no way back.
+    /// exit up onto it before the crossing, and no way back. An exit on the
+    /// left leads up to one: a two-way road there would keep left.
     AboveExit,
     /// A one-way road on the level above, headed back the other way: an
     /// entrance down from it after the crossing.
@@ -211,25 +216,28 @@ pub(crate) enum Kind {
 impl Kind {
     /// Whether the road can leave by a ramp here.
     pub(crate) fn has_exit(self) -> bool {
-        matches!(self, Self::Below | Self::BelowExit | Self::AboveExit)
+        matches!(
+            self,
+            Self::Below | Self::BelowExit | Self::Above | Self::AboveExit
+        )
     }
 
     /// Whether a ramp joins the road here.
     pub(crate) fn has_entrance(self) -> bool {
         matches!(
             self,
-            Self::Below | Self::BelowEntrance | Self::AboveEntrance
+            Self::Below | Self::BelowEntrance | Self::Above | Self::AboveEntrance
         )
     }
 
     /// Whether the crossing road is on the level above.
     pub(crate) fn above(self) -> bool {
-        matches!(self, Self::AboveExit | Self::AboveEntrance)
+        matches!(self, Self::Above | Self::AboveExit | Self::AboveEntrance)
     }
 
     /// Whether the crossing road is two-way.
     pub(crate) fn two_way(self) -> bool {
-        self == Self::Below
+        matches!(self, Self::Below | Self::Above)
     }
 }
 
@@ -325,10 +333,10 @@ pub(crate) struct Road {
     rises: Vec<Rise>,
     /// The ramp it last took, if it has taken one.
     taken: Option<Taken>,
-    /// Where the road is two-way, from and to, and the side its median is on:
-    /// past a ramp taken down until one taken up, or all along a road begun
-    /// on the ground.
-    two_way: Option<(f64, f64, Side)>,
+    /// The stretches where the road is two-way, from and to, and the side
+    /// its median is on, in order: all along a road begun two-way, and past
+    /// a ramp taken onto a two-way road. The last may run on to infinity.
+    two_way: VecDeque<(f64, f64, Side)>,
     /// The level the road is on where it is being laid: `2`, the freeway, or
     /// `1`, the ground. It decides what its interchanges cross.
     level: u8,
@@ -374,7 +382,7 @@ impl Road {
             next_interchange: f64::from(INTERCHANGE_FIRST),
             rises: Vec::new(),
             taken: None,
-            two_way: None,
+            two_way: VecDeque::new(),
             level: 2,
             narrows: VecDeque::new(),
             base: 0.0,
@@ -494,7 +502,7 @@ impl Road {
     /// beyond it its other carriageway, the traffic on it coming the other
     /// way. Its ramps are all on the right.
     pub(crate) fn with_median(mut self) -> Self {
-        self.two_way = Some((f64::NEG_INFINITY, f64::INFINITY, Side::Left));
+        self.two_way = VecDeque::from([(f64::NEG_INFINITY, f64::INFINITY, Side::Left)]);
         self
     }
 
@@ -518,8 +526,9 @@ impl Road {
     /// The side of the road its median is on at `s`, if it is two-way there.
     pub(crate) fn two_way(&self, s: f64) -> Option<Side> {
         self.two_way
-            .filter(|(from, to, _)| s >= *from && s < *to)
-            .map(|(_, _, median)| median)
+            .iter()
+            .find(|(from, to, _)| s >= *from && s < *to)
+            .map(|(_, _, median)| *median)
     }
 
     /// The side whose lane is gone, if the road at `s` is in a stretch of
@@ -586,23 +595,18 @@ impl Road {
             to: s + if kind.above() { length } else { length - nose },
             by,
         });
-        if kind.above() {
-            // Up onto the freeway: one-way from the ramp on.
-            self.two_way = self.two_way.map(|(from, _, median)| (from, s, median));
-            self.level = 2;
-        } else {
-            // Down onto the ground, three lanes with the ramp's: a two-way
-            // road past the ramp, its median on the side it turned away from;
-            // or a one-way one.
-            if kind.two_way() {
-                self.two_way = Some((s + length, f64::INFINITY, side.other()));
-            } else {
-                self.two_way = self
-                    .two_way
-                    .map(|(from, to, median)| (from, to.min(s), median));
-            }
-            self.level = 1;
+        // Onto the other level, three lanes with the ramp's: two-way no more
+        // from where it leaves, and past the ramp, onto a two-way road, its
+        // median on the side the ramp turned away from; or a one-way one.
+        self.two_way.retain(|(from, _, _)| *from < s);
+        if let Some(last) = self.two_way.back_mut() {
+            last.1 = last.1.min(s);
         }
+        if kind.two_way() {
+            self.two_way
+                .push_back((s + length, f64::INFINITY, side.other()));
+        }
+        self.level = if kind.above() { 2 } else { 1 };
         self.narrows.retain(|(from, _, _)| *from < s);
         self.taken = Some(Taken {
             s,
@@ -722,7 +726,10 @@ impl Road {
         self.sections += 1;
 
         let heading = self.pieces.back().map_or(0.0, |p| p.heading(p.len));
-        let two_way = self.two_way.is_some_and(|(_, to, _)| to == f64::INFINITY);
+        let two_way = self
+            .two_way
+            .back()
+            .is_some_and(|(_, to, _)| *to == f64::INFINITY);
         let open = self
             .narrows
             .back()
@@ -746,15 +753,16 @@ impl Road {
                     _ if two_way => Side::Right,
                     side => side,
                 };
-                // On the freeway, an exit down: on the left to a one-way
-                // road; on the right to a two-way one, or from a two-way
-                // freeway, as likely to a one-way one. On the ground, an exit
-                // up.
-                let kind = match (self.level, side) {
-                    (2, Side::Right) if two_way && rng.next_unit() < 0.5 => Kind::BelowExit,
-                    (2, Side::Right) => Kind::Below,
-                    (2, Side::Left) => Kind::BelowExit,
-                    _ => Kind::AboveExit,
+                // An exit to the other level: on the left only to a one-way
+                // road (a two-way one there would keep left); on the right,
+                // to a two-way road or as likely a one-way one. Down from the
+                // freeway, up from the ground.
+                let two_way_road = side == Side::Right && rng.next_unit() < 0.5;
+                let kind = match (self.level, two_way_road) {
+                    (2, true) => Kind::Below,
+                    (2, false) => Kind::BelowExit,
+                    (_, true) => Kind::Above,
+                    (_, false) => Kind::AboveExit,
                 };
                 let kind = self.first_kind.take().unwrap_or(kind);
                 (side, kind)
@@ -1099,26 +1107,30 @@ mod tests {
             (c.side, c.kind)
         };
         let freeway = || Road::new(SEED);
+        // On the left, only to a one-way road; on the right, to either, or
+        // to the one asked for.
         assert_eq!(
             first(freeway().with_first_exit(Side::Left)),
             (Side::Left, Kind::BelowExit)
         );
-        assert_eq!(
-            first(freeway().with_first_exit(Side::Right)),
-            (Side::Right, Kind::Below)
-        );
+        let (side, kind) = first(freeway().with_first_exit(Side::Right));
+        assert!(side == Side::Right && matches!(kind, Kind::Below | Kind::BelowExit));
+        for kind in [Kind::Below, Kind::BelowExit] {
+            let road = freeway().with_first_exit(Side::Right).with_first_kind(kind);
+            assert_eq!(first(road), (Side::Right, kind));
+        }
         let one_way = || Road::new(SEED).on_ground(false);
         assert_eq!(
             first(one_way().with_first_exit(Side::Left)),
             (Side::Left, Kind::AboveExit)
         );
-        assert_eq!(
-            first(one_way().with_first_exit(Side::Right)),
-            (Side::Right, Kind::AboveExit)
-        );
+        for kind in [Kind::Above, Kind::AboveExit] {
+            let road = one_way().with_first_exit(Side::Right).with_first_kind(kind);
+            assert_eq!(first(road), (Side::Right, kind));
+        }
         // A two-way road's ramps are on the right all the same.
         let two_way = Road::new(SEED).on_ground(true).with_first_exit(Side::Left);
-        assert_eq!(first(two_way), (Side::Right, Kind::AboveExit));
+        assert_eq!(first(two_way).0, Side::Right);
     }
 
     #[test]
