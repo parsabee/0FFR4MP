@@ -427,6 +427,9 @@ pub(crate) const GORE_GAP: f32 = 1.0;
 /// How far before an exit's ramp leaves the road its lane is exit-only:
 /// traffic moves into it no more, and the cars in it take the ramp.
 pub(crate) const EXIT_ONLY: f32 = 160.0;
+/// How far before the exit-only lane of the exit `--ramp` names a run begins
+/// ([`crate::game::CarRunner::at_ramp`]): a few seconds of driving.
+pub(crate) const RAMP_START_LEAD: f32 = 120.0;
 /// Seconds a ramp taken takes to halve the run's speed.
 pub(crate) const RAMP_SLOW_SECONDS: f32 = 3.0;
 /// The speed traffic slows to down an exit ramp, at the least.

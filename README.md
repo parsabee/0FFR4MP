@@ -28,6 +28,7 @@ cargo run -p offramp -- --smoke             # headless oracle: 120 frames, exits
 cargo run -p offramp -- --time-of-day night # hold one time of day instead of cycling
 cargo run -p offramp -- --level 1           # begin on the two-way road on the ground
 cargo run -p offramp -- --level 1 --one-way # begin on a one-way road on the ground
+cargo run -p offramp -- --ramp 2-left       # begin just short of an exit: here the freeway's left one
 ```
 
 The windowed path opens a Metal window. The `--smoke` path boots the same game under
@@ -223,7 +224,15 @@ crash cushion at the gore's nose and you take it, and the run slows by half.
   by a lane, until the next entrance on that side. Never fewer than two.
 
 `--level 1` begins the run on the ground, on a two-way road, or a one-way one with
-`--one-way`.
+`--one-way`. `--ramp <RAMP>` begins it a few seconds short of an exit of one kind, in its
+lane, with that lane clear up to the gore, so letting go takes it:
+
+| `RAMP` | Begins on | Its ramp goes |
+| --- | --- | --- |
+| `2-left` | the freeway | down to a one-way road |
+| `2-right` | the freeway | down to a two-way road |
+| `1-right` | a two-way road on the ground | up to a road above |
+| `1-left` | a one-way road on the ground | up to a road above |
 
 ## Code layout
 

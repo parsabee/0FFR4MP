@@ -35,7 +35,9 @@
 //! The run starts on the elevated freeway, level 2. Interchanges cross it with
 //! roads on the ground, level 1, and their ramps take the car down to them (and
 //! from the ground, up to roads above). `--level 1` begins on the ground instead,
-//! on a two-way road, or a one-way one with `--one-way`.
+//! on a two-way road, or a one-way one with `--one-way`. `--ramp <RAMP>` begins
+//! a few seconds short of an exit of one kind instead, in its lane: `2-left`,
+//! `2-right`, `1-right` or `1-left` (the level, and the side its ramp is on).
 //!
 //! # Controls
 //!
@@ -138,6 +140,7 @@ mod autopilot;
 
 use daytime::{Phase, TimeOfDay};
 use game::CarRunner;
+use road::Side;
 
 /// Number of frames the smoke oracle simulates before exiting.
 const SMOKE_FRAMES: u32 = 120;
@@ -175,12 +178,56 @@ struct Cli {
     /// freeway on level 2 is always one-way.)
     #[arg(long)]
     one_way: bool,
+
+    /// Begin a few seconds short of an exit of this kind, in its lane: the
+    /// level it leaves, and the side its ramp is on.
+    #[arg(long, value_enum, value_name = "RAMP", conflicts_with_all = ["level", "one_way"])]
+    ramp: Option<StartRamp>,
+}
+
+/// The exits `--ramp` can begin at: the level each leaves, and the side its
+/// ramp is on, which decides where it goes.
+#[derive(clap::ValueEnum, Clone, Copy, Debug, PartialEq, Eq)]
+enum StartRamp {
+    /// The freeway's exit on the left, down to a one-way road.
+    #[value(name = "2-left")]
+    FreewayLeft,
+    /// The freeway's exit on the right, down to a two-way road.
+    #[value(name = "2-right")]
+    FreewayRight,
+    /// A two-way road's exit on the ground, on the right, up to a road above.
+    #[value(name = "1-right")]
+    GroundRight,
+    /// A one-way road's exit on the ground, on the left, up to a road above.
+    #[value(name = "1-left")]
+    GroundLeft,
+}
+
+impl StartRamp {
+    /// The level it leaves, and the side its ramp is on.
+    fn level_and_side(self) -> (u8, Side) {
+        match self {
+            Self::FreewayLeft => (2, Side::Left),
+            Self::FreewayRight => (2, Side::Right),
+            Self::GroundRight => (1, Side::Right),
+            Self::GroundLeft => (1, Side::Left),
+        }
+    }
 }
 
 impl Cli {
     /// The time of day the flags ask for: a fixed phase, or the cycling day.
     fn time_of_day(&self) -> TimeOfDay {
         self.time_of_day.map_or(TimeOfDay::Cycle, TimeOfDay::Fixed)
+    }
+
+    /// The game the flags ask for: its time of day, and where it begins.
+    fn game(&self) -> CarRunner {
+        let game = CarRunner::new().with_time_of_day(self.time_of_day());
+        match self.ramp.map(StartRamp::level_and_side) {
+            Some((level, side)) => game.at_ramp(level, side),
+            None => game.with_level(self.level, !self.one_way),
+        }
     }
 }
 
@@ -202,7 +249,7 @@ fn main() {
     }
 
     if cli.smoke {
-        run_smoke(SMOKE_FRAMES, cli.time_of_day(), cli.level, !cli.one_way);
+        run_smoke(SMOKE_FRAMES, cli.game());
         return;
     }
 
@@ -210,9 +257,7 @@ fn main() {
     // Metal backend. The backend is constructed below the render seam by
     // `stickshift-render` and injected via a factory, so `stickshift-core` never depends on
     // `metal` (ARCHITECTURE §2).
-    let mut game = CarRunner::new()
-        .with_time_of_day(cli.time_of_day())
-        .with_level(cli.level, !cli.one_way);
+    let mut game = cli.game();
     run_windowed(&mut game);
 }
 
@@ -235,16 +280,12 @@ fn run_windowed(game: &mut CarRunner) {
     stickshift_core::run(game);
 }
 
-/// Boot the `offramp` [`Game`](stickshift_core::Game) at `time_of_day` on road
-/// `level` (on the ground, two-way if `two_way`) and drive `frames` frames
-/// headlessly, then report success.
-fn run_smoke(frames: u32, time_of_day: TimeOfDay, level: u8, two_way: bool) {
+/// Boot `game` (the `offramp` [`Game`](stickshift_core::Game), as the flags ask
+/// for it) and drive `frames` frames headlessly, then report success.
+fn run_smoke(frames: u32, mut game: CarRunner) {
     use stickshift_core::headless::Headless;
     use stickshift_core::input::Key;
 
-    let mut game = CarRunner::new()
-        .with_time_of_day(time_of_day)
-        .with_level(level, two_way);
     let mut harness = Headless::new();
 
     // The demo opens frozen on its title prompt, so tap the start key on the first
@@ -278,16 +319,17 @@ mod tests {
     #[test]
     fn smoke_runs_without_panicking() {
         // The oracle must complete for the fixed frame count without requiring a GPU.
-        run_smoke(SMOKE_FRAMES, TimeOfDay::Cycle, 2, true);
+        run_smoke(SMOKE_FRAMES, CarRunner::new());
     }
 
     #[test]
     fn smoke_runs_at_night_too() {
         // The night path adds lights and glowing parts every frame; it must run
         // headlessly just the same.
-        run_smoke(SMOKE_FRAMES, TimeOfDay::Fixed(Phase::Night), 2, true);
-        run_smoke(SMOKE_FRAMES, TimeOfDay::Fixed(Phase::Night), 1, true);
-        run_smoke(SMOKE_FRAMES, TimeOfDay::Fixed(Phase::Night), 1, false);
+        let night = || CarRunner::new().with_time_of_day(TimeOfDay::Fixed(Phase::Night));
+        run_smoke(SMOKE_FRAMES, night());
+        run_smoke(SMOKE_FRAMES, night().with_level(1, true));
+        run_smoke(SMOKE_FRAMES, night().with_level(1, false));
     }
 
     #[test]
@@ -316,6 +358,19 @@ mod tests {
             );
         }
         assert!(Cli::try_parse_from(["offramp", "--time-of-day", "midnight"]).is_err());
+    }
+
+    #[test]
+    fn the_ramp_flag_begins_at_each_kind_of_exit() {
+        for name in ["2-left", "2-right", "1-right", "1-left"] {
+            let cli = Cli::try_parse_from(["offramp", "--ramp", name]).expect("valid flag");
+            // Headlessly too.
+            run_smoke(SMOKE_FRAMES, cli.game());
+        }
+        assert!(Cli::try_parse_from(["offramp", "--ramp", "3-left"]).is_err());
+        // It says where the run begins, so it takes no level of its own.
+        assert!(Cli::try_parse_from(["offramp", "--ramp", "2-left", "--level", "1"]).is_err());
+        assert!(Cli::try_parse_from(["offramp", "--ramp", "1-left", "--one-way"]).is_err());
     }
 
     #[test]
