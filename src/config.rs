@@ -38,6 +38,9 @@ pub(crate) const SPEED_RAMP_SECONDS: f32 = 5.0;
 /// timestep. This stays far below that, and so does twice it, the most
 /// accelerating reaches ([`BOOST_MAX`]).
 pub(crate) const SPEED_MAX: f32 = 45.0;
+/// The speeds a run can begin at (`--speed 1` to `5`): the usual [`SPEED`],
+/// [`SPEED_MAX`], and three evenly between. It speeds up from there as ever.
+pub(crate) const START_SPEEDS: [f32; 5] = [SPEED, 22.0, 30.0, 37.0, SPEED_MAX];
 /// Holding Up accelerates: the car speeds up to this many times the run's
 /// speed (its speed-up so far, [`SPEED_RAMP`]) and holds there...
 pub(crate) const BOOST_MAX: f32 = 2.0;
@@ -430,6 +433,13 @@ pub(crate) const EXIT_ONLY: f32 = 160.0;
 /// How far before the exit-only lane of the exit `--ramp` names a run begins
 /// ([`crate::game::CarRunner::at_ramp`]): a few seconds of driving.
 pub(crate) const RAMP_START_LEAD: f32 = 120.0;
+/// The share of the tyres' grip ([`GRIP`]) a car going along a ramp keeps to
+/// in its turn, the rest left for steering: it slows to the speed that
+/// takes ([`crate::game::ramp_limit`]), about 32.
+pub(crate) const RAMP_GRIP_SHARE: f32 = 0.7;
+/// How fast a car slows for a ramp, in units a second each second: from the
+/// top speed to a ramp's in under half a second.
+pub(crate) const RAMP_BRAKE: f32 = 30.0;
 /// Seconds a ramp taken takes to halve the run's speed.
 pub(crate) const RAMP_SLOW_SECONDS: f32 = 3.0;
 /// The speed traffic slows to down an exit ramp, at the least.

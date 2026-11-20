@@ -826,6 +826,33 @@ pub(crate) fn painted(road: &Road, s: f64) -> ([bool; LANES], Option<usize>) {
     }
 }
 
+/// The lane open at `s` whose centre is nearest `offset`: where a car begins
+/// again across the road after a crash there, so it never begins outside the
+/// road's rails (on a ramp taken, it is the ramp's lane).
+pub(crate) fn nearest_open(road: &Road, s: f64, offset: f32) -> usize {
+    let open = open(road, s);
+    let centre = |lane: usize| (lane as f32 - 0.5 * (LANES - 1) as f32) * LANE_WIDTH;
+    (0..LANES)
+        .filter(|lane| open[*lane])
+        .min_by(|a, b| {
+            (centre(*a) - offset)
+                .abs()
+                .total_cmp(&(centre(*b) - offset).abs())
+        })
+        .unwrap_or(LANES / 2)
+}
+
+/// Whether a car `offset` across the road at `s` is going along a ramp: on
+/// one taken, or in the lane of an exit's ramp leaving the road, past the
+/// line into it, following it off. It slows to what the ramp's turn allows
+/// there.
+pub(crate) fn on_ramp(road: &Road, s: f64, offset: f32) -> bool {
+    if let Some((_, OnTaken::Ramp)) = taken(road, s) {
+        return true;
+    }
+    leaving(road, s).is_some_and(|(c, _)| offset * c.side.sign() as f32 > 0.5 * LANE_WIDTH)
+}
+
 /// The lanes traffic may drive in at `s`. The exit lane closes where its ramp
 /// leaves (the cars in it have taken the ramp), and opens again where the
 /// entrance's ramp joins, for the cars coming up it.
