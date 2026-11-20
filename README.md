@@ -32,6 +32,7 @@ cargo run -p offramp -- --two-way           # begin on a two-way freeway
 cargo run -p offramp -- --ramp 2-left-oneway # begin just short of an exit: the freeway's left one
 cargo run -p offramp -- --speed 3           # begin each run faster: 1 (the usual) to 5 (top speed)
 cargo run -p offramp -- --descent           # begin just short of where the freeway comes down
+cargo run -p offramp -- --ascent            # begin just short of where a road on the ground rises
 ```
 
 The windowed path opens a Metal window. The `--smoke` path boots the same game under
@@ -223,9 +224,13 @@ along a ramp, the car slows to what its turn allows, about 32, however fast the 
 - **Where an exit goes.** Down from the freeway or up from the ground, an exit on the
   right leads to a two-way road or as likely a one-way one; one on the left only to a
   one-way road (a two-way one there would keep left). A two-way road's exits are on the
-  right. A road it leads to that is two-way has an entrance back at the same interchange;
-  a one-way one's entrance is at the next. A ramp down lands before the gore where it
-  meets the road below, then merges as its outer lane.
+  right. So a one-way road has ramps onto two-way roads, and a two-way one has ramps onto
+  one-way roads. A road it leads to that is two-way has an entrance back at the same
+  interchange; a one-way one's entrance is at the next. A ramp down lands before the gore
+  where it meets the road below, then merges as its outer lane.
+- **Every kind in turn.** Each kind of road (its level, one-way or two-way) lays its
+  interchanges in shuffled rounds, every one of them before any comes round again. So a
+  default run meets every kind of road and ramp, whether it drives on or takes the exits.
 - **A two-way freeway** has a concrete median barrier with twin lamps, and beyond it its
   other carriageway with the traffic coming the other way.
 - **A two-way road's other carriageway** is the mirror of its own across the median, on
@@ -240,10 +245,17 @@ along a ramp, the car slows to what its turn allows, about 32, however fast the 
   has no entrance with it, the road runs on two lanes, walls, buildings and guardrail in
   by a lane, until the next entrance on that side. Never fewer than two.
 - **Coming down to the ground.** On the freeway, the interchange that gives a stretch of
-  two lanes its lane back is as likely to bring the freeway itself down to level 1: it
-  starts down a little short of the road it crosses (which passes under it), is down by
-  the gore past it, and a lane of that road, at the ground's level all the way, merges in
-  as the third. It goes on as a road on the ground, one-way or two-way as it was.
+  two lanes its lane back is as often one that brings the freeway itself down to level 1
+  (the two in turn): it starts down a little short of the road it crosses (which passes
+  under it), is down by the gore past it, and a lane of that road, at the ground's level
+  all the way, merges in as the third. It goes on as a road on the ground, one-way or
+  two-way as it was.
+- **Rising to the freeway.** The other way round, one of the interchanges a road on the
+  ground has in turn is where the road itself rises to level 2: its right lane leaves, at
+  the ground's level all the way, onto the one-way road it crosses, and the other two
+  climb from the gore's nose, over that road, to the freeway's level a little beyond it.
+  It goes on as a freeway of two lanes, one-way or two-way as it was, until an interchange
+  gives the lane back.
 
 `--level 1` begins the run on the ground, on a two-way road, or a one-way one with
 `--one-way`. `--two-way` begins it on a two-way freeway. `--ramp <RAMP>` begins it a few
@@ -267,6 +279,9 @@ one), the side its ramp is on, and the road it leads to:
 
 `--descent` begins a run a few seconds short of where the freeway, down to two lanes, comes
 down to the ground (`--descent --two-way` on a two-way freeway).
+`--ascent` begins one a few seconds short of where a two-way road on the ground splits and
+rises (`--ascent --one-way` on a one-way road): stay in the middle lane to climb with it,
+or take the right one to leave on the ground.
 
 The names `--ramp` took before (`2-left`, `2-right`, `2w-two-way`, `2w-one-way`, `1-right`,
 `1-left`) still work.

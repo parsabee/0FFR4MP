@@ -1010,6 +1010,29 @@ impl CarRunner {
         self
     }
 
+    /// The same game begun a few seconds short of where a road on the ground
+    /// (two-way if `two_way`) splits, its right lane leaving at the ground's
+    /// level and the rest rising to the freeway's
+    /// ([`crate::road::Kind::Ascent`]). The `--ascent` flag.
+    pub(crate) fn at_ascent(mut self, two_way: bool) -> Self {
+        use crate::road::Kind;
+        self.road = Self::road_for(1, two_way).with_ascent_next();
+        let progress = ramp_progress(self.session_time);
+        let ascent = loop {
+            if let Some(c) = self.road.crossings().find(|c| c.kind == Kind::Ascent) {
+                break *c;
+            }
+            let further = self.road.end() + 500.0;
+            self.road.extend_to(further, progress);
+        };
+        self.s = ascent.s - f64::from(config::ASCENT_START_LEAD);
+        // In the middle lane, its way up open a while.
+        let lane = config::LANES / 2;
+        self.car.offset = Self::lane_x(lane);
+        self.ramp_start = Some((lane, self.s + f64::from(config::ASCENT_START_LEAD) * 0.5));
+        self
+    }
+
     /// The same game already `seconds` of driving into the session, so the
     /// road it lays has the curves of that far through their ramp: for the
     /// tests of the sharpest curves, and the demo recorder.
@@ -4435,7 +4458,9 @@ mod tests {
     fn in_the_exit_lane_where_its_ramp_leaves_the_player_takes_it_down_a_level() {
         // Drive on, keeping out of trouble; just before an exit's ramp
         // leaves, be in its lane. Traffic may be there: then try the next.
-        let (mut game, mut h) = started();
+        // Each run begun faster than the slowest, so the ramp has a run to
+        // slow even just after a crash.
+        let (mut game, mut h) = start(CarRunner::new().with_start_speed(config::START_SPEEDS[2]));
         let mut pilot = Autopilot::new();
         let diverge = lanes::shape().diverge();
         let mut placed = None;
@@ -4651,6 +4676,59 @@ mod tests {
             start(1, true, Side::Right, Kind::Above),
             start(1, true, Side::Right, Kind::AboveExit),
         ]
+    }
+
+    #[test]
+    fn a_road_on_the_ground_splits_and_the_car_rises_with_it_or_leaves_by_the_right() {
+        for two_way in [true, false] {
+            let game = CarRunner::new().at_ascent(two_way);
+            let ascent = *game
+                .road
+                .crossings()
+                .find(|c| c.kind == crate::road::Kind::Ascent)
+                .expect("an ascent ahead");
+            let down = lanes::crossing_y() - config::GUARDRAIL_DECK_Y;
+            // Staying in the middle, up to the freeway with the road.
+            let (mut game, mut h) = start(game);
+            assert!(
+                (game.road.rise(game.s) - down).abs() < 1e-6,
+                "begun on the ground"
+            );
+            let mut pilot = Autopilot::new();
+            for _ in 0..60 * 120 {
+                if game.s > ascent.s + 150.0 {
+                    break;
+                }
+                take_the_wheel(&game, &mut h, &mut pilot);
+                h.run(&mut game, 1);
+            }
+            assert!(game.s > ascent.s + 150.0, "never got up");
+            assert!(game.road.taken().is_none());
+            assert!(game.road.rise(game.s).abs() < 1e-4, "up on the freeway");
+            assert!((game.player_position().y - config::PLAYER_Y).abs() < 1e-3);
+            // In the right lane, hands off, off onto the road it crosses, on
+            // the ground still.
+            let (mut game, mut h) = start(CarRunner::new().at_ascent(two_way));
+            game.car.offset = CarRunner::lane_x(config::LANES - 1);
+            clear_traffic(&game, &h);
+            for _ in 0..60 * 60 {
+                if game
+                    .road
+                    .taken()
+                    .is_some_and(|t| game.s > t.s + t.length + 20.0)
+                {
+                    break;
+                }
+                h.input_mut().release_key(Key::Left);
+                h.run(&mut game, 1);
+                assert_eq!(game.state, GameState::Playing, "{two_way}: crashed");
+            }
+            assert!(game.road.taken().is_some(), "{two_way}: took it");
+            assert!(
+                (game.road.rise(game.s) - down).abs() < 1e-4,
+                "on the ground"
+            );
+        }
     }
 
     #[test]
@@ -4925,7 +5003,13 @@ mod tests {
 
     #[test]
     fn along_two_lanes_the_wall_buildings_and_lamps_come_in() {
-        let (mut game, mut h) = start(CarRunner::new().with_level(1, true));
+        // Its first interchange an exit up, with no entrance back.
+        let mut game = CarRunner::new().with_level(1, true);
+        game.road = game
+            .road
+            .clone()
+            .with_first_kind(crate::road::Kind::AboveExit);
+        let (mut game, mut h) = start(game);
         let interval = f64::from(h.scene().config().spawn_interval);
         let mut pilot = Autopilot::new();
         // Drive until a lot of the stretch of two lanes has streamed in.

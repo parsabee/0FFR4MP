@@ -65,8 +65,8 @@ use crate::config::{
     CROSSING_CUT_BLEND, CROSSING_CUT_HALF, CROSSING_LIFT, CURVE_ANGLE_MAX_DEG,
     CURVE_ANGLE_START_DEG, CURVE_GRIP_SHARE, CURVE_HEADING_LIMIT_DEG, CURVE_RADIUS_START_SCALE,
     CURVE_RAMP_SECONDS, CURVE_SPIRAL_MAX, CURVE_SPIRAL_MIN, CURVE_SPIRAL_SHARE,
-    CURVE_START_STRAIGHT, CURVE_STRAIGHT_END, CURVE_STRAIGHT_START, DESCENT_CHANCE, DESCENT_FROM,
-    GRIP, GROUND_Y, GUARDRAIL_DECK_Y, INTERCHANGE_AFTER, INTERCHANGE_BEFORE, INTERCHANGE_FIRST,
+    CURVE_START_STRAIGHT, CURVE_STRAIGHT_END, CURVE_STRAIGHT_START, DESCENT_FROM, GRIP, GROUND_Y,
+    GUARDRAIL_DECK_Y, INTERCHANGE_AFTER, INTERCHANGE_BEFORE, INTERCHANGE_FIRST,
     INTERCHANGE_HEADING_DEG, INTERCHANGE_LEAD, INTERCHANGE_OPEN, INTERCHANGE_OPEN_BLEND,
     INTERCHANGE_SPACING, SPEED_MAX,
 };
@@ -85,6 +85,36 @@ const START_BEHIND: f64 = 300.0;
 /// using [`CURVE_GRIP_SHARE`] of its grip (`v² / a`).
 pub(crate) fn min_radius() -> f64 {
     f64::from(SPEED_MAX * SPEED_MAX / (CURVE_GRIP_SHARE * GRIP))
+}
+
+/// Every interchange a road on `level` (two-way if `two_way`) may lay where
+/// it has no lane to give back, by side and kind. Down from the freeway, or
+/// up from the ground, an exit on the right leads to a two-way road or a
+/// one-way one, on the left only to a one-way one (a two-way one there would
+/// keep left); a two-way road's are on the right. On the ground, the road may
+/// split there instead, its right lane leaving and the rest rising.
+fn in_turn(level: u8, two_way: bool) -> &'static [(Side, Kind)] {
+    use Kind::{Above, AboveExit, Ascent, Below, BelowExit};
+    use Side::{Left, Right};
+    match (level, two_way) {
+        (2, false) => &[(Right, Below), (Right, BelowExit), (Left, BelowExit)],
+        (2, true) => &[(Right, Below), (Right, BelowExit)],
+        (_, false) => &[
+            (Right, Above),
+            (Right, AboveExit),
+            (Left, AboveExit),
+            (Right, Ascent),
+        ],
+        (_, true) => &[(Right, Above), (Right, AboveExit), (Right, Ascent)],
+    }
+}
+
+/// Shuffle `items` in place with `rng`.
+fn shuffle<T>(items: &mut [T], rng: &mut Rng) {
+    for i in (1..items.len()).rev() {
+        let j = ((rng.next_unit() * (i + 1) as f32) as usize).min(i);
+        items.swap(i, j);
+    }
 }
 
 /// How far into the session's curve ramp `seconds` of driving is: `0` at the
@@ -216,6 +246,13 @@ pub(crate) enum Kind {
     /// over it and down by the gore past it, and the entrance from it, at its
     /// level all the way, merges in there. The freeway goes on on the ground.
     Descent,
+    /// The other end of a [`Self::Descent`]: a one-way road on the ground,
+    /// headed the way the ramps turn, as [`Self::BelowExit`], that the road
+    /// (on the ground too) splits at: its right lane leaves, at the ground's
+    /// level all the way, onto that road, and the other two rise from the
+    /// gore's nose, passing over it, to the freeway's level past it. The road
+    /// goes on up there, two lanes until an entrance gives the lane back.
+    Ascent,
 }
 
 impl Kind {
@@ -223,7 +260,7 @@ impl Kind {
     pub(crate) fn has_exit(self) -> bool {
         matches!(
             self,
-            Self::Below | Self::BelowExit | Self::Above | Self::AboveExit
+            Self::Below | Self::BelowExit | Self::Above | Self::AboveExit | Self::Ascent
         )
     }
 
@@ -362,6 +399,17 @@ pub(crate) struct Road {
     /// Whether the first entrance that ends a two-lane stretch of the
     /// freeway brings it down to the ground ([`Self::with_descent_next`]).
     descent_next: bool,
+    /// Whether the first interchange on the ground that may splits the road
+    /// and rises ([`Self::with_ascent_next`]).
+    ascent_next: bool,
+    /// What is left of the round of interchanges a road like this one lays
+    /// in turn where it has no lane to give back, one for each level and
+    /// whether it is two-way ([`Self::draw`]).
+    in_turn: [Vec<(Side, Kind)>; 4],
+    /// What is left of the round of ways a two-lane stretch of the freeway
+    /// gets its lane back: whether it comes down to the ground, or an
+    /// entrance up from below.
+    lane_back: Vec<bool>,
 }
 
 impl Road {
@@ -397,6 +445,9 @@ impl Road {
             first_side: None,
             first_kind: None,
             descent_next: false,
+            ascent_next: false,
+            in_turn: Default::default(),
+            lane_back: Vec::new(),
         }
         .sampled()
     }
@@ -515,10 +566,10 @@ impl Road {
         self
     }
 
-    /// The same road with the ramps of its first interchange on `side`,
-    /// whichever way it leans there: an exit down to a road below (on the
-    /// left, a one-way one), or on the ground, up to one above. A two-way
-    /// road's ramps are on the right all the same.
+    /// The same road with the ramps of its first interchange on `side`: an
+    /// exit down to a road below (on the left, a one-way one), or on the
+    /// ground, up to one above. A two-way road's ramps are on the right all
+    /// the same.
     pub(crate) fn with_first_exit(mut self, side: Side) -> Self {
         self.first_side = Some(side);
         self
@@ -537,6 +588,14 @@ impl Road {
     /// ([`Kind::Descent`]), for `--descent`.
     pub(crate) fn with_descent_next(mut self) -> Self {
         self.descent_next = true;
+        self
+    }
+
+    /// The same road with its first interchange on the ground that may split
+    /// it, its right lane leaving at the ground's level and the rest rising to
+    /// the freeway's ([`Kind::Ascent`]), for `--ascent`.
+    pub(crate) fn with_ascent_next(mut self) -> Self {
+        self.ascent_next = true;
         self
     }
 
@@ -584,7 +643,12 @@ impl Road {
         clear: f64,
     ) {
         let level = GROUND_Y + CROSSING_LIFT - GUARDRAIL_DECK_Y;
-        let by = if kind.above() { -level } else { level };
+        // Off a road splitting on the ground, it stays on the ground.
+        let by = match kind {
+            Kind::Ascent => 0.0,
+            kind if kind.above() => -level,
+            _ => level,
+        };
         // Drop what was laid past `s`.
         while self.pieces.len() > 1 && self.pieces.back().is_some_and(|p| p.s0 >= s) {
             self.pieces.pop_back();
@@ -737,8 +801,10 @@ impl Road {
     }
 
     /// Lay an interchange: a straight lead-in, a bend to
-    /// [`INTERCHANGE_HEADING_DEG`] toward the side the road leans (its ramps'
-    /// side), and the straight through the crossing.
+    /// [`INTERCHANGE_HEADING_DEG`] toward its ramps' side, and the straight
+    /// through the crossing. Which it is, and on which side, is the next a
+    /// road like this one has in turn ([`Self::draw`]), but for one asked
+    /// for at the start.
     fn lay_interchange(&mut self, progress: f32) {
         let u = f64::from(progress.clamp(0.0, 1.0));
         let mut rng = Rng::new(hash_u64(self.seed ^ hash_u64(self.sections)));
@@ -756,12 +822,16 @@ impl Road {
             .map(|(_, _, side)| *side);
         let (side, kind) = match open {
             // Two lanes since an exit with no way back: the entrance that
-            // gives the lane back, on its side.
-            // On the freeway, as likely one that brings it down to the
-            // ground there.
+            // gives the lane back, on its side; on the freeway, as often one
+            // that brings it down to the ground there, the two in turn.
             Some(side) if self.level == 2 => {
-                let down =
-                    std::mem::take(&mut self.descent_next) || rng.next_unit() < DESCENT_CHANCE;
+                let down = std::mem::take(&mut self.descent_next) || {
+                    if self.lane_back.is_empty() {
+                        self.lane_back = vec![true, false];
+                        shuffle(&mut self.lane_back, &mut rng);
+                    }
+                    self.lane_back.pop() == Some(true)
+                };
                 (
                     side,
                     if down {
@@ -772,32 +842,21 @@ impl Road {
                 )
             }
             Some(side) => (side, Kind::AboveEntrance),
+            // Begun short of where a road on the ground splits, that first.
+            None if self.level == 1 && std::mem::take(&mut self.ascent_next) => {
+                (Side::Right, Kind::Ascent)
+            }
+            // Begun at an exit of one kind, that one, on the side asked for
+            // (a two-way road's on the right).
+            None if self.first_kind.is_some() => {
+                let asked = self.first_side.take().unwrap_or(Side::Right);
+                let side = if two_way { Side::Right } else { asked };
+                (side, self.first_kind.take().expect("asked for"))
+            }
+            // Otherwise the next in turn, on the side asked for if one is.
             None => {
-                // Leaning right, the road heads left of the axis and its
-                // ramps turn right onto a crossing road headed right of it;
-                // and the mirror. A two-way road's ramps are on the right.
-                let leaning = if heading >= 0.0 {
-                    Side::Left
-                } else {
-                    Side::Right
-                };
-                let side = match self.first_side.take().unwrap_or(leaning) {
-                    _ if two_way => Side::Right,
-                    side => side,
-                };
-                // An exit to the other level: on the left only to a one-way
-                // road (a two-way one there would keep left); on the right,
-                // to a two-way road or as likely a one-way one. Down from the
-                // freeway, up from the ground.
-                let two_way_road = side == Side::Right && rng.next_unit() < 0.5;
-                let kind = match (self.level, two_way_road) {
-                    (2, true) => Kind::Below,
-                    (2, false) => Kind::BelowExit,
-                    (_, true) => Kind::Above,
-                    (_, false) => Kind::AboveExit,
-                };
-                let kind = self.first_kind.take().unwrap_or(kind);
-                (side, kind)
+                let side = self.first_side.take();
+                self.draw(two_way, side, &mut rng)
             }
         };
         let target = -side.sign() * f64::from(INTERCHANGE_HEADING_DEG).to_radians();
@@ -832,9 +891,43 @@ impl Road {
             });
             self.level = 1;
         }
+        if kind == Kind::Ascent {
+            // Up to the freeway: from the nose of the gore where its right lane
+            // has left to a little past the crossing, as a road comes down.
+            let nose = crate::lanes::shape().nose_u();
+            self.rises.push(Rise {
+                from: at + nose,
+                to: at + f64::from(DESCENT_FROM),
+                by: GUARDRAIL_DECK_Y - GROUND_Y - CROSSING_LIFT,
+            });
+            self.level = 2;
+        }
         self.interchanges += 1;
         let [lo, hi] = INTERCHANGE_SPACING.map(f64::from);
         self.next_interchange = self.end() + lo + (hi - lo) * f64::from(rng.next_unit());
+    }
+
+    /// The next interchange a road like this one (on its level, two-way if
+    /// `two_way`) has in turn where it has no lane to give back: its round of
+    /// them all ([`in_turn`]) is dealt shuffled, and each is laid once before
+    /// any comes round again, so every road meets every kind it may lay. On
+    /// `side` if asked (not a split, which a road lays only left to itself);
+    /// a fresh round is dealt after what is left if nothing there fits.
+    fn draw(&mut self, two_way: bool, side: Option<Side>, rng: &mut Rng) -> (Side, Kind) {
+        let side = side.filter(|_| !two_way);
+        let fits = |&(s, k): &(Side, Kind)| side.is_none_or(|want| s == want && k != Kind::Ascent);
+        let level = self.level;
+        let left = &mut self.in_turn[usize::from(level == 1) * 2 + usize::from(two_way)];
+        if !left.iter().any(fits) {
+            let mut round = in_turn(level, two_way).to_vec();
+            shuffle(&mut round, rng);
+            left.splice(0..0, round);
+        }
+        let at = left
+            .iter()
+            .rposition(fits)
+            .expect("a fresh round has one on either side");
+        left.remove(at)
     }
 
     /// Lay a straight and the curve after it, or an interchange when one is
@@ -1139,6 +1232,48 @@ mod tests {
         let far = f64::from(INTERCHANGE_OPEN + INTERCHANGE_OPEN_BLEND) + 1.0;
         assert_eq!(road.openness(c.s - far, c.side), 0.0);
         assert!(!road.kept_clear(c.s - far, c.side));
+    }
+
+    #[test]
+    fn each_road_lays_every_interchange_it_may_before_any_comes_round_again() {
+        for (start, two_way) in [
+            (Road::new(SEED), false),
+            (Road::new(SEED).with_median(), true),
+            (Road::new(SEED).on_ground(false), false),
+            (Road::new(SEED).on_ground(true), true),
+        ] {
+            let mut road = start;
+            road.extend_to(150_000.0, 0.5);
+            // What the road laid on each level (the way it began) where it
+            // had no lane to give back, in order; and how the freeway's
+            // two-lane stretches got their lane back.
+            let mut laid: [Vec<(Side, Kind)>; 2] = Default::default();
+            let mut backs = Vec::new();
+            for c in road.crossings() {
+                let ground = c.kind.above() || c.kind == Kind::Ascent;
+                assert_eq!(road.two_way(c.s).is_some(), two_way, "the way it began");
+                match c.kind {
+                    Kind::Descent => backs.push(true),
+                    Kind::BelowEntrance => backs.push(false),
+                    Kind::AboveEntrance => {}
+                    kind => laid[usize::from(ground)].push((c.side, kind)),
+                }
+            }
+            // Up and down, on both levels.
+            for (picks, level) in laid.iter().zip([2, 1]) {
+                let round = in_turn(level, two_way);
+                assert!(picks.len() >= 2 * round.len(), "{level}: {picks:?}");
+                for dealt in picks.chunks_exact(round.len()) {
+                    for each in round {
+                        assert!(dealt.contains(each), "{each:?} not in {dealt:?}");
+                    }
+                }
+            }
+            assert!(backs.len() >= 4);
+            for dealt in backs.chunks_exact(2) {
+                assert_ne!(dealt[0], dealt[1], "down to the ground as often");
+            }
+        }
     }
 
     #[test]

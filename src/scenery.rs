@@ -738,32 +738,51 @@ fn push_two_way(bytes: &mut Vec<u8>, indices: &mut Vec<u32>, lot: Lot<'_>) {
             continue;
         };
         let sign = side.sign() as f32;
-        let y = deck_y(lot.road, mid);
         let (pa, pb) = (lot.local(a, 0.0, 0.0), lot.local(b, 0.0, 0.0));
         let half_len = 0.5 * ((pb[0] - pa[0]).hypot(pb[2] - pa[2])) + 0.01;
         // The other carriageway's slab, under it as the road's own is under
-        // its: up on the freeway it stands clear of the ground.
+        // its (below its lower end, so on a slope it never shows through):
+        // up on the freeway it stands clear of the ground.
+        let low = deck_y(lot.road, a).min(deck_y(lot.road, b));
         let (near, far) = mirrored_edges(lot.road, mid, sign * lanes::median_x());
         let c = lot.local(mid, 0.5 * (near + far), 0.0);
         push_turned_box(
             bytes,
             indices,
-            [c[0], y - 0.03 - 0.5 * DECK_THICKNESS, c[2]],
+            [c[0], low - 0.03 - 0.5 * DECK_THICKNESS, c[2]],
             [0.5 * (far - near) + 0.05, 0.5 * DECK_THICKNESS, half_len],
             lot.heading(mid),
             CONCRETE,
         );
-        // The median barrier. (The other carriageway's guardrail and paint
-        // mirror the road's own: [`rail_geometry`], [`push_markings`].)
-        let c = lot.local(mid, sign * lanes::median_x(), 0.0);
-        push_turned_box(
-            bytes,
-            indices,
-            [c[0], y + 0.45, c[2]],
-            [0.3, 0.45, half_len],
-            lot.heading(mid),
-            CONCRETE,
-        );
+        // The median barrier, its foot and top following the deck from one
+        // row to the next, so on a slope it runs smooth, not in steps. (The
+        // other carriageway's guardrail and paint mirror the road's own:
+        // [`rail_geometry`], [`push_markings`].)
+        let x = sign * lanes::median_x();
+        let (ya, yb) = (deck_y(lot.road, a), deck_y(lot.road, b));
+        let at = |s: f64, dx: f32, y: f32| lot.local(s, x + dx, y);
+        let (w, h, foot) = (0.3, 0.9, 0.05);
+        let [bl, br, fr, fl] = [(a, -w, ya), (a, w, ya), (b, w, yb), (b, -w, yb)];
+        let low = |(s, dx, y): (f64, f32, f32)| at(s, dx, y - foot);
+        let high = |(s, dx, y): (f64, f32, f32)| at(s, dx, y + h);
+        let middle = Vec3::from(at(mid, 0.0, 0.5 * (ya + yb) + 0.5 * h));
+        for corners in [
+            [high(bl), high(br), high(fr), high(fl)],
+            [low(bl), high(bl), high(fl), low(fl)],
+            [low(br), high(br), high(fr), low(fr)],
+            [low(bl), low(br), high(br), high(bl)],
+            [low(fl), low(fr), high(fr), high(fl)],
+        ] {
+            let [p, q, r, _] = corners.map(Vec3::from);
+            let centre = corners.iter().map(|&c| Vec3::from(c)).sum::<Vec3>() * 0.25;
+            let normal = (q - p).cross(r - p).normalize_or_zero();
+            let outward = if normal.dot(centre - middle) < 0.0 {
+                -normal
+            } else {
+                normal
+            };
+            push_quad(bytes, indices, corners, outward.into(), CONCRETE);
+        }
     }
 }
 
@@ -866,7 +885,7 @@ pub(crate) fn crossing_geometry(
     // one-way road is the carriageway its ramp joins or leaves.
     let centres = match crossing.kind {
         Kind::Below | Kind::Above => vec![-middle, middle],
-        Kind::BelowExit | Kind::AboveExit => vec![-middle],
+        Kind::BelowExit | Kind::AboveExit | Kind::Ascent => vec![-middle],
         Kind::BelowEntrance | Kind::AboveEntrance | Kind::Descent => vec![middle],
     };
 
