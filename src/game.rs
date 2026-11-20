@@ -90,6 +90,9 @@ pub(crate) struct CarRunner {
     /// The road: its centreline from a little behind the player to beyond
     /// everything drawn, laid ahead as the player goes.
     pub(crate) road: Road,
+    /// The seed the session's road and traffic grow from
+    /// ([`Self::with_seed`]): the same one lays the same road.
+    seed: u64,
     /// The next lot of road to stream in. Every lot before it has streamed;
     /// the far city band draws from it on.
     pub(crate) next_lot: i64,
@@ -850,6 +853,7 @@ impl CarRunner {
             car: CarState::default(),
             s: 0.0,
             road: Road::new(config::SEED),
+            seed: config::SEED,
             next_lot: 0,
             prepared: VecDeque::new(),
             live: VecDeque::new(),
@@ -920,17 +924,28 @@ impl CarRunner {
         self
     }
 
+    /// The same game with its road and traffic grown from `seed` rather than
+    /// [`config::SEED`]: a launch's own (the `--seed` flag, or one of its
+    /// own each launch). Set before where it begins ([`Self::with_level`]
+    /// and the rest), which lay the road from it.
+    pub(crate) fn with_seed(mut self, seed: u64) -> Self {
+        self.seed = seed;
+        self.road = Road::new(seed);
+        self.rng = Rng::new(seed);
+        self
+    }
+
     /// The same game begun on road `level`: `2`, the freeway, or `1`, a road
     /// on the ground ([`Road::on_ground`]); two-way if `two_way`
     /// ([`Road::with_median`]).
     pub(crate) fn with_level(mut self, level: u8, two_way: bool) -> Self {
-        self.road = Self::road_for(level, two_way);
+        self.road = self.road_for(level, two_way);
         self
     }
 
     /// The road a session on `level` begins on, two-way if `two_way`.
-    fn road_for(level: u8, two_way: bool) -> Road {
-        let road = Road::new(config::SEED);
+    fn road_for(&self, level: u8, two_way: bool) -> Road {
+        let road = Road::new(self.seed);
         match (level, two_way) {
             (1, two_way) => road.on_ground(two_way),
             (_, true) => road.with_median(),
@@ -951,7 +966,7 @@ impl CarRunner {
         side: crate::road::Side,
         onto: Option<crate::road::Kind>,
     ) -> Self {
-        let road = Self::road_for(level, two_way).with_first_exit(side);
+        let road = self.road_for(level, two_way).with_first_exit(side);
         self.road = match onto {
             Some(kind) => road.with_first_kind(kind),
             None => road,
@@ -990,7 +1005,8 @@ impl CarRunner {
     /// flag.
     pub(crate) fn at_descent(mut self, two_way: bool) -> Self {
         use crate::road::{Kind, Side};
-        self.road = Self::road_for(2, two_way)
+        self.road = self
+            .road_for(2, two_way)
             .with_first_exit(Side::Right)
             .with_first_kind(Kind::BelowExit)
             .with_descent_next();
@@ -1016,7 +1032,7 @@ impl CarRunner {
     /// ([`crate::road::Kind::Ascent`]). The `--ascent` flag.
     pub(crate) fn at_ascent(mut self, two_way: bool) -> Self {
         use crate::road::Kind;
-        self.road = Self::road_for(1, two_way).with_ascent_next();
+        self.road = self.road_for(1, two_way).with_ascent_next();
         let progress = ramp_progress(self.session_time);
         let ascent = loop {
             if let Some(c) = self.road.crossings().find(|c| c.kind == Kind::Ascent) {
@@ -3524,7 +3540,8 @@ impl Game for CarRunner {
         // reach, with a traffic car on every traffic lot.
         self.stream_road(ctx, true);
         // Begun short of an exit: none right where the car is, nor in the
-        // way to the ramp.
+        // way to the ramp, nor beside that way, from where one might move
+        // into it to take the exit too.
         if let Some((lane, nose)) = self.ramp_start {
             self.clear_around_player(ctx);
             let s = self.s;
@@ -3532,7 +3549,9 @@ impl Game for CarRunner {
                 .world()
                 .query::<(&Driver, &Obstacle)>()
                 .iter()
-                .filter(|(_, (driver, _))| driver.lane == lane && (s..=nose).contains(&driver.s))
+                .filter(|(_, (driver, _))| {
+                    driver.lane.abs_diff(lane) <= 1 && (s..=nose).contains(&driver.s)
+                })
                 .map(|(e, _)| e)
                 .collect();
             let scene = ctx.scene_mut();
@@ -4305,8 +4324,11 @@ mod tests {
         let config = h.scene().config();
         let band = game.far_city(config);
         let edge = streamed_edge(&h);
-        let player = game.player_position();
-        let ahead = |far: &FarBuilding| player.z - far.building.transform.position.z;
+        // How far along the road ahead of the car (the band's own measure:
+        // where the road bends, a building out beside it may lie further
+        // along the world's axis).
+        let interval = f64::from(config.spawn_interval);
+        let ahead = |far: &FarBuilding| (far.slot as f64 * interval - game.s) as f32;
 
         // It starts at the slot after the streamed edge, with no slot both
         // streamed and in the band, and reaches out to its reach.
@@ -6209,8 +6231,11 @@ mod tests {
     fn streaming_stays_bounded_over_a_long_run() {
         // Endless streaming must not leak: entity and body counts stay flat over a
         // long run that keeps moving (replaying after every crash) and crosses
-        // floating-origin rebases.
-        let (mut game, mut h) = started();
+        // floating-origin rebases. Begun on the ground, two-way, where the
+        // most is streamed (walls and buildings at the road, the oncoming
+        // carriageway and its traffic), so the count held to is the most a
+        // window holds on any road the run goes on to.
+        let (mut game, mut h) = start(CarRunner::new().with_level(1, true));
         let step = |game: &mut CarRunner, h: &mut Headless| {
             if game.state == GameState::GameOver {
                 h.input_mut().press_key(Key::Space);

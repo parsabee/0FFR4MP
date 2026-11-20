@@ -382,8 +382,9 @@ pub(crate) const CURVE_SPIRAL_MAX: f32 = 90.0;
 /// straight, so one comes within the first minute.
 pub(crate) const INTERCHANGE_FIRST: f32 = 300.0;
 /// Road laid between the end of one interchange and the start of the next, in
-/// world units: drawn from this range.
-pub(crate) const INTERCHANGE_SPACING: [f32; 2] = [900.0, 1500.0];
+/// world units: drawn from this range. With the interchanges' own straights
+/// and bends, one comes every 700 or so.
+pub(crate) const INTERCHANGE_SPACING: [f32; 2] = [100.0, 300.0];
 /// How far off the world's forward axis the road heads through an
 /// interchange, in degrees: half of the right angle the road and the crossing
 /// road make, so both lie within [`CURVE_HEADING_LIMIT_DEG`].
@@ -392,10 +393,15 @@ pub(crate) const INTERCHANGE_HEADING_DEG: f32 = 45.0;
 /// once.
 pub(crate) const INTERCHANGE_LEAD: f32 = 80.0;
 /// The straight from the end of the bend to the crossing, and from the
-/// crossing on.
-pub(crate) const INTERCHANGE_BEFORE: f32 = 260.0;
+/// crossing on: past where the ramps leave and join, so they turn off and on
+/// a straight road.
+pub(crate) const INTERCHANGE_BEFORE: f32 = 160.0;
 /// See [`INTERCHANGE_BEFORE`].
-pub(crate) const INTERCHANGE_AFTER: f32 = 260.0;
+pub(crate) const INTERCHANGE_AFTER: f32 = 160.0;
+/// How much wider than the tightest curve the bend into an interchange is at
+/// the start of a session, narrowing to it over the ramp (a curve's is
+/// [`CURVE_RADIUS_START_SCALE`]).
+pub(crate) const INTERCHANGE_BEND_SCALE: f32 = 1.3;
 /// Half the length of road around a crossing kept open on its ramps' side: no
 /// buildings, and the ground levelled.
 pub(crate) const INTERCHANGE_OPEN: f32 = 150.0;

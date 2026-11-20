@@ -44,6 +44,8 @@
 //! freeway, down to two lanes, comes down to the ground; `--ascent`, of where
 //! a road on the ground splits, its right lane leaving and the rest rising.
 //! `--speed <1-5>` begins each run faster: 1 is the usual 14, 5 the top speed.
+//! Each launch lays a road of its own, and prints its seed; `--seed <SEED>`
+//! drives that road again.
 //!
 //! # Controls
 //!
@@ -218,6 +220,12 @@ struct Cli {
     /// crosses, the other two rising to the freeway.
     #[arg(long, conflicts_with_all = ["level", "two_way", "ramp", "descent"])]
     ascent: bool,
+
+    /// The road to drive: the same seed lays the same road (and traffic)
+    /// every time. Without it, each launch lays a road of its own (the smoke
+    /// oracle the same one every time); the window's launch prints its seed.
+    #[arg(long, value_name = "SEED")]
+    seed: Option<u64>,
 }
 
 /// The exits `--ramp` can begin at, each named `ROAD-SIDE-DESTINATION`: the
@@ -295,6 +303,7 @@ impl Cli {
     fn game(&self) -> CarRunner {
         let speed = config::START_SPEEDS[usize::from(self.speed - 1)];
         let game = CarRunner::new()
+            .with_seed(self.seed.unwrap_or(config::SEED))
             .with_time_of_day(self.time_of_day())
             .with_start_speed(speed);
         if self.descent {
@@ -316,7 +325,7 @@ impl Cli {
 }
 
 fn main() {
-    let cli = Cli::parse();
+    let mut cli = Cli::parse();
 
     // Find `assets/` once, up front, so an installed binary with a missing or
     // misplaced asset dir says so plainly instead of panicking mid-boot.
@@ -337,12 +346,25 @@ fn main() {
         return;
     }
 
+    // A road of its own each launch, unless one is asked for; said, so it can
+    // be driven again.
+    let seed = *cli.seed.get_or_insert_with(launch_seed);
+    eprintln!("seed: {seed} (drive this road again with --seed {seed})");
+
     // Windowed path: boots the same `Game` under the winit entry, driving a real
     // Metal backend. The backend is constructed below the render seam by
     // `stickshift-render` and injected via a factory, so `stickshift-core` never depends on
     // `metal` (ARCHITECTURE §2).
     let mut game = cli.game();
     run_windowed(&mut game);
+}
+
+/// A seed of the launch's own, from the clock: a different road each time.
+fn launch_seed() -> u64 {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos() as u64);
+    rng::hash_u64(nanos ^ u64::from(std::process::id()))
 }
 
 /// Launch the windowed engine with the Metal backend on macOS.
@@ -551,6 +573,46 @@ mod tests {
         for clash in ["--descent", "--two-way", "--ramp=2-left"] {
             assert!(Cli::try_parse_from(["offramp", "--ascent", clash]).is_err());
         }
+    }
+
+    #[test]
+    fn the_seed_flag_lays_the_road_from_it_and_each_seed_lays_its_own() {
+        use crate::road::{Kind, Side};
+        let first = |args: &[&str]| {
+            let cli = Cli::try_parse_from(args).expect("valid flags");
+            let mut game = cli.game();
+            game.road.extend_to(3000.0, 0.0);
+            let c = *game.road.crossings().next().expect("an interchange");
+            (c.side, c.kind, c.s)
+        };
+        // The same seed, the same road; without one (as the smoke oracle
+        // runs), the fixed one.
+        assert_eq!(
+            first(&["offramp", "--seed", "7"]),
+            first(&["offramp", "--seed", "7"])
+        );
+        assert_eq!(
+            first(&["offramp"]),
+            first(&["offramp", "--seed", &config::SEED.to_string()])
+        );
+        // From one seed to the next, the first exit is any of the freeway's.
+        let mut seen = Vec::new();
+        for seed in 0..24 {
+            let (side, kind, _) = first(&["offramp", "--seed", &seed.to_string()]);
+            if !seen.contains(&(side, kind)) {
+                seen.push((side, kind));
+            }
+        }
+        for each in [
+            (Side::Right, Kind::Below),
+            (Side::Right, Kind::BelowExit),
+            (Side::Left, Kind::BelowExit),
+        ] {
+            assert!(seen.contains(&each), "never first: {each:?}");
+        }
+        // And a start asked for is laid on that seed's road.
+        let (side, kind, _) = first(&["offramp", "--seed", "7", "--ramp", "2-left-oneway"]);
+        assert_eq!((side, kind), (Side::Left, Kind::BelowExit));
     }
 
     #[test]
