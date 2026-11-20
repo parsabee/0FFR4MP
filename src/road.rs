@@ -329,8 +329,9 @@ pub(crate) struct Taken {
     /// its ground already laid by the road it came off: no ground of its
     /// own, and no buildings until a building's depth past it.
     pub(crate) clear: f64,
-    /// Whether it climbs, to a crossing road above: it runs beside that
-    /// road's deck, short of its level, before it joins it.
+    /// Whether it climbs, to a crossing road above (else it drops to one
+    /// below). Either way it is at that road's level by the nose of the gore
+    /// where it meets it, and merges flat.
     pub(crate) up: bool,
 }
 
@@ -668,14 +669,14 @@ impl Road {
         self.push(0.0, k, spiral);
         self.push(k, k, length - 2.0 * spiral);
         self.push(k, 0.0, spiral);
-        // Down to a road below, landed by the nose of the gore where it
-        // meets it, as far from the end as the one it left by is from the
-        // start; up to a road above, by the end.
+        // Down to a road below or up to one above, at its level by the nose
+        // of the gore where it meets it, as far from the end as the one it
+        // left by is from the start.
         // Laid ahead, a freeway coming down to the ground goes with the rest.
         self.rises.retain(|r| r.from < s);
         self.rises.push(Rise {
             from: s + nose,
-            to: s + if kind.above() { length } else { length - nose },
+            to: s + length - nose,
             by,
         });
         // Onto the other level, three lanes with the ramp's: two-way no more

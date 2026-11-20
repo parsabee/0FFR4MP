@@ -17,8 +17,10 @@
 //! Every ramp has the same shape ([`RampShape`]): it leaves the edge lane
 //! where it is, turns away on a spiral, an arc and a spiral, runs on along the
 //! crossing road and narrows away into it. It stays level with the road until
-//! its gore's nose, where it is clear of it, then drops to the crossing road's
-//! level by the end of its run. It is placed so that it lands as the crossing road's outer lane. An
+//! its gore's nose, where it is clear of it, then drops (or, to a road above,
+//! climbs) to the crossing road's level by the nose of the gore where it meets
+//! that road, clear of it there too, and runs on level from there to merge as
+//! its outer lane. An
 //! exit on the left is its mirror image across the road, and an entrance the
 //! exit's mirror image across the crossing road, driven the other way. Each
 //! is laid out in its interchange's frame: `u` forward along the road from the
@@ -147,18 +149,6 @@ impl RampPoint {
 /// Spacing of a ramp shape's stored points along it.
 const STEP: f64 = 0.5;
 
-/// How far short of its end a ramp's inner guardrail stops, beside the
-/// crossing road's carriageway it joins.
-const RAMP_JOIN: f64 = 15.0;
-
-/// Where a ramp runs beside the carriageway of the crossing road it joins or
-/// leaves, short of that road's level, how far out from the carriageway's
-/// centre the two meet: just past the outer line of its two lanes. A road
-/// above reaches out no further, so the ramp never runs under it; a ramp
-/// reaches in no further ([`ramp_inside`]), so it never runs over a road
-/// below's lanes. The edge between them is the ramp's inner barrier.
-pub(crate) const BESIDE_RAMP: f64 = 1.6;
-
 /// How far a ramp's guardrails stand in from its deck's edges.
 const RAIL_INSET: f64 = (RAMP_HALF - RAMP_RAIL) as f64;
 
@@ -166,12 +156,13 @@ const RAIL_INSET: f64 = (RAMP_HALF - RAMP_RAIL) as f64;
 /// its inner guardrail stands, `t` along it as an exit: [`RAMP_HALF`] and
 /// [`RAMP_RAIL`], but never over the deck of a road it runs alongside, which
 /// it meets edge to edge (negative where its lane is still all on that deck):
-/// the road it leaves, all three lanes wide until its gore's nose; down at a
-/// road below, the one it merges into, all three lanes wide from the nose of
-/// the gore where they meet; and up beside a road above (`above`), never
-/// nearer that road's carriageway's centre than [`BESIDE_RAMP`], its
-/// guardrail coming in with its deck's edge as far as its lane's line.
-pub(crate) fn ramp_inside(t: f64, above: bool) -> (f32, f32) {
+/// the road it leaves, all three lanes wide until its gore's nose; and the
+/// crossing road it merges into, above or below, all three lanes wide from
+/// the nose of the gore where they meet. Short of that nose the crossing road
+/// is two lanes wide and the ramp clear of it, a gore between, so a ramp
+/// still climbing never runs under a road above, nor one still dropping over
+/// a road below.
+pub(crate) fn ramp_inside(t: f64) -> (f32, f32) {
     let shape = shape();
     let full = f64::from(RAMP_HALF);
     let half = f64::from(0.5 * ROAD_WIDTH);
@@ -181,12 +172,8 @@ pub(crate) fn ramp_inside(t: f64, above: bool) -> (f32, f32) {
     if t < shape.meets {
         deck = deck.min((p.x - half) / p.phi.cos());
     }
-    if above {
-        if let Some(edge) = shape.across_to(t, -BESIDE_RAMP) {
-            deck = deck.min(f64::from(LANE_WIDTH) - edge);
-        }
-    } else if t > shape.length - shape.meets {
-        // The road below it merges into.
+    // The crossing road it merges into.
+    if t > shape.length - shape.meets {
         let out = shape.centre(shape.length).u - p.u;
         deck = deck.min((out - half) / p.phi.sin());
     }
@@ -212,12 +199,10 @@ pub(crate) fn breaks(road: &Road, from: f64, to: f64) -> Vec<f64> {
             t.s,
             t.s + shape.meets,
             t.s + t.nose,
-            t.s + shape.joins(t.up),
+            t.s + shape.landed(),
+            t.s + t.length - shape.meets,
             t.s + t.length,
         ]);
-        if !t.up {
-            at.push(t.s + t.length - shape.meets);
-        }
     }
     at.retain(|s| *s > from && *s < to);
     at.sort_by(f64::total_cmp);
@@ -327,18 +312,6 @@ impl RampShape {
         (0.5 * (f64::from(LANE_WIDTH) + ramp_edge)) as f32
     }
 
-    /// Where along it its inner guardrail stops, beside the crossing road's
-    /// carriageway: down at a road below, at the nose of the gore where the
-    /// two meet; up beside a road above, [`RAMP_JOIN`] short of its end, where
-    /// the edge of that road's deck takes over.
-    pub(crate) fn joins(&self, above: bool) -> f64 {
-        if above {
-            self.length - RAMP_JOIN
-        } else {
-            self.landed(false)
-        }
-    }
-
     /// How far across from its centreline (to its right, as an exit to the
     /// right) a barrier along the crossing road stands, `t` along it: the
     /// barrier `w` across from the centre of the carriageway it joins, toward
@@ -360,26 +333,23 @@ impl RampShape {
         self.at(self.nose).u
     }
 
-    /// Where along it the ramp has reached the crossing road's level: down to
-    /// a road below, by the nose of the gore where it meets that road (as far
-    /// from the end as the nose it left by is from the start), so it merges
-    /// at grade; up to a road above, by the end of the turn, beside that
-    /// road's deck.
-    pub(crate) fn landed(&self, above: bool) -> f64 {
-        if above {
-            self.length
-        } else {
-            self.length - self.nose
-        }
+    /// Where along it the ramp has reached the crossing road's level, down to
+    /// a road below or up to one above: by the nose of the gore where it
+    /// meets that road, as far from the end as the nose it left by is from
+    /// the start, so it merges at grade. Its inner guardrail stops there too,
+    /// at the crash cushion, beside the crossing road's two-lane edge.
+    pub(crate) fn landed(&self) -> f64 {
+        self.length - self.nose
     }
 
     /// How far the ramp's surface `t` along it has dropped from the freeway's
-    /// on its way down a level, or (`above`) climbed from the road below's on
-    /// its way up: level until the nose, then easing to the other level by
-    /// where it lands ([`Self::landed`]).
-    pub(crate) fn drop(&self, t: f64, above: bool) -> f32 {
+    /// on its way down a level (or, read the other way up, climbed from the
+    /// road below's on its way up): level until the nose, then easing to the
+    /// other level by where it lands ([`Self::landed`]), and level again from
+    /// there.
+    pub(crate) fn drop(&self, t: f64) -> f32 {
         let fall = f64::from(crossing_y() - GUARDRAIL_DECK_Y);
-        let q = (t - self.nose) / (self.landed(above) - self.nose);
+        let q = (t - self.nose) / (self.landed() - self.nose);
         (fall * ease(q)) as f32
     }
 }
@@ -496,7 +466,7 @@ fn lay_shape() -> RampShape {
     for (i, p) in shape.centre.clone().iter().enumerate() {
         let t = (i as f64 * STEP).min(length);
         shape.centre[i] = RampPoint {
-            y: top + shape.drop(t, false),
+            y: top + shape.drop(t),
             ..*p
         };
     }
@@ -506,8 +476,8 @@ fn lay_shape() -> RampShape {
 /// The point `t` along the `ramp` of an interchange whose ramps are on
 /// `side`, from where it starts (off the road for an exit, off the crossing
 /// road for an entrance). With the crossing road `above`, the ramps climb
-/// where they would drop, and drop where they would climb, landing at its
-/// level by the end ([`RampShape::landed`]).
+/// where they would drop, and drop where they would climb, at its level from
+/// the nose of the gore where they meet it ([`RampShape::landed`]).
 pub(crate) fn ramp_point(ramp: Ramp, side: Side, above: bool, t: f64) -> RampPoint {
     let shape = shape();
     let sign = side.sign();
@@ -528,7 +498,7 @@ pub(crate) fn ramp_point(ramp: Ramp, side: Side, above: bool, t: f64) -> RampPoi
         }
     };
     let y = if above {
-        crossing_y() - shape.drop(along, true)
+        crossing_y() - shape.drop(along)
     } else {
         p.y
     };
@@ -727,15 +697,13 @@ pub(crate) fn rails(road: &Road, s: f64) -> Rails {
         // Across toward the ramp's side: its rails' faces.
         let outer = LANE_WIDTH + RAMP_RAIL - GUARDRAIL_POST_HALF;
         let along = s - t.s;
-        // Inside: its guardrail, up to where it stops. Past it, up beside a
-        // road above, the edge of that road's deck; down at a road below,
-        // landed, nothing until that road's median (or a one-way road's
+        // Inside: its guardrail, up to where it stops at the nose of the
+        // gore where it meets the crossing road. Past it, landed at that
+        // road's level, nothing until its median (or a one-way road's
         // guardrail where a median would stand).
-        let (deck, rail) = ramp_inside(along, t.up);
-        let inner = if along < shape().joins(t.up) {
+        let (_, rail) = ramp_inside(along);
+        let inner = if along < shape().landed() {
             LANE_WIDTH - rail + GUARDRAIL_POST_HALF
-        } else if t.up {
-            LANE_WIDTH - deck
         } else {
             let median = if road.two_way(t.s + t.length).is_some() {
                 median_x() - 0.3
@@ -786,8 +754,8 @@ pub(crate) fn guardrail(road: &Road, s: f64, side: Side) -> Option<f32> {
         return if side == t.side {
             Some(out * (LANE_WIDTH + RAMP_RAIL))
         } else {
-            (along >= t.nose && along < shape().joins(t.up))
-                .then(|| out * (LANE_WIDTH - ramp_inside(along, t.up).1))
+            (along >= t.nose && along < shape().landed())
+                .then(|| out * (LANE_WIDTH - ramp_inside(along).1))
         };
     }
     if two_way(road, s) == Some(side) {
@@ -811,7 +779,7 @@ pub(crate) fn deck_edges(road: &Road, s: f64) -> (f32, f32) {
     let half = 0.5 * ROAD_WIDTH;
     if let Some((t, OnTaken::Ramp)) = taken(road, s) {
         let sign = t.side.sign() as f32;
-        let (inside, _) = ramp_inside(s - t.s, t.up);
+        let (inside, _) = ramp_inside(s - t.s);
         let (a, b) = (
             sign * (LANE_WIDTH - inside),
             sign * (LANE_WIDTH + RAMP_HALF),
@@ -1198,8 +1166,8 @@ mod tests {
             assert!(a.y - b.y < 0.22, "at {t}: {}", a.y - b.y);
             t += 1.0;
         }
-        assert!((shape.landed(false) - (shape.length - shape.nose)).abs() < 1e-9);
-        let mut t = shape.landed(false);
+        assert!((shape.landed() - (shape.length - shape.nose)).abs() < 1e-9);
+        let mut t = shape.landed();
         while t <= shape.length {
             assert!(
                 (shape.at(t).y - crossing_y()).abs() < 0.01,
@@ -1207,10 +1175,24 @@ mod tests {
             );
             t += 1.0;
         }
-        // Up to a road above, it climbs all the way to the end instead.
+        // Up to a road above, the same the other way: level with the road
+        // below until the nose, climbing no steeper, and up at the road
+        // above's level by the nose of the gore where it meets it, level
+        // from there as it merges.
         let up = |t: f64| ramp_point(Ramp::Exit, Side::Right, true, t).y;
-        assert!(up(shape.landed(false)) < GUARDRAIL_DECK_Y - 0.5);
-        assert!((up(shape.length) - GUARDRAIL_DECK_Y).abs() < 1e-4);
+        let mut t = 0.0;
+        while t < shape.length - 1.0 {
+            let (a, b) = (up(t), up(t + 1.0));
+            assert!(b >= a - 1e-6, "down at {t}");
+            assert!(b - a < 0.22, "at {t}: {}", b - a);
+            t += 1.0;
+        }
+        assert!((up(shape.nose) - crossing_y()).abs() < 1e-4);
+        let mut t = shape.landed();
+        while t <= shape.length {
+            assert!((up(t) - GUARDRAIL_DECK_Y).abs() < 0.01, "not up at {t}");
+            t += 1.0;
+        }
     }
 
     #[test]
@@ -1358,32 +1340,18 @@ mod tests {
                     (outer - (lane + face)).abs() < 1e-5,
                     "{outer} out at {along}"
                 );
-                let railed = along < shape.joins(up);
+                let railed = along < shape.landed();
                 assert_eq!(inner_rail(along).is_some(), railed, "{along} along");
                 if railed {
                     assert!(inner >= lane - face - 1e-5, "{inner} in at {along}");
                 }
                 along += 0.5;
             }
+            // Past the nose of the gore where it meets the crossing road, up
+            // or down, at that road's level: open onto it, out to its median
+            // (or a one-way road's guardrail where a median would stand).
             let (inner, _) = ramp_faces(&road, t, shape.length - 0.5);
-            if up {
-                // Up beside a road above: past its guardrail, that road's deck,
-                // never stepping in on the car.
-                let edge = shape
-                    .across_to(shape.length - 0.5, -BESIDE_RAMP)
-                    .expect("beside");
-                assert!((f64::from(inner) - edge).abs() < 1e-4);
-                let mut along = shape.nose;
-                while along < shape.length - 0.5 {
-                    let (a, _) = ramp_faces(&road, t, along);
-                    let (b, _) = ramp_faces(&road, t, along + 0.5);
-                    assert!(b - a < 0.2, "the barrier stepped in {} at {along}", b - a);
-                    along += 0.5;
-                }
-            } else {
-                // Down beside a road below: open onto it, out to its median.
-                assert!(inner < 0.0, "{inner}");
-            }
+            assert!(inner < 0.0, "{inner}");
         }
     }
 
@@ -1957,10 +1925,10 @@ mod tests {
         let nose_u = shape.at(shape.nose).u;
         let inner_edge = |t: f64| {
             let p = shape.at(t);
-            let inside = f64::from(ramp_inside(t, false).0);
+            let inside = f64::from(ramp_inside(t).0);
             (p.u + inside * p.phi.sin(), p.x - inside * p.phi.cos())
         };
-        assert_eq!(ramp_inside(0.0, false).0, -RAMP_HALF);
+        assert_eq!(ramp_inside(0.0).0, -RAMP_HALF);
         let mut t = 0.0;
         while t < shape.nose + 5.0 {
             let (u, x) = inner_edge(t);
@@ -1972,15 +1940,15 @@ mod tests {
             assert!(x >= f64::from(road) - 1e-6, "over the road at {t}: {x}");
             t += 0.25;
         }
-        assert_eq!(ramp_inside(shape.nose, false).0, RAMP_HALF);
+        assert_eq!(ramp_inside(shape.nose).0, RAMP_HALF);
         // It changes from meeting the road's edge to running clear of it on
         // the line where the road's deck changes width, square across it at
         // the nose.
         let (u, _) = inner_edge(shape.meets);
         assert!((u - nose_u).abs() < 1e-3, "{u} against {nose_u}");
-        // Mirrored where it merges into a road below: none of it left by
-        // where it is that road's outer lane.
-        assert_eq!(ramp_inside(shape.length, false).0, -RAMP_HALF);
+        // Mirrored where it merges into the crossing road, above or below:
+        // none of it left by where it is that road's outer lane.
+        assert_eq!(ramp_inside(shape.length).0, -RAMP_HALF);
     }
 
     /// Every kind of interchange a session met on a default run's road

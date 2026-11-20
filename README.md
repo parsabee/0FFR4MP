@@ -269,7 +269,8 @@ ramp, the car slows to what its turn allows, about 32, however fast the run is.
   right. So a one-way road has ramps onto two-way roads, and a two-way one has ramps onto
   one-way roads. A road it leads to that is two-way has an entrance back at the same
   interchange; a one-way one's entrance is at the next. A ramp down lands before the gore
-  where it meets the road below, then merges as its outer lane.
+  where it meets the road below, and a ramp up reaches the road above's level before the
+  gore where it meets that road; either then merges flat as its outer lane.
 - **Every kind in turn.** Each kind of road (its level, one-way or two-way) lays its
   interchanges in shuffled rounds, every one of them before any comes round again. So a
   default run meets every kind of road and ramp, whether it drives on or takes the exits.
@@ -281,8 +282,9 @@ ramp, the car slows to what its turn allows, about 32, however fast the run is.
   other way keeps out of its lane where it is gone, and takes its exits.
 - **Level 1** is a protected expressway on the ground, walled off from the same city: a
   two-way road has a concrete median with twin lamps and oncoming traffic beyond it.
-  Exits climb to crossing roads above; each carriageway of the road above is only as
-  wide as its two lanes beside its climbing ramp, so the ramp never runs under it.
+  Exits climb to crossing roads above, level with them by the gore's nose where they meet,
+  then merge flat. Each carriageway of the road above is two lanes wide, its guardrail in
+  by a lane, until that nose, so its climbing ramp never runs under it.
 - **Woods.** An interchange's open ground, between the road, the road it crosses and their
   ramps, is a Pacific Northwest wood: tall firs and hemlocks, young ones at its edge,
   salal, Oregon grape and sword ferns under them, now and then a nurse log, a stump or a
