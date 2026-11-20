@@ -45,7 +45,10 @@
 //! a road on the ground splits, its right lane leaving and the rest rising.
 //! `--speed <1-5>` begins each run faster: 1 is the usual 14, 5 the top speed.
 //! Each launch lays a road of its own, and prints its seed; `--seed <SEED>`
-//! drives that road again.
+//! drives that road again. `--record [FILE]` records the run to an H.264 movie
+//! for diagnosis (`--record-res 480p` or `720p`, the default); without a file,
+//! to `recordings/offramp-<time>.mp4`. The movie is finished when the window
+//! closes, and where it went is printed.
 //!
 //! # Controls
 //!
@@ -228,6 +231,44 @@ struct Cli {
     /// oracle the same one every time); the window's launch prints its seed.
     #[arg(long, value_name = "SEED")]
     seed: Option<u64>,
+
+    /// Record the run to an H.264 movie, HUD and all, for diagnosis: to FILE,
+    /// or without one to `recordings/offramp-<time>.mp4`. It is finished when
+    /// the window closes, and where it went is printed. No sound.
+    #[arg(long, value_name = "FILE", num_args = 0..=1, conflicts_with = "smoke")]
+    record: Option<Option<std::path::PathBuf>>,
+
+    /// How tall the recording is: 480p or 720p (as wide as the window's
+    /// shape makes it).
+    #[arg(
+        long,
+        value_enum,
+        value_name = "RES",
+        default_value = "720p",
+        requires = "record"
+    )]
+    record_res: RecordRes,
+}
+
+/// The heights a recording (`--record`) can be made at.
+#[derive(clap::ValueEnum, Clone, Copy, Debug, PartialEq, Eq)]
+enum RecordRes {
+    /// 480 pixels high.
+    #[value(name = "480p")]
+    P480,
+    /// 720 pixels high.
+    #[value(name = "720p")]
+    P720,
+}
+
+impl RecordRes {
+    /// Its height in pixels.
+    fn height(self) -> u32 {
+        match self {
+            Self::P480 => 480,
+            Self::P720 => 720,
+        }
+    }
 }
 
 /// The exits `--ramp` can begin at, each named `ROAD-SIDE-DESTINATION`: the
@@ -295,6 +336,21 @@ impl StartRamp {
 }
 
 impl Cli {
+    /// The recording the flags ask for, if any (`--record`, `--record-res`):
+    /// to the file named, or to `recordings/offramp-<time>.mp4`.
+    fn recording(&self) -> Option<stickshift_core::Recording> {
+        let path = self.record.as_ref()?.clone().unwrap_or_else(|| {
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_secs());
+            std::path::PathBuf::from(format!("recordings/offramp-{now}.mp4"))
+        });
+        Some(stickshift_core::Recording::new(
+            path,
+            self.record_res.height(),
+        ))
+    }
+
     /// The time of day the flags ask for: a fixed phase, or the cycling day.
     fn time_of_day(&self) -> TimeOfDay {
         self.time_of_day.map_or(TimeOfDay::Cycle, TimeOfDay::Fixed)
@@ -353,12 +409,22 @@ fn main() {
     let seed = *cli.seed.get_or_insert_with(launch_seed);
     eprintln!("seed: {seed} (drive this road again with --seed {seed})");
 
+    // Recorded, if asked: said where, so the movie can be found.
+    let recording = cli.recording();
+    if let Some(recording) = &recording {
+        eprintln!(
+            "recording {}p to {} (finished when the window closes)",
+            recording.height,
+            recording.path.display()
+        );
+    }
+
     // Windowed path: boots the same `Game` under the winit entry, driving a real
     // Metal backend. The backend is constructed below the render seam by
     // `stickshift-render` and injected via a factory, so `stickshift-core` never depends on
     // `metal` (ARCHITECTURE §2).
     let mut game = cli.game();
-    run_windowed(&mut game);
+    run_windowed(&mut game, recording);
 }
 
 /// A seed of the launch's own, from the clock: a different road each time.
@@ -371,21 +437,32 @@ fn launch_seed() -> u64 {
 
 /// Launch the windowed engine with the Metal backend on macOS.
 #[cfg(target_os = "macos")]
-fn run_windowed(game: &mut CarRunner) {
+fn run_windowed(game: &mut CarRunner, record: Option<stickshift_core::Recording>) {
     use stickshift_core::Renderer;
-    stickshift_core::run_with_backend(
+    stickshift_core::run_with_config(
         game,
-        Box::new(|window, width, height| {
+        Some(Box::new(|window, width, height| {
             Box::new(stickshift_render::MetalRenderer::new(window, width, height))
                 as Box<dyn Renderer>
-        }),
+        })),
+        stickshift_core::RunConfig {
+            record,
+            ..stickshift_core::RunConfig::default()
+        },
     );
 }
 
 /// Non-macOS fallback: no Metal backend, run against the null seam.
 #[cfg(not(target_os = "macos"))]
-fn run_windowed(game: &mut CarRunner) {
-    stickshift_core::run(game);
+fn run_windowed(game: &mut CarRunner, record: Option<stickshift_core::Recording>) {
+    stickshift_core::run_with_config(
+        game,
+        None,
+        stickshift_core::RunConfig {
+            record,
+            ..stickshift_core::RunConfig::default()
+        },
+    );
 }
 
 /// Boot `game` (the `offramp` [`Game`](stickshift_core::Game), as the flags ask
@@ -615,6 +692,36 @@ mod tests {
         // And a start asked for is laid on that seed's road.
         let (side, kind, _) = first(&["offramp", "--seed", "7", "--ramp", "2-left-oneway"]);
         assert_eq!((side, kind), (Side::Left, Kind::BelowExit));
+    }
+
+    #[test]
+    fn the_record_flag_records_the_run_at_the_height_asked_for() {
+        let recording = |args: &[&str]| Cli::try_parse_from(args).expect("valid flags").recording();
+        // Not asked for, none.
+        assert_eq!(recording(&["offramp"]), None);
+        // To the file named, 720 high unless 480 is asked for.
+        let named = recording(&["offramp", "--record", "out/run.mp4"]).expect("recording");
+        assert_eq!(named.path, std::path::Path::new("out/run.mp4"));
+        assert_eq!(named.height, 720);
+        let low = recording(&["offramp", "--record", "run.mp4", "--record-res", "480p"])
+            .expect("recording");
+        assert_eq!(low.height, 480);
+        // Without a file, to one of its own in `recordings/`.
+        let own = recording(&["offramp", "--record"]).expect("recording");
+        let name = own.path.to_string_lossy().into_owned();
+        assert!(
+            name.starts_with("recordings/offramp-") && name.ends_with(".mp4"),
+            "{name}"
+        );
+        // A resolution without a recording, an unknown one, or a recording of
+        // the headless oracle, is refused.
+        for args in [
+            &["offramp", "--record-res", "480p"][..],
+            &["offramp", "--record", "a.mp4", "--record-res", "1080p"],
+            &["offramp", "--smoke", "--record"],
+        ] {
+            assert!(Cli::try_parse_from(args).is_err(), "{args:?}");
+        }
     }
 
     #[test]
