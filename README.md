@@ -29,7 +29,7 @@ cargo run -p offramp -- --time-of-day night # hold one time of day instead of cy
 cargo run -p offramp -- --level 1           # begin on the two-way road on the ground
 cargo run -p offramp -- --level 1 --one-way # begin on a one-way road on the ground
 cargo run -p offramp -- --two-way           # begin on a two-way freeway
-cargo run -p offramp -- --ramp 2-left       # begin just short of an exit: here the freeway's left one
+cargo run -p offramp -- --ramp 2-left-oneway # begin just short of an exit: the freeway's left one
 cargo run -p offramp -- --speed 3           # begin each run faster: 1 (the usual) to 5 (top speed)
 ```
 
@@ -219,36 +219,48 @@ leaves as a ramp that turns a right angle onto the crossing road. Stay in it pas
 crash cushion at the gore's nose and you take it, and the run slows by half. Going
 along a ramp, the car slows to what its turn allows, about 32, however fast the run is.
 
-- **Down to level 1.** An exit on the right drops to a two-way road; one on the left (a
-  two-way road there would keep left) to a one-way road. The ramp lands before the gore
-  where it meets the road below, then merges as its outer lane.
+- **Where an exit goes.** Down from the freeway or up from the ground, an exit on the
+  right leads to a two-way road or as likely a one-way one; one on the left only to a
+  one-way road (a two-way one there would keep left). A two-way road's exits are on the
+  right. A road it leads to that is two-way has an entrance back at the same interchange;
+  a one-way one's entrance is at the next. A ramp down lands before the gore where it
+  meets the road below, then merges as its outer lane.
 - **A two-way freeway** has a concrete median barrier with twin lamps, and beyond it its
-  other carriageway with the traffic coming the other way. Its exits are on the right, as
-  every two-way road's are, down to a two-way road or as likely a one-way one.
+  other carriageway with the traffic coming the other way.
 - **A two-way road's other carriageway** is the mirror of its own across the median, on
   either level: its lanes narrow and come back, its ramps leave and join, with their own
   gores, and the road it crosses is built to match on that side. The traffic coming the
   other way keeps out of its lane where it is gone, and takes its exits.
 - **Level 1** is a protected expressway on the ground, walled off from the same city: a
   two-way road has a concrete median with twin lamps and oncoming traffic beyond it.
-  Exits climb to crossing roads above; the road beside the climbing ramp is only as wide
-  as its two lanes, so the ramp never runs under it.
+  Exits climb to crossing roads above; each carriageway of the road above is only as
+  wide as its two lanes beside its climbing ramp, so the ramp never runs under it.
 - **Lanes.** Three lanes lose one to an exit and get it back at an entrance; where an exit
   has no entrance with it, the road runs on two lanes, walls, buildings and guardrail in
   by a lane, until the next entrance on that side. Never fewer than two.
 
 `--level 1` begins the run on the ground, on a two-way road, or a one-way one with
-`--one-way`. `--two-way` begins it on a two-way freeway. `--ramp <RAMP>` begins it a few seconds short of an exit of one kind, in its
-lane, with that lane clear up to the gore, so letting go takes it:
+`--one-way`. `--two-way` begins it on a two-way freeway. `--ramp <RAMP>` begins it a few
+seconds short of an exit of one kind, in its lane, with that lane clear up to the gore, so
+letting go takes it. `RAMP` is `ROAD-SIDE-DESTINATION`: the road it leaves (`2`, the
+one-way freeway; `2w`, a two-way one; `1`, a one-way road on the ground; `1w`, a two-way
+one), the side its ramp is on, and the road it leads to:
 
 | `RAMP` | Begins on | Its ramp goes |
 | --- | --- | --- |
-| `2-left` | the freeway | down to a one-way road |
-| `2-right` | the freeway | down to a two-way road |
-| `2w-two-way` | a two-way freeway | down to a two-way road |
-| `2w-one-way` | a two-way freeway | down to a one-way road |
-| `1-right` | a two-way road on the ground | up to a road above |
-| `1-left` | a one-way road on the ground | up to a road above |
+| `2-right-twoway` | the one-way freeway | down to a two-way road |
+| `2-right-oneway` | the one-way freeway | down to a one-way road |
+| `2-left-oneway` | the one-way freeway | down to a one-way road |
+| `2w-right-twoway` | a two-way freeway | down to a two-way road |
+| `2w-right-oneway` | a two-way freeway | down to a one-way road |
+| `1-right-twoway` | a one-way road on the ground | up to a two-way road |
+| `1-right-oneway` | a one-way road on the ground | up to a one-way road |
+| `1-left-oneway` | a one-way road on the ground | up to a one-way road |
+| `1w-right-twoway` | a two-way road on the ground | up to a two-way road |
+| `1w-right-oneway` | a two-way road on the ground | up to a one-way road |
+
+The names `--ramp` took before (`2-left`, `2-right`, `2w-two-way`, `2w-one-way`, `1-right`,
+`1-left`) still work.
 
 ## Code layout
 

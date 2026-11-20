@@ -4607,15 +4607,20 @@ mod tests {
         crate::road::Side,
         Option<crate::road::Kind>,
         crate::road::Kind,
-    ); 6] {
+    ); 10] {
         use crate::road::{Kind, Side};
+        let start = |level, two_way, side, kind| (level, two_way, side, Some(kind), kind);
         [
-            (2, false, Side::Left, None, Kind::BelowExit),
-            (2, false, Side::Right, None, Kind::Below),
-            (2, true, Side::Right, Some(Kind::Below), Kind::Below),
-            (2, true, Side::Right, Some(Kind::BelowExit), Kind::BelowExit),
-            (1, true, Side::Right, None, Kind::AboveExit),
-            (1, false, Side::Left, None, Kind::AboveExit),
+            start(2, false, Side::Right, Kind::Below),
+            start(2, false, Side::Right, Kind::BelowExit),
+            start(2, false, Side::Left, Kind::BelowExit),
+            start(2, true, Side::Right, Kind::Below),
+            start(2, true, Side::Right, Kind::BelowExit),
+            start(1, false, Side::Right, Kind::Above),
+            start(1, false, Side::Right, Kind::AboveExit),
+            start(1, false, Side::Left, Kind::AboveExit),
+            start(1, true, Side::Right, Kind::Above),
+            start(1, true, Side::Right, Kind::AboveExit),
         ]
     }
 

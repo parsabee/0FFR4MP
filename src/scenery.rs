@@ -857,10 +857,10 @@ pub(crate) fn crossing_geometry(
     let up = [0.0, 1.0, 0.0];
     let half = f64::from(0.5 * ROAD_WIDTH);
     let middle = f64::from(lanes::median_x());
-    // A road below is two-way, its carriageways either side of its median;
-    // one above is one-way, the carriageway its ramp joins or leaves.
+    // A two-way road's carriageways are either side of its median; a
+    // one-way road is the carriageway its ramp joins or leaves.
     let centres = match crossing.kind {
-        Kind::Below => vec![-middle, middle],
+        Kind::Below | Kind::Above => vec![-middle, middle],
         Kind::BelowExit | Kind::AboveExit => vec![-middle],
         Kind::BelowEntrance | Kind::AboveEntrance => vec![middle],
     };
@@ -889,7 +889,12 @@ pub(crate) fn crossing_geometry(
     let joined = shape.at(shape.length).x;
     let merge = shape.at(shape.landed(false)).x;
     let narrow = half - f64::from(LANE_WIDTH);
-    let beside = beside_ramp(crossing, centres[0]);
+    // Above, each carriageway beside its own ramp: the exit's the near one,
+    // the entrance's the far.
+    let besides: Vec<Vec<(f64, f64)>> = centres
+        .iter()
+        .map(|centre| beside_ramp(crossing, *centre))
+        .collect();
     // Out along it on the ramps' side (`xs`), and where a two-way road's
     // other carriageway mirrors the road's ramps, the same out along it from
     // that side's mirror: the one place `xs` mirrors to there.
@@ -897,11 +902,11 @@ pub(crate) fn crossing_geometry(
     let mirrored = |xs: f64| mirror.map(|twice| twice - xs);
     // From out along it on the ramps' side to along `x`.
     let span = |a: f64, b: f64| if sign > 0.0 { (a, b) } else { (-b, -a) };
-    let outer_edge = |x: f64| {
+    let outer_edge = |beside: &[(f64, f64)], x: f64| {
         let xs = sign * x;
         let edge = |xs: f64| {
             if above {
-                deck_edge(&beside, xs, joined, half)
+                deck_edge(beside, xs, joined, half)
             } else if xs >= merge {
                 // Three lanes wide from the gore's nose, the ramp's own deck
                 // carrying on from its edge ([`lanes::ramp_inside`]).
@@ -918,7 +923,7 @@ pub(crate) fn crossing_geometry(
     };
     // Above, where its outer guardrail is open, as `x` runs: from where its
     // ramp's deck comes up to it to where the ramp joins it.
-    let open_from = match beside
+    let open_from_of = |beside: &[(f64, f64)]| match beside
         .iter()
         .position(|b| b.1 < f64::from(GUARDRAIL_X) + 0.1)
     {
@@ -942,21 +947,25 @@ pub(crate) fn crossing_geometry(
     let mut steps: Vec<f64> = steps.into_iter().map(|xs| sign * xs).collect();
     steps.sort_by(f64::total_cmp);
     let count = ((to_x - from_x) / 2.0).round().max(1.0) as u32;
-    let mut rows: Vec<(f64, f64)> = Vec::new();
-    for r in 0..=count {
-        let x = from_x + (to_x - from_x) * f64::from(r) / f64::from(count);
-        if let Some(&(last, _)) = rows.last() {
-            for &step in steps.iter().filter(|step| last < **step && x > **step) {
-                rows.push((step, outer_edge(step - 1e-6)));
-                rows.push((step, outer_edge(step + 1e-6)));
+    let rows_of = |beside: &[(f64, f64)]| {
+        let mut rows: Vec<(f64, f64)> = Vec::new();
+        for r in 0..=count {
+            let x = from_x + (to_x - from_x) * f64::from(r) / f64::from(count);
+            if let Some(&(last, _)) = rows.last() {
+                for &step in steps.iter().filter(|step| last < **step && x > **step) {
+                    rows.push((step, outer_edge(beside, step - 1e-6)));
+                    rows.push((step, outer_edge(beside, step + 1e-6)));
+                }
             }
+            rows.push((x, outer_edge(beside, x)));
         }
-        rows.push((x, outer_edge(x)));
-    }
+        rows
+    };
 
     let mut deck = (Vec::new(), Vec::new());
     let mut concrete = (Vec::new(), Vec::new());
-    for &centre in &centres {
+    for (&centre, beside) in centres.iter().zip(&besides) {
+        let rows = rows_of(beside);
         let g = centre.signum();
         let first = (deck.0.len() / 32) as u32;
         for &(x, outer) in &rows {
@@ -1045,7 +1054,8 @@ pub(crate) fn crossing_geometry(
         vec![(centre - g * f64::from(GUARDRAIL_X), -inf, inf)]
     }
     .into_iter()
-    .chain(centres.iter().flat_map(|&centre| {
+    .chain(centres.iter().zip(&besides).flat_map(|(&centre, beside)| {
+        let open_from = open_from_of(beside);
         let g = centre.signum();
         let (full, in_by_a_lane) = (
             centre + g * f64::from(GUARDRAIL_X),
@@ -1146,106 +1156,109 @@ pub(crate) fn crossing_geometry(
         return (deck, concrete);
     }
 
-    // On a deck, its slab, under its deck's edges wherever they are, and
-    // piers down to the ground, but none on the road it crosses.
-    let centre = centres[0];
-    let g = centre.signum();
-    let (top, bottom) = (y - 0.005, y - 0.02 - DECK_THICKNESS);
-    let corner = |x: f64, out: f64, h: f32| at(centre + g * out, x, h);
-    let along = |x: f64| {
-        let (a, b) = (at(centre, x, y), at(centre, x + 1.0, y));
-        [b[0] - a[0], 0.0, b[2] - a[2]]
-    };
-    let outward = |x: f64| {
-        let (a, b) = (at(centre, x, y), at(centre + g, x, y));
-        [b[0] - a[0], 0.0, b[2] - a[2]]
-    };
-    let back = |v: [f32; 3]| [-v[0], -v[1], -v[2]];
-    for pair in rows.windows(2) {
-        let ((x0, e0), (x1, e1)) = (pair[0], pair[1]);
-        if x1 - x0 < 1e-9 {
-            // Where its width steps: a face across the step.
-            let toward = if e1 > e0 { along(x0) } else { back(along(x0)) };
+    // On a deck, each carriageway's slab, under its deck's edges wherever
+    // they are, and piers down to the ground, but none on the road it
+    // crosses.
+    for (&centre, beside) in centres.iter().zip(&besides) {
+        let rows = rows_of(beside);
+        let g = centre.signum();
+        let (top, bottom) = (y - 0.005, y - 0.02 - DECK_THICKNESS);
+        let corner = |x: f64, out: f64, h: f32| at(centre + g * out, x, h);
+        let along = |x: f64| {
+            let (a, b) = (at(centre, x, y), at(centre, x + 1.0, y));
+            [b[0] - a[0], 0.0, b[2] - a[2]]
+        };
+        let outward = |x: f64| {
+            let (a, b) = (at(centre, x, y), at(centre + g, x, y));
+            [b[0] - a[0], 0.0, b[2] - a[2]]
+        };
+        let back = |v: [f32; 3]| [-v[0], -v[1], -v[2]];
+        for pair in rows.windows(2) {
+            let ((x0, e0), (x1, e1)) = (pair[0], pair[1]);
+            if x1 - x0 < 1e-9 {
+                // Where its width steps: a face across the step.
+                let toward = if e1 > e0 { along(x0) } else { back(along(x0)) };
+                push_face(
+                    &mut concrete,
+                    [
+                        corner(x0, e0, top),
+                        corner(x0, e1, top),
+                        corner(x0, e1, bottom),
+                        corner(x0, e0, bottom),
+                    ],
+                    toward,
+                    CONCRETE,
+                );
+                continue;
+            }
+            let faces = [
+                (
+                    [
+                        corner(x0, e0, bottom),
+                        corner(x0, -half, bottom),
+                        corner(x1, -half, bottom),
+                        corner(x1, e1, bottom),
+                    ],
+                    [0.0, -1.0, 0.0],
+                ),
+                (
+                    [
+                        corner(x0, e0, top),
+                        corner(x0, e0, bottom),
+                        corner(x1, e1, bottom),
+                        corner(x1, e1, top),
+                    ],
+                    outward(x0),
+                ),
+                (
+                    [
+                        corner(x0, -half, top),
+                        corner(x0, -half, bottom),
+                        corner(x1, -half, bottom),
+                        corner(x1, -half, top),
+                    ],
+                    back(outward(x0)),
+                ),
+            ];
+            for (corners, toward) in faces {
+                push_face(&mut concrete, corners, toward, CONCRETE);
+            }
+        }
+        // Its ends.
+        for (&(x, e), toward) in [
+            (rows.first(), back(along(from_x))),
+            (rows.last(), along(to_x)),
+        ]
+        .iter()
+        .filter_map(|(row, toward)| row.map(|row| (row, *toward)))
+        {
             push_face(
                 &mut concrete,
                 [
-                    corner(x0, e0, top),
-                    corner(x0, e1, top),
-                    corner(x0, e1, bottom),
-                    corner(x0, e0, bottom),
+                    corner(x, e, top),
+                    corner(x, -half, top),
+                    corner(x, -half, bottom),
+                    corner(x, e, bottom),
                 ],
                 toward,
                 CONCRETE,
             );
-            continue;
         }
-        let faces = [
-            (
-                [
-                    corner(x0, e0, bottom),
-                    corner(x0, -half, bottom),
-                    corner(x1, -half, bottom),
-                    corner(x1, e1, bottom),
-                ],
-                [0.0, -1.0, 0.0],
-            ),
-            (
-                [
-                    corner(x0, e0, top),
-                    corner(x0, e0, bottom),
-                    corner(x1, e1, bottom),
-                    corner(x1, e1, top),
-                ],
-                outward(x0),
-            ),
-            (
-                [
-                    corner(x0, -half, top),
-                    corner(x0, -half, bottom),
-                    corner(x1, -half, bottom),
-                    corner(x1, -half, top),
-                ],
-                back(outward(x0)),
-            ),
-        ];
-        for (corners, toward) in faces {
-            push_face(&mut concrete, corners, toward, CONCRETE);
+        let mut x = (from_x / OVERPASS_PIER_SPACING).ceil() * OVERPASS_PIER_SPACING;
+        while x <= to_x {
+            if x.abs() > OVERPASS_CLEAR {
+                let column = 0.5 * (bottom - GROUND_Y);
+                push_turned_box(
+                    &mut concrete.0,
+                    &mut concrete.1,
+                    at(centre, x, GROUND_Y + column),
+                    [PIER_HALF, column, PIER_HALF],
+                    heading,
+                    CONCRETE,
+                );
+            }
+            x += OVERPASS_PIER_SPACING;
         }
-    }
-    // Its ends.
-    for (&(x, e), toward) in [
-        (rows.first(), back(along(from_x))),
-        (rows.last(), along(to_x)),
-    ]
-    .iter()
-    .filter_map(|(row, toward)| row.map(|row| (row, *toward)))
-    {
-        push_face(
-            &mut concrete,
-            [
-                corner(x, e, top),
-                corner(x, -half, top),
-                corner(x, -half, bottom),
-                corner(x, e, bottom),
-            ],
-            toward,
-            CONCRETE,
-        );
-    }
-    let mut x = (from_x / OVERPASS_PIER_SPACING).ceil() * OVERPASS_PIER_SPACING;
-    while x <= to_x {
-        if x.abs() > OVERPASS_CLEAR {
-            let column = 0.5 * (bottom - GROUND_Y);
-            push_turned_box(
-                &mut concrete.0,
-                &mut concrete.1,
-                at(centre, x, GROUND_Y + column),
-                [PIER_HALF, column, PIER_HALF],
-                heading,
-                CONCRETE,
-            );
-        }
-        x += OVERPASS_PIER_SPACING;
     }
     (deck, concrete)
 }
@@ -1276,10 +1289,14 @@ fn deck_edge(beside: &[(f64, f64)], xs: f64, joined: f64, half: f64) -> f64 {
 /// along the crossing road it is on the ramps' side, in order out. Nothing for
 /// a road below, whose ramps run above it.
 fn beside_ramp(crossing: &Crossing, centre: f64) -> Vec<(f64, f64)> {
-    let ramp = match crossing.kind {
-        Kind::Below | Kind::BelowExit | Kind::BelowEntrance => return Vec::new(),
-        Kind::AboveExit => Ramp::Exit,
-        Kind::AboveEntrance => Ramp::Entrance,
+    if !crossing.kind.above() {
+        return Vec::new();
+    }
+    // The exit's beside the near carriageway, the entrance's the far.
+    let ramp = if centre < 0.0 {
+        Ramp::Exit
+    } else {
+        Ramp::Entrance
     };
     let shape = lanes::shape();
     let side = crossing.side;
@@ -1903,9 +1920,13 @@ mod tests {
         let joined = shape.at(shape.length).x;
         let car = 1.0;
         for side in [Side::Left, Side::Right] {
+            // A one-way road above, the carriageway its ramp meets; a two-way
+            // one, each carriageway beside its own ramp.
             for (kind, ramp) in [
                 (Kind::AboveExit, Ramp::Exit),
                 (Kind::AboveEntrance, Ramp::Entrance),
+                (Kind::Above, Ramp::Exit),
+                (Kind::Above, Ramp::Entrance),
             ] {
                 let crossing = Crossing {
                     index: 0,
@@ -1914,7 +1935,7 @@ mod tests {
                     kind,
                 };
                 let centre =
-                    f64::from(lanes::median_x()) * if kind == Kind::AboveExit { -1.0 } else { 1.0 };
+                    f64::from(lanes::median_x()) * if ramp == Ramp::Exit { -1.0 } else { 1.0 };
                 let beside = beside_ramp(&crossing, centre);
                 let mut checked = 0;
                 let mut t = 0.0;

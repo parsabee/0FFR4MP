@@ -35,11 +35,12 @@
 //! The run starts on the elevated freeway, level 2. Interchanges cross it with
 //! roads on the ground, level 1, and their ramps take the car down to them (and
 //! from the ground, up to roads above). `--level 1` begins on the ground instead,
-//! on a two-way road, or a one-way one with `--one-way`. `--ramp <RAMP>` begins
-//! a few seconds short of an exit of one kind instead, in its lane: `2-left`,
-//! `2-right`, `1-right` or `1-left` (the level, and the side its ramp is on), or
-//! `2w-two-way` or `2w-one-way` (the two-way freeway's, by where it goes).
-//! `--level 2 --two-way` begins on a two-way freeway.
+//! on a two-way road, or a one-way one with `--one-way`; `--level 2 --two-way`
+//! begins on a two-way freeway. `--ramp <RAMP>` begins a few seconds short of an
+//! exit of one kind instead, in its lane, named `ROAD-SIDE-DESTINATION`: the
+//! road it leaves (`2`, `2w`, `1` or `1w`, `w` for two-way), the side its ramp
+//! is on, and the road it leads to (`oneway` or `twoway`), as
+//! `2-right-oneway`.
 //! `--speed <1-5>` begins each run faster: 1 is the usual 14, 5 the top speed.
 //!
 //! # Controls
@@ -205,44 +206,67 @@ struct Cli {
     ramp: Option<StartRamp>,
 }
 
-/// The exits `--ramp` can begin at: the level each leaves, and the side its
-/// ramp is on, which decides where it goes (`2w`, the two-way freeway's,
-/// whose exits are on the right: named for where they go).
+/// The exits `--ramp` can begin at, each named `ROAD-SIDE-DESTINATION`: the
+/// road it leaves (`2`, the one-way freeway; `2w`, a two-way one; `1`, a
+/// one-way road on the ground; `1w`, a two-way one), the side its ramp is on,
+/// and whether the road it leads to (down from the freeway, up from the
+/// ground) is one-way or two-way. A ramp on the left leads only to a one-way
+/// road (a two-way one there would keep left), and a two-way road's ramps
+/// are on the right.
 #[derive(clap::ValueEnum, Clone, Copy, Debug, PartialEq, Eq)]
 enum StartRamp {
-    /// The freeway's exit on the left, down to a one-way road.
-    #[value(name = "2-left")]
-    FreewayLeft,
-    /// The freeway's exit on the right, down to a two-way road.
-    #[value(name = "2-right")]
-    FreewayRight,
-    /// The two-way freeway's exit (on the right), down to a two-way road.
-    #[value(name = "2w-two-way")]
-    TwoWayFreewayToTwoWay,
-    /// The two-way freeway's exit (on the right), down to a one-way road.
-    #[value(name = "2w-one-way")]
-    TwoWayFreewayToOneWay,
-    /// A two-way road's exit on the ground, on the right, up to a road above.
-    #[value(name = "1-right")]
-    GroundRight,
-    /// A one-way road's exit on the ground, on the left, up to a road above.
-    #[value(name = "1-left")]
-    GroundLeft,
+    /// The one-way freeway's exit on the right, down to a two-way road.
+    #[value(name = "2-right-twoway", alias = "2-right")]
+    FreewayRightToTwo,
+    /// The one-way freeway's exit on the right, down to a one-way road.
+    #[value(name = "2-right-oneway")]
+    FreewayRightToOne,
+    /// The one-way freeway's exit on the left, down to a one-way road.
+    #[value(name = "2-left-oneway", alias = "2-left")]
+    FreewayLeftToOne,
+    /// A two-way freeway's exit on the right, down to a two-way road.
+    #[value(name = "2w-right-twoway", alias = "2w-two-way")]
+    TwoWayFreewayToTwo,
+    /// A two-way freeway's exit on the right, down to a one-way road.
+    #[value(name = "2w-right-oneway", alias = "2w-one-way")]
+    TwoWayFreewayToOne,
+    /// A one-way road's exit on the ground, on the right, up to a two-way road.
+    #[value(name = "1-right-twoway")]
+    GroundRightToTwo,
+    /// A one-way road's exit on the ground, on the right, up to a one-way road.
+    #[value(name = "1-right-oneway")]
+    GroundRightToOne,
+    /// A one-way road's exit on the ground, on the left, up to a one-way road.
+    #[value(name = "1-left-oneway", alias = "1-left")]
+    GroundLeftToOne,
+    /// A two-way road's exit on the ground (on the right), up to a two-way
+    /// road.
+    #[value(name = "1w-right-twoway")]
+    TwoWayGroundToTwo,
+    /// A two-way road's exit on the ground (on the right), up to a one-way
+    /// road.
+    #[value(name = "1w-right-oneway", alias = "1-right")]
+    TwoWayGroundToOne,
 }
 
 impl StartRamp {
     /// The level it leaves, whether that road is two-way, the side its ramp
-    /// is on, and the kind of road it leads onto, if that is not decided by
-    /// the side ([`CarRunner::at_ramp`]).
+    /// is on, and the kind of interchange it leads through
+    /// ([`CarRunner::at_ramp`]).
     fn start(self) -> (u8, bool, Side, Option<Kind>) {
-        match self {
-            Self::FreewayLeft => (2, false, Side::Left, None),
-            Self::FreewayRight => (2, false, Side::Right, None),
-            Self::TwoWayFreewayToTwoWay => (2, true, Side::Right, Some(Kind::Below)),
-            Self::TwoWayFreewayToOneWay => (2, true, Side::Right, Some(Kind::BelowExit)),
-            Self::GroundRight => (1, true, Side::Right, None),
-            Self::GroundLeft => (1, false, Side::Left, None),
-        }
+        let (level, two_way, side, kind) = match self {
+            Self::FreewayRightToTwo => (2, false, Side::Right, Kind::Below),
+            Self::FreewayRightToOne => (2, false, Side::Right, Kind::BelowExit),
+            Self::FreewayLeftToOne => (2, false, Side::Left, Kind::BelowExit),
+            Self::TwoWayFreewayToTwo => (2, true, Side::Right, Kind::Below),
+            Self::TwoWayFreewayToOne => (2, true, Side::Right, Kind::BelowExit),
+            Self::GroundRightToTwo => (1, false, Side::Right, Kind::Above),
+            Self::GroundRightToOne => (1, false, Side::Right, Kind::AboveExit),
+            Self::GroundLeftToOne => (1, false, Side::Left, Kind::AboveExit),
+            Self::TwoWayGroundToTwo => (1, true, Side::Right, Kind::Above),
+            Self::TwoWayGroundToOne => (1, true, Side::Right, Kind::AboveExit),
+        };
+        (level, two_way, side, Some(kind))
     }
 }
 
