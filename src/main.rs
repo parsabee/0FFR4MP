@@ -41,7 +41,8 @@
 //! road it leaves (`2`, `2w`, `1` or `1w`, `w` for two-way), the side its ramp
 //! is on, and the road it leads to (`oneway` or `twoway`), as
 //! `2-right-oneway`. `--descent` begins a few seconds short of where the
-//! freeway, down to two lanes, comes down to the ground.
+//! freeway, down to two lanes, comes down to the ground; `--ascent`, of where
+//! a road on the ground splits, its right lane leaving and the rest rising.
 //! `--speed <1-5>` begins each run faster: 1 is the usual 14, 5 the top speed.
 //!
 //! # Controls
@@ -211,6 +212,12 @@ struct Cli {
     /// (on a two-way freeway with `--two-way`).
     #[arg(long, conflicts_with_all = ["level", "one_way", "ramp"])]
     descent: bool,
+
+    /// Begin a few seconds short of where a road on the ground (two-way
+    /// unless `--one-way`) splits: its right lane leaving onto the road it
+    /// crosses, the other two rising to the freeway.
+    #[arg(long, conflicts_with_all = ["level", "two_way", "ramp", "descent"])]
+    ascent: bool,
 }
 
 /// The exits `--ramp` can begin at, each named `ROAD-SIDE-DESTINATION`: the
@@ -292,6 +299,9 @@ impl Cli {
             .with_start_speed(speed);
         if self.descent {
             return game.at_descent(self.two_way);
+        }
+        if self.ascent {
+            return game.at_ascent(!self.one_way);
         }
         match self.ramp.map(StartRamp::start) {
             Some((level, two_way, side, onto)) => game.at_ramp(level, two_way, side, onto),
@@ -519,6 +529,28 @@ mod tests {
         }
         assert!(Cli::try_parse_from(["offramp", "--descent", "--ramp", "2-left"]).is_err());
         assert!(Cli::try_parse_from(["offramp", "--descent", "--level", "1"]).is_err());
+    }
+
+    #[test]
+    fn the_ascent_flag_begins_short_of_where_a_road_on_the_ground_splits() {
+        for args in [
+            &["offramp", "--ascent"][..],
+            &["offramp", "--ascent", "--one-way"],
+        ] {
+            let cli = Cli::try_parse_from(args).expect("valid flags");
+            let game = cli.game();
+            let ascent = game
+                .road
+                .crossings()
+                .find(|c| c.kind == Kind::Ascent)
+                .expect("an ascent ahead");
+            assert!(ascent.s > game.s, "ahead of where it begins");
+            assert_eq!(game.road.two_way(game.s).is_some(), args.len() == 2);
+            run_smoke(SMOKE_FRAMES, cli.game());
+        }
+        for clash in ["--descent", "--two-way", "--ramp=2-left"] {
+            assert!(Cli::try_parse_from(["offramp", "--ascent", clash]).is_err());
+        }
     }
 
     #[test]

@@ -440,14 +440,13 @@ pub(crate) const RAMP_GRIP_SHARE: f32 = 0.7;
 /// How fast a car slows for a ramp, in units a second each second: from the
 /// top speed to a ramp's in under half a second.
 pub(crate) const RAMP_BRAKE: f32 = 30.0;
-/// How likely the interchange that gives a two-lane stretch of the freeway
-/// its lane back is to bring the freeway down to the ground, a lane of the
-/// road it crosses merging in there, rather than an entrance up from below.
-pub(crate) const DESCENT_CHANCE: f32 = 0.5;
 /// How far short of the crossing a freeway coming down to the ground starts
 /// down: late enough that it still clears the road it crosses, which passes
 /// under it, and is down by the gore where that road's lane merges in.
 pub(crate) const DESCENT_FROM: f32 = 30.0;
+/// How far short of the crossing where a road on the ground splits and rises
+/// `--ascent` begins a run ([`crate::game::CarRunner::at_ascent`]).
+pub(crate) const ASCENT_START_LEAD: f32 = 360.0;
 /// How far short of the crossing where the freeway comes down to the ground
 /// `--descent` begins a run ([`crate::game::CarRunner::at_descent`]).
 pub(crate) const DESCENT_START_LEAD: f32 = 260.0;
