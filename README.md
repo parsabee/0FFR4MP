@@ -35,6 +35,7 @@ cargo run -p offramp -- --descent           # begin just short of where the free
 cargo run -p offramp -- --ascent            # begin just short of where a road on the ground rises
 cargo run -p offramp -- --seed 42           # drive the road seed 42 lays (each launch prints its own)
 cargo run -p offramp -- --record            # record the run to recordings/offramp-<time>.mp4 (720p)
+cargo run -p offramp -- --device iphone-15-pro  # in an iPhone 15 Pro's window (--landscape on its side)
 ```
 
 The windowed path opens a Metal window. The `--smoke` path boots the same game under
@@ -42,6 +43,34 @@ the engine's headless driver against a `NullRenderer`, simulates 120 frames with
 GPU and no Metal device**, prints `smoke: 120 frames OK`, and exits 0 — so it runs on
 headless CI runners. Headless input is empty after the opening start tap, so the car
 runs straight down the middle lane: a fully deterministic run.
+
+### In an iPhone's or iPad mini's window
+
+`--device <DEVICE>` runs the game in a window the size and shape of a device's screen, in its
+points: every iPhone from the iPhone 13 on and every iPad mini from 2021 on (`--list-devices` lists
+them, with their points, pixels and safe areas), upright, or on its side with `--landscape`. The HUD
+gets the device's safe area, so it keeps clear of the notch or Dynamic Island, the home indicator
+and an iPad's status bar as it would on the device, and the device's tuning (below). The window
+shrinks to fit a small screen, keeping the device's shape, and its pixels are the Mac's. The screens
+come from the engine (`stickshift_core::IPHONES`, `IPADS`, `RunConfig::device`). With `--record`,
+the movie is the device's shape.
+
+### The HUD on any screen
+
+The HUD's position and size both follow the window. Everything is laid out in the safe area (the
+title centred, the score plate in its top-left corner, the key hints at its foot), and sized from
+the window's shorter side: the square root of that over the 600 points of the window it was laid
+out for, between 0.7 and 1.6 (so about 0.8 on a phone, 1 in the default window, 1.35 on a full
+screen), so text stays readable on a phone and is not huge on a big screen. Then each part fits on
+its own: a title sign too wide for a phone shrinks to the screen's width without taking the prompt
+and the hints down with it, and on a screen too short for the title to sit centred over the hints,
+it rises above them, and everything shrinks together if even that does not fit. The game-over
+board and its prompt fit the same way. A test checks every device, upright and on its side, on the
+title, while driving and on game over: everything inside its safe area, nothing overlapping.
+
+On top of that, `HUD_DEVICE_TUNING` in [`config.rs`](src/config.rs) tunes it for particular devices
+by their `--device` name: each part's size (`title`, `hints`, `score`, `board`, and all of it,
+`scale`) times a factor. The 13 mini (the narrowest) and the Duo, closed and open, have a start.
 
 ### Recording a run
 

@@ -48,7 +48,10 @@
 //! drives that road again. `--record [FILE]` records the run to an H.264 movie
 //! for diagnosis (`--record-res 480p` or `720p`, the default); without a file,
 //! to `recordings/offramp-<time>.mp4`. The movie is finished when the window
-//! closes, and where it went is printed.
+//! closes, and where it went is printed. `--device <DEVICE>` runs in a window
+//! the size and shape of an iPhone's or an iPad mini's screen
+//! (`--list-devices` lists them: the iPhone 13 on, the iPad mini from 2021 on),
+//! upright unless `--landscape`, its safe area given to the HUD.
 //!
 //! # Controls
 //!
@@ -248,6 +251,30 @@ struct Cli {
         requires = "record"
     )]
     record_res: RecordRes,
+
+    /// Run in a window the size and shape of an iPhone's or an iPad mini's
+    /// screen, in its points, its safe area (the notch or Dynamic Island, the
+    /// home indicator, an iPad's status bar) given to the HUD. Upright unless
+    /// `--landscape`. `--list-devices` lists them.
+    #[arg(
+        long,
+        value_name = "DEVICE",
+        value_parser = clap::builder::PossibleValuesParser::new(
+            stickshift_core::DeviceScreen::all().map(|d| d.id)
+        ),
+        hide_possible_values = true,
+        conflicts_with = "smoke"
+    )]
+    device: Option<String>,
+
+    /// Hold the `--device` on its side.
+    #[arg(long, requires = "device")]
+    landscape: bool,
+
+    /// List the screens `--device` takes (the iPhone 13 on, the iPad mini
+    /// from 2021 on), and exit.
+    #[arg(long)]
+    list_devices: bool,
 }
 
 /// The heights a recording (`--record`) can be made at.
@@ -336,6 +363,20 @@ impl StartRamp {
 }
 
 impl Cli {
+    /// The device's window the flags ask for, if any (`--device`,
+    /// `--landscape`).
+    fn device_window(&self) -> Option<stickshift_core::DeviceWindow> {
+        let screen = stickshift_core::DeviceScreen::find(self.device.as_deref()?)?;
+        Some(stickshift_core::DeviceWindow {
+            screen: *screen,
+            orientation: if self.landscape {
+                stickshift_core::Orientation::Landscape
+            } else {
+                stickshift_core::Orientation::Portrait
+            },
+        })
+    }
+
     /// The recording the flags ask for, if any (`--record`, `--record-res`):
     /// to the file named, or to `recordings/offramp-<time>.mp4`.
     fn recording(&self) -> Option<stickshift_core::Recording> {
@@ -363,7 +404,8 @@ impl Cli {
         let game = CarRunner::new()
             .with_seed(self.seed.unwrap_or(config::SEED))
             .with_time_of_day(self.time_of_day())
-            .with_start_speed(speed);
+            .with_start_speed(speed)
+            .with_device(self.device_window().map(|d| d.screen.id));
         if self.descent {
             return game.at_descent(self.two_way);
         }
@@ -398,6 +440,10 @@ fn main() {
         println!("{}", assets.display());
         return;
     }
+    if cli.list_devices {
+        print!("{}", device_list());
+        return;
+    }
 
     if cli.smoke {
         run_smoke(SMOKE_FRAMES, cli.game());
@@ -419,12 +465,51 @@ fn main() {
         );
     }
 
+    // In a phone's window, if asked: said which, and how big.
+    let device = cli.device_window();
+    if let Some(device) = &device {
+        let (width, height) = device.points();
+        eprintln!("{}: {width} x {height} points", device.screen.name);
+    }
+
     // Windowed path: boots the same `Game` under the winit entry, driving a real
     // Metal backend. The backend is constructed below the render seam by
     // `stickshift-render` and injected via a factory, so `stickshift-core` never depends on
     // `metal` (ARCHITECTURE §2).
     let mut game = cli.game();
-    run_windowed(&mut game, recording);
+    run_windowed(
+        &mut game,
+        stickshift_core::RunConfig {
+            record: recording,
+            device,
+            ..stickshift_core::RunConfig::default()
+        },
+    );
+}
+
+/// The screens `--device` takes, a line each: its name for the flag,
+/// what it is, its size in points and pixels, and its safe area upright and on
+/// its side (top, right, bottom, left, in points).
+fn device_list() -> String {
+    let insets = |[top, right, bottom, left]: [f32; 4]| format!("{top}/{right}/{bottom}/{left}");
+    let mut list = String::new();
+    for d in stickshift_core::DeviceScreen::all() {
+        let (w, h) = d.points;
+        let (pw, ph) = d.pixels;
+        list.push_str(&format!(
+            "{:<18} {:<26} {:>4} x {:<4} pt  @{}x  {:>4} x {:<4} px  safe area {:<11} landscape {}\n",
+            d.id,
+            d.name,
+            w,
+            h,
+            d.scale,
+            pw,
+            ph,
+            insets(d.portrait_insets),
+            insets(d.landscape_insets),
+        ));
+    }
+    list
 }
 
 /// A seed of the launch's own, from the clock: a different road each time.
@@ -437,7 +522,7 @@ fn launch_seed() -> u64 {
 
 /// Launch the windowed engine with the Metal backend on macOS.
 #[cfg(target_os = "macos")]
-fn run_windowed(game: &mut CarRunner, record: Option<stickshift_core::Recording>) {
+fn run_windowed(game: &mut CarRunner, config: stickshift_core::RunConfig) {
     use stickshift_core::Renderer;
     stickshift_core::run_with_config(
         game,
@@ -445,24 +530,14 @@ fn run_windowed(game: &mut CarRunner, record: Option<stickshift_core::Recording>
             Box::new(stickshift_render::MetalRenderer::new(window, width, height))
                 as Box<dyn Renderer>
         })),
-        stickshift_core::RunConfig {
-            record,
-            ..stickshift_core::RunConfig::default()
-        },
+        config,
     );
 }
 
 /// Non-macOS fallback: no Metal backend, run against the null seam.
 #[cfg(not(target_os = "macos"))]
-fn run_windowed(game: &mut CarRunner, record: Option<stickshift_core::Recording>) {
-    stickshift_core::run_with_config(
-        game,
-        None,
-        stickshift_core::RunConfig {
-            record,
-            ..stickshift_core::RunConfig::default()
-        },
-    );
+fn run_windowed(game: &mut CarRunner, config: stickshift_core::RunConfig) {
+    stickshift_core::run_with_config(game, None, config);
 }
 
 /// Boot `game` (the `offramp` [`Game`](stickshift_core::Game), as the flags ask
@@ -722,6 +797,46 @@ mod tests {
         ] {
             assert!(Cli::try_parse_from(args).is_err(), "{args:?}");
         }
+    }
+
+    #[test]
+    fn the_device_flag_runs_in_a_devices_window_upright_or_on_its_side() {
+        let window = |args: &[&str]| {
+            Cli::try_parse_from(args)
+                .expect("valid flags")
+                .device_window()
+        };
+        assert_eq!(window(&["offramp"]), None);
+        let upright = window(&["offramp", "--device", "iphone-15-pro"]).expect("a phone");
+        assert_eq!(upright.screen.name, "iPhone 15 Pro");
+        assert_eq!(upright.points(), (393, 852));
+        assert_eq!(upright.safe_area(), [59.0, 0.0, 34.0, 0.0]);
+        let side =
+            window(&["offramp", "--device", "iphone-17-pro-max", "--landscape"]).expect("a phone");
+        assert_eq!(side.points(), (956, 440));
+        // Every one of the engine's devices, from the 13 mini to the Duo, and
+        // the iPad minis.
+        let mini = window(&["offramp", "--device", "ipad-mini-a20-pro"]).expect("an iPad");
+        assert_eq!(mini.points(), (756, 1158));
+        for d in stickshift_core::DeviceScreen::all() {
+            assert!(window(&["offramp", "--device", d.id]).is_some(), "{}", d.id);
+        }
+        for args in [
+            &["offramp", "--device", "iphone-12"][..],
+            &["offramp", "--landscape"],
+            &["offramp", "--smoke", "--device", "iphone-16"],
+        ] {
+            assert!(Cli::try_parse_from(args).is_err(), "{args:?}");
+        }
+        // The list names each, a line apiece.
+        let list = device_list();
+        assert_eq!(
+            list.lines().count(),
+            stickshift_core::DeviceScreen::all().count()
+        );
+        assert!(list.contains("ipad-mini-6") && list.contains("744 x 1133"));
+        assert!(list.contains("iphone-air") && list.contains("420 x 912"));
+        assert!(Cli::try_parse_from(["offramp", "--list-devices"]).is_ok());
     }
 
     #[test]

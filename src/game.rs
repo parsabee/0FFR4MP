@@ -186,6 +186,9 @@ pub(crate) struct CarRunner {
     /// The forest's plants ([`crate::forest`]), baked into the terrain on the
     /// interchanges' open ground as it streams in.
     pub(crate) flora: Option<crate::forest::Flora>,
+    /// The device the game runs as, by its `--device` id, if it is one: the
+    /// HUD's tuning for it ([`config::HudTuning`]).
+    pub(crate) device: Option<&'static str>,
     /// The chase camera controller that keeps the player framed. It
     /// trails the car from behind and above along its heading, with light
     /// smoothing so the follow eases rather than snapping.
@@ -891,6 +894,7 @@ impl CarRunner {
             sign: None,
             sign_legend: None,
             flora: None,
+            device: None,
             chase: ChaseController::new(config::CHASE_DISTANCE, config::CHASE_HEIGHT)
                 .with_look_at_height(config::CHASE_LOOK_AT_HEIGHT)
                 .with_half_life(config::CHASE_HALF_LIFE),
@@ -926,6 +930,13 @@ impl CarRunner {
             ramp_start: None,
             kept_ramp: None,
         }
+    }
+
+    /// The same game run as the device `device` (its `--device` id), so the
+    /// HUD takes its tuning ([`config::HUD_DEVICE_TUNING`]).
+    pub(crate) fn with_device(mut self, device: Option<&'static str>) -> Self {
+        self.device = device;
+        self
     }
 
     /// The same game with the time of day cycling or held at one phase (the
