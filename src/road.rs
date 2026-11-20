@@ -340,6 +340,9 @@ pub(crate) struct Road {
     /// How far the whole road's surface is moved from the freeway deck's
     /// level: down a level for a road begun on the ground.
     base: f32,
+    /// The side its first interchange's ramps are on, if it is set
+    /// ([`Self::with_first_exit`]), until that interchange is laid.
+    first_side: Option<Side>,
 }
 
 impl Road {
@@ -372,6 +375,7 @@ impl Road {
             level: 2,
             narrows: VecDeque::new(),
             base: 0.0,
+            first_side: None,
         }
         .sampled()
     }
@@ -476,6 +480,15 @@ impl Road {
         self.base = GROUND_Y + CROSSING_LIFT - GUARDRAIL_DECK_Y;
         self.two_way = two_way.then_some((f64::NEG_INFINITY, f64::INFINITY, Side::Left));
         self.level = 1;
+        self
+    }
+
+    /// The same road with the ramps of its first interchange on `side`,
+    /// whichever way it leans there: an exit down to a road below (on the
+    /// left, a one-way one), or on the ground, up to one above. A two-way
+    /// road's ramps are on the right all the same.
+    pub(crate) fn with_first_exit(mut self, side: Side) -> Self {
+        self.first_side = Some(side);
         self
     }
 
@@ -695,10 +708,14 @@ impl Road {
                 // Leaning right, the road heads left of the axis and its
                 // ramps turn right onto a crossing road headed right of it;
                 // and the mirror. A two-way road's ramps are on the right.
-                let side = if !two_way && heading >= 0.0 {
+                let leaning = if heading >= 0.0 {
                     Side::Left
                 } else {
                     Side::Right
+                };
+                let side = match self.first_side.take().unwrap_or(leaning) {
+                    _ if two_way => Side::Right,
+                    side => side,
                 };
                 // On the freeway, an exit down: to a two-way road on the
                 // right, a one-way one on the left. On the ground, an exit up.
@@ -1038,6 +1055,37 @@ mod tests {
         let far = f64::from(INTERCHANGE_OPEN + INTERCHANGE_OPEN_BLEND) + 1.0;
         assert_eq!(road.openness(c.s - far, c.side), 0.0);
         assert!(!road.kept_clear(c.s - far, c.side));
+    }
+
+    #[test]
+    fn the_first_interchange_can_be_set_on_either_side() {
+        let first = |road: Road| {
+            let mut road = road;
+            road.extend_to(3000.0, 0.0);
+            let c = *road.crossings().next().expect("an interchange");
+            (c.side, c.kind)
+        };
+        let freeway = || Road::new(SEED);
+        assert_eq!(
+            first(freeway().with_first_exit(Side::Left)),
+            (Side::Left, Kind::BelowExit)
+        );
+        assert_eq!(
+            first(freeway().with_first_exit(Side::Right)),
+            (Side::Right, Kind::Below)
+        );
+        let one_way = || Road::new(SEED).on_ground(false);
+        assert_eq!(
+            first(one_way().with_first_exit(Side::Left)),
+            (Side::Left, Kind::AboveExit)
+        );
+        assert_eq!(
+            first(one_way().with_first_exit(Side::Right)),
+            (Side::Right, Kind::AboveExit)
+        );
+        // A two-way road's ramps are on the right all the same.
+        let two_way = Road::new(SEED).on_ground(true).with_first_exit(Side::Left);
+        assert_eq!(first(two_way), (Side::Right, Kind::AboveExit));
     }
 
     #[test]

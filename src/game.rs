@@ -259,6 +259,11 @@ pub(crate) struct CarRunner {
     /// driving time only, so it carries on across crashes and stands still on the
     /// title and game-over screens. Purely cosmetic: it never gates simulation.
     pub(crate) day: DayClock,
+    /// Begun short of an exit ([`Self::at_ramp`]): its lane, and how far along
+    /// the road it runs to the nose of its gore. The traffic primed there is
+    /// cleared from around the car, as a replay's is, and from that lane up to
+    /// the nose, so the way to the ramp is open.
+    ramp_start: Option<(usize, f64)>,
 }
 
 /// The meshes built for one lot of road: its deck and its guardrails, and,
@@ -848,6 +853,7 @@ impl CarRunner {
             skid_held: 0.0,
             tyre_rates: (0.0, 0.0),
             day: DayClock::new(TimeOfDay::Cycle),
+            ramp_start: None,
         }
     }
 
@@ -865,6 +871,36 @@ impl CarRunner {
         if level == 1 {
             self.road = Road::new(config::SEED).on_ground(two_way);
         }
+        self
+    }
+
+    /// The same game begun a few seconds short of the first exit of an
+    /// interchange with its ramps on `side`, on road `level`, in that exit's
+    /// lane: on the freeway, an exit down (on the left to a one-way road, on
+    /// the right to a two-way one); on the ground, an exit up, from a two-way
+    /// road on the right or a one-way one on the left. The `--ramp` flag.
+    pub(crate) fn at_ramp(mut self, level: u8, side: crate::road::Side) -> Self {
+        let road = Road::new(config::SEED);
+        let road = if level == 1 {
+            road.on_ground(side == crate::road::Side::Right)
+        } else {
+            road
+        };
+        self.road = road.with_first_exit(side);
+        let progress = ramp_progress(self.session_time);
+        let exit = loop {
+            if let Some(c) = self.road.crossings().next() {
+                break *c;
+            }
+            let further = self.road.end() + 500.0;
+            self.road.extend_to(further, progress);
+        };
+        let shape = lanes::shape();
+        let lead = f64::from(config::EXIT_ONLY + config::RAMP_START_LEAD);
+        self.s = exit.s + shape.diverge() - lead;
+        let lane = lanes::edge_lane(side);
+        self.car.offset = Self::lane_x(lane);
+        self.ramp_start = Some((lane, exit.s + shape.nose_u()));
         self
     }
 
@@ -2005,11 +2041,11 @@ impl CarRunner {
     /// so the scene's (private) spawn frontier stays valid and the road ahead is
     /// unbroken. In a curve the car comes back on the centreline pointing down
     /// the road, and has to steer from there. Fully deterministic: no PRNG reseed, no wall-clock read.
-    fn start_new_run(&mut self, ctx: &mut EngineCtx) {
-        // Clear obstacles within a window around the player so the restart lane is
-        // safe. Obstacles are the streamed entities with the `Obstacle` marker;
-        // despawn removes the ECS entity and its rigid body atomically.
-        // The cars in the crash go with them.
+    /// Clear the traffic within a window around the player, so the lane it
+    /// starts in is safe, and any car wrecked in a crash. Obstacles are the
+    /// streamed entities with the `Obstacle` marker; despawn removes the ECS
+    /// entity and its rigid body atomically.
+    fn clear_around_player(&mut self, ctx: &mut EngineCtx) {
         let window = f64::from(config::CLEAR_AHEAD);
         let victims: Vec<Entity> = ctx
             .world()
@@ -2018,12 +2054,16 @@ impl CarRunner {
             .filter(|(_e, (driver, _))| driver.wrecked || (driver.s - self.s).abs() <= window)
             .map(|(e, _)| e)
             .collect();
-        self.wreck = None;
-        self.camera_drift = Vec3::ZERO;
         let scene = ctx.scene_mut();
         for e in victims {
             scene.despawn(e);
         }
+    }
+
+    fn start_new_run(&mut self, ctx: &mut EngineCtx) {
+        self.clear_around_player(ctx);
+        self.wreck = None;
+        self.camera_drift = Vec3::ZERO;
 
         self.car = CarState::default();
         self.place_player(ctx);
@@ -3188,10 +3228,33 @@ impl Game for CarRunner {
         self.ground_mesh = Some(upload(renderer, ground_geometry(), color_layout()));
         self.streetlamp_mesh = Some(upload(renderer, lamp, color_layout()));
 
+        // Begun along the road, its lots stream in from the car's own, as
+        // from lot 0 at the road's start.
+        if self.ramp_start.is_some() {
+            let interval = f64::from(ctx.scene().config().spawn_interval);
+            self.next_lot = (self.s / interval).floor() as i64;
+        }
         // Prime the road ahead so the first frame is not empty: lay it, build
         // the meshes of its lots and the terrain, and fill it out to the full
         // reach, with a traffic car on every traffic lot.
         self.stream_road(ctx, true);
+        // Begun short of an exit: none right where the car is, nor in the
+        // way to the ramp.
+        if let Some((lane, nose)) = self.ramp_start {
+            self.clear_around_player(ctx);
+            let s = self.s;
+            let in_the_way: Vec<Entity> = ctx
+                .world()
+                .query::<(&Driver, &Obstacle)>()
+                .iter()
+                .filter(|(_, (driver, _))| driver.lane == lane && (s..=nose).contains(&driver.s))
+                .map(|(e, _)| e)
+                .collect();
+            let scene = ctx.scene_mut();
+            for e in in_the_way {
+                scene.despawn(e);
+            }
+        }
     }
 
     fn update(&mut self, ctx: &mut EngineCtx, dt: f32) {
@@ -4188,6 +4251,47 @@ mod tests {
                         < 1e-3
             });
             assert!(twin, "a median pole with one arm");
+        }
+    }
+
+    #[test]
+    fn begun_at_a_ramp_hands_off_the_car_takes_it() {
+        use crate::road::{Kind, Side};
+        for (level, side, kind) in [
+            (2, Side::Left, Kind::BelowExit),
+            (2, Side::Right, Kind::Below),
+            (1, Side::Right, Kind::AboveExit),
+            (1, Side::Left, Kind::AboveExit),
+        ] {
+            let game = CarRunner::new().at_ramp(level, side);
+            let exit = *game.road.crossings().next().expect("an exit ahead");
+            assert_eq!((exit.side, exit.kind), (side, kind));
+            // A few seconds short of its exit-only lane, in its lane.
+            let lane = lanes::edge_lane(side);
+            let lead = f64::from(config::EXIT_ONLY + config::RAMP_START_LEAD);
+            assert!((game.s - (exit.s + lanes::shape().diverge() - lead)).abs() < 1e-9);
+            assert_eq!(game.car.offset, CarRunner::lane_x(lane));
+            let (mut game, mut h) = start(game);
+            assert!(
+                h.world()
+                    .query::<&Driver>()
+                    .iter()
+                    .all(|(_, d)| (d.s - game.s).abs() > f64::from(config::CLEAR_AHEAD)),
+                "no traffic where the car begins"
+            );
+            // Hands off, the lane takes it off along the ramp.
+            let mut frames = 0;
+            while game.road.taken().is_none() && game.state == GameState::Playing && frames < 3000 {
+                h.run(&mut game, 1);
+                frames += 1;
+            }
+            assert_eq!(
+                game.state,
+                GameState::Playing,
+                "level {level} {side:?}: crashed"
+            );
+            let taken = game.road.taken().expect("it took the exit");
+            assert_eq!(taken.side, side);
         }
     }
 
