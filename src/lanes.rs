@@ -540,6 +540,22 @@ pub(crate) fn ramp_point(ramp: Ramp, side: Side, above: bool, t: f64) -> RampPoi
     }
 }
 
+/// The point `t` along the `ramp` of an interchange of `kind` whose ramps are
+/// on `side` ([`ramp_point`]): where the freeway comes down to the road it
+/// crosses ([`Kind::Descent`]), the entrance from that road stays at its
+/// level all the way, the freeway coming down to meet it.
+pub(crate) fn ramp_point_on(kind: Kind, ramp: Ramp, side: Side, t: f64) -> RampPoint {
+    let p = ramp_point(ramp, side, kind.above(), t);
+    if kind == Kind::Descent {
+        RampPoint {
+            y: crossing_y(),
+            ..p
+        }
+    } else {
+        p
+    }
+}
+
 /// The lane on `side`: the edge lane a ramp leaves or joins.
 pub(crate) fn edge_lane(side: Side) -> usize {
     match side {
@@ -1081,6 +1097,50 @@ mod tests {
 
     use crate::config::SEED;
 
+    /// The interchanges a freeway (two-way if `two_way`) lays, from each of a
+    /// dozen seeds, up to where it comes down to the ground (if it does),
+    /// past which it is a road on the ground.
+    fn on_the_freeway(two_way: bool) -> Vec<Vec<Crossing>> {
+        (0..12)
+            .map(|seed| {
+                let road = Road::new(seed);
+                let mut road = if two_way { road.with_median() } else { road };
+                road.extend_to(20000.0, 0.5);
+                let mut laid = Vec::new();
+                for c in road.crossings() {
+                    laid.push(*c);
+                    if c.kind == Kind::Descent {
+                        break;
+                    }
+                }
+                laid
+            })
+            .collect()
+    }
+
+    /// The freeway's rules for each interchange of `crossings` after an exit
+    /// to a one-way road: the next on the same side gives its lane back, by
+    /// an entrance up from below or coming down to the ground; and only then.
+    fn exits_to_one_way_roads_end_in_an_entrance(crossings: &[Crossing]) {
+        for (i, c) in crossings.iter().enumerate() {
+            match c.kind {
+                Kind::BelowExit => {
+                    if let Some(next) = crossings.get(i + 1) {
+                        assert_eq!(next.side, c.side);
+                        assert!(matches!(next.kind, Kind::BelowEntrance | Kind::Descent));
+                    }
+                }
+                Kind::BelowEntrance | Kind::Descent => {
+                    assert_eq!(
+                        (crossings[i - 1].side, crossings[i - 1].kind),
+                        (c.side, Kind::BelowExit)
+                    );
+                }
+                _ => {}
+            }
+        }
+    }
+
     /// A freeway and its first interchange with both an exit and an
     /// entrance: a two-way road below, on the right.
     fn road() -> (Road, Crossing) {
@@ -1530,45 +1590,45 @@ mod tests {
 
     #[test]
     fn on_the_freeway_an_exit_on_the_left_goes_down_to_a_one_way_road() {
-        let mut road = Road::new(SEED);
-        road.extend_to(20000.0, 0.5);
-        let crossings: Vec<Crossing> = road.crossings().copied().collect();
         // On the right, a two-way road below with both ramps, or a one-way
         // one; on the left, only a one-way one. To a one-way road, an exit
         // down to it, then two lanes until the next interchange, on the same
-        // side: a one-way road below with an entrance up from it.
-        for (i, c) in crossings.iter().enumerate() {
-            match (c.side, c.kind) {
-                (Side::Right, Kind::Below) => {}
-                (side, Kind::BelowExit) => {
-                    if let Some(next) = crossings.get(i + 1) {
-                        assert_eq!((next.side, next.kind), (side, Kind::BelowEntrance));
-                    }
-                }
-                (side, Kind::BelowEntrance) => {
-                    assert_eq!(
-                        (crossings[i - 1].side, crossings[i - 1].kind),
-                        (side, Kind::BelowExit)
-                    );
-                }
-                other => panic!("{other:?} on the freeway"),
+        // side, gives the lane back.
+        let mut seen = Vec::new();
+        for crossings in on_the_freeway(false) {
+            exits_to_one_way_roads_end_in_an_entrance(&crossings);
+            for c in &crossings {
+                assert!(
+                    matches!(
+                        (c.side, c.kind),
+                        (Side::Right, Kind::Below)
+                            | (_, Kind::BelowExit | Kind::BelowEntrance | Kind::Descent)
+                    ),
+                    "{c:?} on the freeway"
+                );
+                seen.push((c.side, c.kind));
             }
         }
-        for (side, kind) in [
-            (Side::Right, Kind::Below),
-            (Side::Right, Kind::BelowExit),
-            (Side::Left, Kind::BelowExit),
-        ] {
-            assert!(
-                crossings.iter().any(|c| (c.side, c.kind) == (side, kind)),
-                "no {kind:?} on the {side:?}"
-            );
+        assert!(
+            seen.contains(&(Side::Left, Kind::BelowExit)),
+            "none on the left"
+        );
+        // On the right, as likely either kind of road.
+        let mut right = Vec::new();
+        for seed in 0..12 {
+            let mut road = Road::new(seed).with_first_exit(Side::Right);
+            road.extend_to(3000.0, 0.5);
+            right.push(road.crossings().next().expect("an interchange").kind);
         }
-        let i = crossings
-            .iter()
-            .position(|c| (c.side, c.kind) == (Side::Left, Kind::BelowExit))
-            .expect("an exit on the left");
-        let (exit, entrance) = (crossings[i], crossings[i + 1]);
+        for kind in [Kind::Below, Kind::BelowExit] {
+            assert!(right.contains(&kind), "no {kind:?} on the right");
+        }
+        let mut road = Road::new(SEED)
+            .with_first_exit(Side::Left)
+            .with_first_kind(Kind::BelowExit);
+        road.extend_to(8000.0, 0.5);
+        let crossings: Vec<Crossing> = road.crossings().copied().collect();
+        let (exit, entrance) = (crossings[0], crossings[1]);
         let lanes = |road: &Road, s: f64| open(road, s).iter().filter(|o| **o).count();
         let between = 0.5 * (exit.s + entrance.s);
         assert_eq!(lanes(&road, between), 2);
@@ -1594,45 +1654,92 @@ mod tests {
             .crossings()
             .find(|k| k.s > left)
             .expect("an interchange ahead");
-        assert_eq!(next.kind, Kind::AboveExit, "an exit up from the ground");
+        assert!(next.kind.above(), "an exit up from the ground");
+    }
+
+    #[test]
+    fn a_freeway_down_to_two_lanes_comes_down_to_the_ground_and_takes_a_lane_in() {
+        for two_way in [false, true] {
+            let road = Road::new(SEED);
+            let road = if two_way { road.with_median() } else { road };
+            let mut road = road
+                .with_first_exit(Side::Right)
+                .with_first_kind(Kind::BelowExit)
+                .with_descent_next();
+            road.extend_to(20000.0, 0.5);
+            let crossings: Vec<Crossing> = road.crossings().copied().collect();
+            let (exit, descent) = (crossings[0], crossings[1]);
+            assert_eq!((descent.kind, descent.side), (Kind::Descent, exit.side));
+            let down = crossing_y() - GUARDRAIL_DECK_Y;
+            let from = descent.s - f64::from(crate::config::DESCENT_FROM);
+            let nose = descent.s - shape().nose_u();
+            // Up on the freeway's level until a little short of the crossing,
+            // still clear of the road it passes over, and down on the ground
+            // by the nose of the gore where that road's lane merges in.
+            assert!(road.rise(from - 1.0).abs() < 1e-6);
+            let deck_over_it = road.rise(descent.s + 12.0) - down;
+            assert!(
+                deck_over_it > 4.0,
+                "only {deck_over_it} over the road it crosses"
+            );
+            assert!((road.rise(nose) - down).abs() < 1e-3);
+            assert!(
+                (road.rise(nose + 500.0) - down).abs() < 1e-6,
+                "on the ground on"
+            );
+            // Two lanes until the lane merges in, three after.
+            let count = |s: f64| open(&road, s).iter().filter(|o| **o).count();
+            assert_eq!(count(descent.s), 2);
+            let (_, rejoined) = span(&descent);
+            assert_eq!(count(rejoined + 1.0), 3);
+            assert_eq!(narrow_side(&road, rejoined + 1.0), None);
+            // The entrance is at the ground's level all the way.
+            let mut t = 0.0;
+            while t <= shape().length {
+                let p = ramp_point_on(Kind::Descent, Ramp::Entrance, descent.side, t);
+                assert!((p.y - crossing_y()).abs() < 1e-6);
+                t += 5.0;
+            }
+            // Two-way still, or one-way still; and on the ground, its
+            // interchanges are with roads above.
+            assert_eq!(road.two_way(nose + 100.0).is_some(), two_way);
+            let next = crossings.get(2).expect("an interchange past it");
+            assert!(next.kind.above(), "{next:?} on the ground");
+        }
     }
 
     #[test]
     fn a_two_way_freeway_exits_on_the_right_to_two_way_and_one_way_roads() {
-        let mut road = Road::new(SEED).with_median();
-        road.extend_to(40000.0, 0.5);
-        assert_eq!(road.two_way(100.0), Some(Side::Left));
-        assert!((road.rise(100.0)).abs() < 1e-6, "up on the freeway's level");
-        let crossings: Vec<Crossing> = road.crossings().copied().collect();
         // All on the right: to a two-way road below with an entrance back
-        // up, or to a one-way one, its entrance at the next interchange.
-        for (i, c) in crossings.iter().enumerate() {
-            assert_eq!(
-                c.side,
-                Side::Right,
-                "a two-way road's ramps are on the right"
-            );
-            match c.kind {
-                Kind::Below => {}
-                Kind::BelowExit => {
-                    if let Some(next) = crossings.get(i + 1) {
-                        assert_eq!(next.kind, Kind::BelowEntrance);
-                    }
-                }
-                Kind::BelowEntrance => assert_eq!(crossings[i - 1].kind, Kind::BelowExit),
-                other => panic!("{other:?} on the freeway"),
+        // up, or to a one-way one, its lane given back at the next.
+        let mut seen = Vec::new();
+        for crossings in on_the_freeway(true) {
+            exits_to_one_way_roads_end_in_an_entrance(&crossings);
+            for c in &crossings {
+                assert_eq!(
+                    c.side,
+                    Side::Right,
+                    "a two-way road's ramps are on the right"
+                );
+                assert!(!c.kind.above(), "{c:?} on the freeway");
+                seen.push(c.kind);
             }
         }
         for kind in [Kind::Below, Kind::BelowExit] {
-            assert!(crossings.iter().any(|c| c.kind == kind), "no {kind:?}");
+            assert!(seen.contains(&kind), "no {kind:?}");
         }
+        let mut road = Road::new(SEED)
+            .with_median()
+            .with_first_exit(Side::Right)
+            .with_first_kind(Kind::BelowExit);
+        road.extend_to(8000.0, 0.5);
+        assert_eq!(road.two_way(100.0), Some(Side::Left));
+        assert!((road.rise(100.0)).abs() < 1e-6, "up on the freeway's level");
+        let crossings: Vec<Crossing> = road.crossings().copied().collect();
         // Its median as on the ground, and two lanes on the right between an
         // exit to a one-way road and its entrance.
         assert!((rails(&road, 100.0).left + (median_x() - 0.3)).abs() < 1e-6);
-        let i = crossings
-            .iter()
-            .position(|c| c.kind == Kind::BelowExit)
-            .expect("an exit to a one-way road");
+        let i = 0;
         let between = 0.5 * (crossings[i].s + crossings[i + 1].s);
         assert_eq!(narrow_side(&road, between), Some(Side::Right));
         // Taken, it goes down onto a one-way road: no median past it.

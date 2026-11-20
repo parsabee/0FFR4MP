@@ -686,8 +686,8 @@ impl RampRider {
     /// with its grade.
     fn pose(&self, road: &Road) -> (Vec3, Quat) {
         let side = self.crossing.side;
-        let p = lanes::ramp_point(self.ramp, side, self.crossing.kind.above(), self.t);
-        let next = lanes::ramp_point(self.ramp, side, self.crossing.kind.above(), self.t + 1.0);
+        let p = lanes::ramp_point_on(self.crossing.kind, self.ramp, side, self.t);
+        let next = lanes::ramp_point_on(self.crossing.kind, self.ramp, side, self.t + 1.0);
         let settle = (1.0 - (self.t - self.from) / RIDER_SETTLE).max(0.0);
         let x = p.x + f64::from(self.drift) * settle;
         // On the other carriageway, half round about the median at the
@@ -983,6 +983,33 @@ impl CarRunner {
         self
     }
 
+    /// The same game begun a few seconds short of where the freeway (two-way
+    /// if `two_way`), down to two lanes past an exit on the right to a
+    /// one-way road, comes down to the ground, a lane of the road it crosses
+    /// merging in there ([`crate::road::Kind::Descent`]). The `--descent`
+    /// flag.
+    pub(crate) fn at_descent(mut self, two_way: bool) -> Self {
+        use crate::road::{Kind, Side};
+        self.road = Self::road_for(2, two_way)
+            .with_first_exit(Side::Right)
+            .with_first_kind(Kind::BelowExit)
+            .with_descent_next();
+        let progress = ramp_progress(self.session_time);
+        let descent = loop {
+            if let Some(c) = self.road.crossings().find(|c| c.kind == Kind::Descent) {
+                break *c;
+            }
+            let further = self.road.end() + 500.0;
+            self.road.extend_to(further, progress);
+        };
+        self.s = descent.s - f64::from(config::DESCENT_START_LEAD);
+        // In the middle lane, its way down open a while.
+        let lane = config::LANES / 2;
+        self.car.offset = Self::lane_x(lane);
+        self.ramp_start = Some((lane, self.s + f64::from(config::DESCENT_START_LEAD) * 0.5));
+        self
+    }
+
     /// The same game already `seconds` of driving into the session, so the
     /// road it lays has the curves of that far through their ramp: for the
     /// tests of the sharpest curves, and the demo recorder.
@@ -1268,7 +1295,7 @@ impl CarRunner {
     /// the exit's ramp at `crossing`, from wherever along it the car is.
     fn ride_off(ctx: &mut EngineCtx, entity: Entity, crossing: Crossing, driver: Driver) {
         let t = lanes::along_ramp(driver.s - crossing.s);
-        let at = lanes::ramp_point(Ramp::Exit, crossing.side, crossing.kind.above(), t);
+        let at = lanes::ramp_point_on(crossing.kind, Ramp::Exit, crossing.side, t);
         let rider = RampRider {
             crossing,
             ramp: Ramp::Exit,
@@ -1334,10 +1361,10 @@ impl CarRunner {
             let Some(mut driver) = rider.driver else {
                 continue;
             };
-            let p = lanes::ramp_point(
+            let p = lanes::ramp_point_on(
+                rider.crossing.kind,
                 Ramp::Entrance,
                 rider.crossing.side,
-                rider.crossing.kind.above(),
                 rider.t,
             );
             driver.s = rider.crossing.s + p.u;
@@ -1563,7 +1590,7 @@ impl CarRunner {
             // round, how far along.
             let across = median.sign() as f32 * lanes::far_centre() - driver.car.offset;
             let t = lanes::along_ramp(-(driver.s - crossing.s));
-            let at = lanes::ramp_point(Ramp::Exit, crossing.side, crossing.kind.above(), t);
+            let at = lanes::ramp_point_on(crossing.kind, Ramp::Exit, crossing.side, t);
             let rider = RampRider {
                 crossing,
                 ramp: Ramp::Exit,
@@ -4480,16 +4507,18 @@ mod tests {
             let (mut game, mut h) = start(CarRunner::new().with_level(level, true));
             let mut pilot = Autopilot::new();
             let mut took = 0;
-            // On past the first interchange with an entrance (whose mirror
-            // is their exit).
+            // On past interchanges with an entrance (whose mirror is their
+            // exit), until someone has taken one, three at the most.
+            let mut passed: Vec<u64> = Vec::new();
             let mut past = false;
-            for _ in 0..60 * 400 {
-                past = past
-                    || game
-                        .road
-                        .crossings()
-                        .any(|c| c.kind.has_entrance() && game.s > c.s + 100.0);
-                if past {
+            for _ in 0..60 * 900 {
+                for c in game.road.crossings() {
+                    if c.kind.has_entrance() && game.s > c.s + 100.0 && !passed.contains(&c.index) {
+                        passed.push(c.index);
+                    }
+                }
+                past = !passed.is_empty();
+                if (past && took > 0) || passed.len() >= 3 {
                     break;
                 }
                 take_the_wheel(&game, &mut h, &mut pilot);
@@ -4622,6 +4651,40 @@ mod tests {
             start(1, true, Side::Right, Kind::Above),
             start(1, true, Side::Right, Kind::AboveExit),
         ]
+    }
+
+    #[test]
+    fn the_freeway_comes_down_to_the_ground_and_the_car_with_it() {
+        for two_way in [false, true] {
+            let (mut game, mut h) = start(CarRunner::new().at_descent(two_way));
+            let descent = *game
+                .road
+                .crossings()
+                .find(|c| c.kind == crate::road::Kind::Descent)
+                .expect("a descent ahead");
+            assert!(
+                game.road.rise(game.s).abs() < 1e-6,
+                "begun up on the freeway"
+            );
+            let mut pilot = Autopilot::new();
+            for _ in 0..60 * 120 {
+                if game.s > descent.s + 150.0 {
+                    break;
+                }
+                take_the_wheel(&game, &mut h, &mut pilot);
+                h.run(&mut game, 1);
+            }
+            assert!(game.s > descent.s + 150.0, "never got down");
+            let down = lanes::crossing_y() - config::GUARDRAIL_DECK_Y;
+            assert!(
+                (game.road.rise(game.s) - down).abs() < 1e-4,
+                "down on the ground"
+            );
+            assert!(
+                (game.player_position().y - (config::PLAYER_Y + down)).abs() < 1e-3,
+                "and the car on it"
+            );
+        }
     }
 
     #[test]

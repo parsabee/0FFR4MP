@@ -31,6 +31,7 @@ cargo run -p offramp -- --level 1 --one-way # begin on a one-way road on the gro
 cargo run -p offramp -- --two-way           # begin on a two-way freeway
 cargo run -p offramp -- --ramp 2-left-oneway # begin just short of an exit: the freeway's left one
 cargo run -p offramp -- --speed 3           # begin each run faster: 1 (the usual) to 5 (top speed)
+cargo run -p offramp -- --descent           # begin just short of where the freeway comes down
 ```
 
 The windowed path opens a Metal window. The `--smoke` path boots the same game under
@@ -238,6 +239,11 @@ along a ramp, the car slows to what its turn allows, about 32, however fast the 
 - **Lanes.** Three lanes lose one to an exit and get it back at an entrance; where an exit
   has no entrance with it, the road runs on two lanes, walls, buildings and guardrail in
   by a lane, until the next entrance on that side. Never fewer than two.
+- **Coming down to the ground.** On the freeway, the interchange that gives a stretch of
+  two lanes its lane back is as likely to bring the freeway itself down to level 1: it
+  starts down a little short of the road it crosses (which passes under it), is down by
+  the gore past it, and a lane of that road, at the ground's level all the way, merges in
+  as the third. It goes on as a road on the ground, one-way or two-way as it was.
 
 `--level 1` begins the run on the ground, on a two-way road, or a one-way one with
 `--one-way`. `--two-way` begins it on a two-way freeway. `--ramp <RAMP>` begins it a few
@@ -258,6 +264,9 @@ one), the side its ramp is on, and the road it leads to:
 | `1-left-oneway` | a one-way road on the ground | up to a one-way road |
 | `1w-right-twoway` | a two-way road on the ground | up to a two-way road |
 | `1w-right-oneway` | a two-way road on the ground | up to a one-way road |
+
+`--descent` begins a run a few seconds short of where the freeway, down to two lanes, comes
+down to the ground (`--descent --two-way` on a two-way freeway).
 
 The names `--ramp` took before (`2-left`, `2-right`, `2w-two-way`, `2w-one-way`, `1-right`,
 `1-left`) still work.

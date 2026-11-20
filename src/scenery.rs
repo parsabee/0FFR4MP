@@ -794,9 +794,14 @@ fn push_piers(bytes: &mut Vec<u8>, indices: &mut Vec<u32>, lot: Lot<'_>) {
         }
     }
     at.push(crossing.s);
-    let bottom = GUARDRAIL_DECK_Y - 0.02 - DECK_THICKNESS;
     for s in at.into_iter().filter(|s| lot.holds(*s)) {
         let heading = lot.heading(s);
+        // Under its deck wherever it is: lower where the road comes down to
+        // the ground, and none where it is down.
+        let bottom = deck_y(lot.road, s) - 0.02 - DECK_THICKNESS;
+        if bottom - GROUND_Y < 1.5 {
+            continue;
+        }
         let column = 0.5 * (bottom - GROUND_Y);
         // Under its carriageway, and a two-way road's other one.
         let mut under = vec![0.0];
@@ -862,7 +867,7 @@ pub(crate) fn crossing_geometry(
     let centres = match crossing.kind {
         Kind::Below | Kind::Above => vec![-middle, middle],
         Kind::BelowExit | Kind::AboveExit => vec![-middle],
-        Kind::BelowEntrance | Kind::AboveEntrance => vec![middle],
+        Kind::BelowEntrance | Kind::AboveEntrance | Kind::Descent => vec![middle],
     };
 
     // Where along `x` it runs: out to its reach each way, but on the ramps'
@@ -1123,7 +1128,7 @@ pub(crate) fn crossing_geometry(
             } else {
                 (Ramp::Entrance, shape.length - shape.landed(false))
             };
-            let nose = lanes::ramp_point(ramp, crossing.side, false, t);
+            let nose = lanes::ramp_point_on(crossing.kind, ramp, crossing.side, t);
             let edge = narrow;
             let ramp_edge = g * (nose.u - centre) - f64::from(RAMP_HALF) * nose.phi.sin().abs();
             // And its mirror's.
@@ -1404,7 +1409,7 @@ pub(crate) fn ramp_geometry(
     }
     let ts: Vec<f64> = rows.iter().map(|&(t, _)| t).collect();
     for &(t, look) in &rows {
-        let p = lanes::ramp_point(ramp, side, above, t);
+        let p = lanes::ramp_point_on(crossing.kind, ramp, side, t);
         let right = p.right();
         let (left_edge, right_edge) = edges(look);
         let v = (t / f64::from(ROAD_MARKING_PERIOD)) as f32;
@@ -1421,7 +1426,7 @@ pub(crate) fn ramp_geometry(
 
     let heading_at = |p: &lanes::RampPoint| (theta + p.phi) as f32;
     let point = |t: f64, across: f64, dy: f32| {
-        let p = lanes::ramp_point(ramp, side, above, t);
+        let p = lanes::ramp_point_on(crossing.kind, ramp, side, t);
         let right = p.right();
         at(
             p.u + right.x * across,
@@ -1445,7 +1450,7 @@ pub(crate) fn ramp_geometry(
             continue;
         }
         let mid = 0.5 * (a + b);
-        let p = lanes::ramp_point(ramp, side, above, mid);
+        let p = lanes::ramp_point_on(crossing.kind, ramp, side, mid);
         let (ea, eb, em) = (te(a), te(b), te(mid));
         let half_len = (0.5 * (b - a)) as f32 + 0.01;
         // Paint: yellow along both edges of its lane.
@@ -1487,8 +1492,8 @@ pub(crate) fn ramp_geometry(
         }
         // Under its deck: its slab, where it stands clear of the ground, and
         // lower down, solid to the road under it.
-        let fall = (lanes::ramp_point(ramp, side, above, a).y
-            - lanes::ramp_point(ramp, side, above, b).y)
+        let fall = (lanes::ramp_point_on(crossing.kind, ramp, side, a).y
+            - lanes::ramp_point_on(crossing.kind, ramp, side, b).y)
             .abs();
         let top = -0.03 - 0.5 * fall;
         let (left_edge, right_edge) = edges(mid);
@@ -1515,7 +1520,7 @@ pub(crate) fn ramp_geometry(
     // Posts along the rails, and piers.
     let mut t = 0.0;
     while t <= shape.length {
-        let p = lanes::ramp_point(ramp, side, above, t);
+        let p = lanes::ramp_point_on(crossing.kind, ramp, side, t);
         let e = te(t);
         for (rail_side, from, to) in [(-inner, 0.0, landed), (inner, shape.nose, joins)] {
             if (from..=to).contains(&e) {
@@ -1552,7 +1557,7 @@ pub(crate) fn ramp_geometry(
 
     // The crash cushion at the gore's nose, between the road's two-lane edge
     // and the ramp's deck.
-    let nose = lanes::ramp_point(ramp, side, above, te(shape.nose));
+    let nose = lanes::ramp_point_on(crossing.kind, ramp, side, te(shape.nose));
     let (edge, ramp_edge) = (
         f64::from(LANE_WIDTH),
         nose.x.abs() - f64::from(RAMP_HALF) * nose.phi.cos(),
