@@ -44,7 +44,8 @@ use crate::components::{
     TrafficVariant, WearTag, WindowLight,
 };
 use crate::config::{
-    BLINKER_GLOW, BRAKE_LIGHT_GLOW, HEADLAMP_GLOW, STREETLAMP_GLOW, TAIL_LIGHT_GLOW, WINDOW_GLOW,
+    BLINKER_GLOW, BRAKE_LIGHT_GLOW, HEADLAMP_GLOW, SIGN_LEGEND_GLOW, STREETLAMP_GLOW,
+    TAIL_LIGHT_GLOW, WINDOW_GLOW,
 };
 use crate::game::CarRunner;
 use crate::traffic::{Driver, Lamps};
@@ -145,6 +146,15 @@ impl CarRunner {
             let b = far.building;
             (b.transform, PlacedModel::Building(b.prefab, b.windows))
         }));
+        // The exit signs in sight, read off the road's crossings: each one's
+        // gantry, and the arrow on its panel (mirrored with it for an exit on
+        // the left).
+        let signs = self.exit_signs();
+        model_draws.extend(signs.iter().map(|sign| (sign.transform, PlacedModel::Sign)));
+        let legend_draws: Vec<(Transform, MeshHandle)> = self
+            .sign_legend
+            .map(|legend| signs.iter().map(|sign| (sign.transform, legend)).collect())
+            .unwrap_or_default();
 
         // The time of day: this frame's sun and sky, how far the night lights are
         // on, and the lights themselves (none by day).
@@ -222,6 +232,10 @@ impl CarRunner {
             renderer.draw_mesh(streetlight, transform, &MaterialParams::default());
             renderer.draw_mesh(streetlamp, transform, &lamp_head);
         }
+        let legend = glows.sign_legend();
+        for (transform, mesh) in &legend_draws {
+            renderer.draw_mesh(*mesh, transform, &legend);
+        }
         for (entity_transform, model) in &model_draws {
             for part in self.model_parts(*model) {
                 if part.texture.is_none() {
@@ -249,6 +263,7 @@ impl CarRunner {
             PlacedModel::Traffic(i, _) => pick_model(&self.traffic_cars, i),
             PlacedModel::Building(i, _) => pick_model(&self.buildings, i),
             PlacedModel::Wall => self.wall.as_ref(),
+            PlacedModel::Sign => self.sign.as_ref(),
         };
         model.map_or(&[][..], |m| m.parts.as_slice())
     }
@@ -260,7 +275,10 @@ impl PlacedModel {
     fn windows(self) -> f32 {
         match self {
             PlacedModel::Building(_, windows) => windows,
-            PlacedModel::Player | PlacedModel::Traffic(..) | PlacedModel::Wall => 0.0,
+            PlacedModel::Player
+            | PlacedModel::Traffic(..)
+            | PlacedModel::Wall
+            | PlacedModel::Sign => 0.0,
         }
     }
 
@@ -269,7 +287,10 @@ impl PlacedModel {
     fn lamps(self) -> Lamps {
         match self {
             PlacedModel::Traffic(_, lamps) => lamps,
-            PlacedModel::Player | PlacedModel::Building(..) | PlacedModel::Wall => Lamps::default(),
+            PlacedModel::Player
+            | PlacedModel::Building(..)
+            | PlacedModel::Wall
+            | PlacedModel::Sign => Lamps::default(),
         }
     }
 }
@@ -285,6 +306,8 @@ struct Glows {
     window: [f32; 3],
     /// A streetlight's lamp head.
     streetlamp: [f32; 3],
+    /// An exit sign's legend, catching the headlights.
+    sign_legend: [f32; 3],
 }
 
 impl Glows {
@@ -296,6 +319,7 @@ impl Glows {
             tail_light: scale(TAIL_LIGHT_GLOW),
             window: scale(WINDOW_GLOW),
             streetlamp: scale(STREETLAMP_GLOW),
+            sign_legend: scale(SIGN_LEGEND_GLOW),
         }
     }
 
@@ -323,6 +347,14 @@ impl Glows {
     fn streetlamp(&self) -> MaterialParams {
         MaterialParams {
             emissive: self.streetlamp,
+            ..MaterialParams::default()
+        }
+    }
+
+    /// The material an exit sign's legend is drawn with.
+    fn sign_legend(&self) -> MaterialParams {
+        MaterialParams {
+            emissive: self.sign_legend,
             ..MaterialParams::default()
         }
     }

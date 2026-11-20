@@ -12,14 +12,15 @@
 //! [`push_box`] and [`push_turned_box`] are the shared low-level primitives they
 //! build on.
 
-use stickshift_math::glam::{DVec2, Vec3};
+use stickshift_math::glam::{DVec2, Vec2, Vec3};
 
 use crate::config::{
     ASPHALT_TILE, CROSSING_REACH, DECK_THICKNESS, GROUND_Y, GUARDRAIL_DECK_Y, GUARDRAIL_H,
     GUARDRAIL_POST_HALF, GUARDRAIL_POST_SPACING, GUARDRAIL_X, HILL_CREST, INTERCHANGE_CUT,
     INTERCHANGE_FLAT_HALF, INTERCHANGE_OPEN, LANES, LANE_WIDTH, PIER_HALF, PIER_SPACING, RAMP_HALF,
-    RAMP_RAIL, ROAD_MARKING_PERIOD, ROAD_WIDTH, STREETLIGHT_H, STREETLIGHT_REACH, TERRAIN_COLUMNS,
-    TERRAIN_FLAT_HALF, TERRAIN_ROW, TERRAIN_W, WEAR_CHANCE, WEAR_PIECES, WEAR_PIECE_LENGTH,
+    RAMP_RAIL, ROAD_MARKING_PERIOD, ROAD_WIDTH, SIGN_PANEL_FACE, SIGN_PANEL_SPAN, SIGN_PANEL_Y,
+    SIGN_SCALE, STREETLIGHT_H, STREETLIGHT_REACH, TERRAIN_COLUMNS, TERRAIN_FLAT_HALF, TERRAIN_ROW,
+    TERRAIN_W, WEAR_CHANCE, WEAR_PIECES, WEAR_PIECE_LENGTH,
 };
 use crate::lanes::{self, Ramp};
 use crate::rng::hash_u64;
@@ -1743,6 +1744,59 @@ pub(crate) fn streetlamp_position() -> Vec3 {
     Vec3::new(-STREETLIGHT_REACH + 0.2, STREETLIGHT_H - 0.3, 0.0)
 }
 
+/// The arrow on an exit sign's panel ([`crate::exit_signs`]), in its
+/// placement's frame (across `+X`, up `+Y`, facing `+Z`, back down the road):
+/// the panel over the lanes on its right, and on it, slanting up and off
+/// toward the exit there (mirrored with the sign for an exit on the left).
+/// White, a hair in front of the panel's face.
+pub(crate) fn exit_sign_legend() -> Geometry {
+    let [depth, height, span] = SIGN_SCALE;
+    let face = -SIGN_PANEL_FACE * depth + 0.03;
+    let (bottom, top) = (SIGN_PANEL_Y[0] * height, SIGN_PANEL_Y[1] * height);
+    let (inner, outer) = (SIGN_PANEL_SPAN[0] * span, SIGN_PANEL_SPAN[1] * span);
+    let tall = top - bottom;
+    // The arrow's length, its shaft's half width, and its head's half width
+    // and length, against the panel's height.
+    let (length, shaft, head_half, head) = (0.72 * tall, 0.085 * tall, 0.25 * tall, 0.32 * tall);
+    let centre = Vec2::new(0.5 * (inner + outer), 0.5 * (bottom + top));
+    // Half a right angle off straight up, toward the exit.
+    let along = Vec2::new(1.0, 1.0).normalize();
+    let across = along.perp();
+    let (tail, neck, tip) = (
+        centre - along * (0.5 * length),
+        centre + along * (0.5 * length - head),
+        centre + along * (0.5 * length),
+    );
+    let at = |p: Vec2| [p.x, p.y, face];
+    let mut legend = (Vec::new(), Vec::new());
+    for corners in [
+        [
+            at(tail - across * shaft),
+            at(tail + across * shaft),
+            at(neck + across * shaft),
+            at(neck - across * shaft),
+        ],
+        [
+            at(neck - across * head_half),
+            at(neck + across * head_half),
+            at(tip),
+            at(tip),
+        ],
+    ] {
+        push_quad(
+            &mut legend.0,
+            &mut legend.1,
+            corners,
+            [0.0, 0.0, 1.0],
+            LEGEND_WHITE,
+        );
+    }
+    legend
+}
+
+/// The white of an exit sign's legend, linear.
+const LEGEND_WHITE: [f32; 3] = [0.88, 0.88, 0.86];
+
 /// Build one streetlight, local origin at the foot of its pole so a spawn
 /// transform stands it on the road deck: a pole [`STREETLIGHT_H`] tall and an arm
 /// reaching [`STREETLIGHT_REACH`] toward local `-X`, and the lamp head at the
@@ -1900,6 +1954,35 @@ mod tests {
                 (Vec3::new(f(0), f(1), f(2)), Vec3::new(f(3), f(4), f(5)))
             })
             .collect()
+    }
+
+    #[test]
+    fn an_exit_signs_arrow_points_up_and_off_toward_its_exit() {
+        let [depth, height, span] = SIGN_SCALE;
+        let face = -SIGN_PANEL_FACE * depth;
+        let (bottom, top) = (SIGN_PANEL_Y[0] * height, SIGN_PANEL_Y[1] * height);
+        let (inner, outer) = (SIGN_PANEL_SPAN[0] * span, SIGN_PANEL_SPAN[1] * span);
+        let (bytes, _) = exit_sign_legend();
+        let vertices = colored_vertices(&bytes);
+        // One arrow, its shaft and its head, on the panel's face, facing back
+        // down the road, and within it.
+        assert_eq!(vertices.len(), 2 * 4);
+        for (p, normal) in &vertices {
+            assert!(p.z > face && p.z < face + 0.05, "{p} off the face");
+            assert_eq!(*normal, Vec3::Z);
+            assert!(
+                (inner..outer).contains(&p.x) && (bottom..top).contains(&p.y),
+                "{p}"
+            );
+        }
+        // From its tail (the middle of its shaft's first edge) to its tip
+        // (its head's last corner): up and off to the right, toward the exit
+        // on that side (the sign, arrow and all, mirrored for one on the
+        // left).
+        let tail = 0.5 * (vertices[0].0 + vertices[1].0);
+        let tip = vertices[7].0;
+        let way = (tip - tail).normalize();
+        assert!((way.x - way.y).abs() < 1e-4 && way.x > 0.7, "{way}");
     }
 
     #[test]

@@ -33,7 +33,7 @@ use stickshift_scene::{Scene, StreamingConfig};
 use crate::asset_root::asset_path;
 use crate::assets::{
     building_fit, color_layout, fit_transform, load_model, load_textured_mesh, pick_model,
-    wall_fit, Model,
+    sign_fit, wall_fit, Model,
 };
 use crate::city::roadside_building;
 use crate::components::{
@@ -47,8 +47,8 @@ use crate::lanes::{self, Ramp};
 use crate::rng::{hash_u64, variant_for_slot, Rng};
 use crate::road::{ramp_progress, Crossing, Road};
 use crate::scenery::{
-    crossing_geometry, deck_geometry, ground_geometry, rail_geometry, ramp_geometry,
-    streetlight_geometry, terrain_geometry, wear_geometry, Geometry, Lot,
+    crossing_geometry, deck_geometry, exit_sign_legend, ground_geometry, rail_geometry,
+    ramp_geometry, streetlight_geometry, terrain_geometry, wear_geometry, Geometry, Lot,
 };
 use crate::traffic::{self, Car, Driver};
 use crate::vehicle::{reach, CarState, Footprint, Side};
@@ -178,6 +178,11 @@ pub(crate) struct CarRunner {
     /// The wall section ([`config::WALL_ASSET`]), along a road on the ground
     /// between it and its buildings.
     pub(crate) wall: Option<Model>,
+    /// The exit sign's gantry ([`config::SIGN_ASSET`]), over the road where
+    /// each exit's lane becomes exit-only ([`crate::exit_signs`]).
+    pub(crate) sign: Option<Model>,
+    /// The arrow on an exit sign's panel ([`exit_sign_legend`]).
+    pub(crate) sign_legend: Option<MeshHandle>,
     /// The chase camera controller that keeps the player framed. It
     /// trails the car from behind and above along its heading, with light
     /// smoothing so the follow eases rather than snapping.
@@ -880,6 +885,8 @@ impl CarRunner {
             traffic_cars: Vec::new(),
             buildings: Vec::new(),
             wall: None,
+            sign: None,
+            sign_legend: None,
             chase: ChaseController::new(config::CHASE_DISTANCE, config::CHASE_HEIGHT)
                 .with_look_at_height(config::CHASE_LOOK_AT_HEIGHT)
                 .with_half_life(config::CHASE_HALF_LIFE),
@@ -3514,6 +3521,14 @@ impl Game for CarRunner {
             &asset_path(config::WALL_ASSET),
             wall_fit,
         ));
+        // The exit sign: its gantry, and the arrow on its panel.
+        self.sign = Some(load_model(
+            &mut cache,
+            renderer,
+            &asset_path(config::SIGN_ASSET),
+            sign_fit,
+        ));
+        self.sign_legend = Some(upload(renderer, exit_sign_legend(), color_layout()));
 
         // HUD: the committed SDF font atlas and the generated sign kit,
         // uploaded once so the HUD can draw every frame by handle.

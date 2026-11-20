@@ -47,6 +47,8 @@ mod config;
 mod crash;
 #[path = "../src/daytime.rs"]
 mod daytime;
+#[path = "../src/exit_signs.rs"]
+mod exit_signs;
 #[path = "../src/game.rs"]
 mod game;
 #[path = "../src/hud.rs"]

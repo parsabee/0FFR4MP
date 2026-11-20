@@ -24,7 +24,7 @@ use stickshift_render_api::{
 
 use crate::config::{
     BUILDING_FOOTPRINT, CAR_BOTTOM, CAR_LEN, CAR_YAW, CORNER_LAMP_SHARE, GLOW_MATERIALS,
-    WALL_LENGTH,
+    SIGN_SCALE, WALL_LENGTH,
 };
 use crate::vehicle::Side;
 
@@ -327,6 +327,21 @@ pub(crate) fn wall_fit(scene: &stickshift_assets::SceneAsset) -> Transform {
         position: -(rotation * (pivot * scale)),
         rotation,
         scale: Vec3::splat(scale),
+    }
+}
+
+/// The transform that fits the exit sign's model ([`crate::config::SIGN_ASSET`])
+/// to the road: stretched by [`SIGN_SCALE`] along its own axes, its base on
+/// the deck, and turned a quarter so its span runs across the road and its
+/// panels face back down it, toward the cars coming.
+pub(crate) fn sign_fit(scene: &stickshift_assets::SceneAsset) -> Transform {
+    let (min, _) = scene_bounds(scene);
+    let scale = Vec3::from(SIGN_SCALE);
+    let rotation = Quat::from_rotation_y(std::f32::consts::FRAC_PI_2);
+    Transform {
+        position: -(rotation * (Vec3::new(0.0, min.y, 0.0) * scale)),
+        rotation,
+        scale,
     }
 }
 
