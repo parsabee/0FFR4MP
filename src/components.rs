@@ -104,7 +104,8 @@ pub(crate) struct LotMesh(
 pub(crate) struct StreetlightTag;
 
 /// Which imported model a placed entity draws: the player's car, one of the
-/// traffic-car variants, or one of the roadside building prefabs.
+/// traffic-car variants, one of the roadside building prefabs, a wall
+/// section, or an exit sign's gantry.
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum PlacedModel {
     /// The player's car.
@@ -120,6 +121,8 @@ pub(crate) enum PlacedModel {
     /// A wall section between a road on the ground and its buildings
     /// ([`WallTag`]).
     Wall,
+    /// An exit sign's gantry ([`crate::exit_signs`]).
+    Sign,
 }
 
 /// A game-side ECS marker for a wall section, so the renderer draws it with

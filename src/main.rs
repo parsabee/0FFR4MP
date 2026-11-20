@@ -130,6 +130,7 @@ mod components;
 mod config;
 mod crash;
 mod daytime;
+mod exit_signs;
 mod game;
 mod hud;
 mod lanes;

@@ -771,6 +771,42 @@ pub(crate) const WALL_LENGTH: f32 = 6.0;
 pub(crate) const WALL_X: f32 = 6.55;
 
 // ---------------------------------------------------------------------------
+// Exit signs
+// ---------------------------------------------------------------------------
+
+/// The committed exit sign model: a gantry across the road holding one green
+/// panel, white bordered, over its right-hand lanes (Kenney City Kit Roads's
+/// `sign-highway`, its left panel taken off and its colour map embedded). A
+/// unit across, its panel facing `-X`; mirrored for an exit on the left.
+pub(crate) const SIGN_ASSET: &str = "sign_highway.glb";
+/// How the sign's model is stretched to the road, along its own axes: its
+/// depth, its height and its span. Its posts stand in the guardrails (a post
+/// half a unit out either side), and its panel just clears the chase camera,
+/// as low as that lets it be seen.
+pub(crate) const SIGN_SCALE: [f32; 3] = [12.0, 13.3, 2.0 * (GUARDRAIL_X + 0.2)];
+/// Where the model's panel's face is, along its depth, in its own units.
+pub(crate) const SIGN_PANEL_FACE: f32 = -0.037;
+/// How high the model's panel reaches, bottom and top, in its own units.
+pub(crate) const SIGN_PANEL_Y: [f32; 2] = [0.488, 0.687];
+/// How far out from the model's middle its panel reaches, on its right, inner
+/// edge and outer, in its own units.
+pub(crate) const SIGN_PANEL_SPAN: [f32; 2] = [0.045, 0.392];
+/// How far ahead of the car the exit signs are drawn: as far as the far city,
+/// so a sign is there to see well before the lots of its ramp stream in.
+pub(crate) const SIGN_AHEAD: f32 = FAR_CITY_AHEAD;
+/// How far behind the car a sign is still drawn: until the camera, trailing
+/// it, has passed under.
+pub(crate) const SIGN_BEHIND: f32 = 2.0 * CHASE_DISTANCE;
+/// The glow of a sign's legend at full night: retroreflective, like the HUD's
+/// signs, catching the headlights.
+pub(crate) const SIGN_LEGEND_GLOW: [f32; 3] = [0.45, 0.45, 0.45];
+// The chase camera passes under the panel.
+const _: () = assert!(SIGN_PANEL_Y[0] * SIGN_SCALE[1] > CHASE_HEIGHT + 0.4);
+// A sign is in sight before its ramp's lots stream in, the length of its
+// exit-only lane before where the ramp leaves.
+const _: () = assert!(SIGN_AHEAD - EXIT_ONLY > SPAWN_AHEAD + 100.0);
+
+// ---------------------------------------------------------------------------
 // Guardrail
 // ---------------------------------------------------------------------------
 
