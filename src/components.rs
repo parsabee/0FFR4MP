@@ -36,6 +36,16 @@ pub(crate) struct TrafficVariant(
     pub(crate) usize,
 );
 
+/// A game-side ECS component giving a traffic car its colour: an index into
+/// its model's [`Paint::colors`](crate::config::Paint::colors), ignored by a
+/// model that is not painted (the police car, the taxi). Assigned once at spawn
+/// from the streaming slot, like its [`TrafficVariant`].
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct CarPaint(
+    /// Index into the model's paint colours.
+    pub(crate) usize,
+);
+
 /// A game-side ECS component tagging a streamed roadside building with which prefab
 /// it draws (index into [`crate::config::BUILDING_ASSETS`]). Assigned once at spawn
 /// (deterministic per slot + side) so a building keeps the same prefab for its
@@ -112,9 +122,9 @@ pub(crate) enum PlacedModel {
     /// lights).
     Player(Lamps),
     /// A traffic car, by variant index (into
-    /// [`crate::game::CarRunner::traffic_cars`]), and what its lamps show this
-    /// frame (its blinker and brake lights).
-    Traffic(usize, Lamps),
+    /// [`crate::game::CarRunner::traffic_cars`]), its paint ([`CarPaint`]), and
+    /// what its lamps show this frame (its blinker and brake lights).
+    Traffic(usize, usize, Lamps),
     /// A roadside building, by prefab index (into
     /// [`crate::game::CarRunner::buildings`]), and how brightly its windows are
     /// lit at night ([`WindowLight`]).

@@ -553,7 +553,9 @@ Every model the demo draws is a committed glTF file imported exactly once throug
   a texture and draw on the textured pipeline; parts without one draw on the Phong pipeline with
   the material color the importer packed as vertex color. Each part's material *name*, which the
   importer passes through as `MeshAsset::material_name`, decides what it glows as after dark
-  ([§5](#night-lights)).
+  ([§5](#night-lights)) and how strongly it is clear-coated. `load_painted_model` loads a
+  traffic car with its `Paint`: its bodywork is uploaded once in each of the paint's colours as
+  well (`ModelPart::paints`).
 - [`load_textured_mesh`](../src/assets.rs#L348) — a single always-textured
   mesh (the road tile and the wear atlas, for their textures; the deck and the worn pieces on it
   are built per lot, bent along the road).
@@ -579,7 +581,7 @@ the binary is installed.
 | Asset | Role | Provenance |
 |---|---|---|
 | `sports_car.glb` | the player's car | Quaternius, CC0 |
-| `car.glb`, `car2.glb`, `police_car.glb` | traffic cars | Quaternius, CC0 |
+| `car.glb`, `car2.glb`, `police_car.glb`, `suv.glb`, `sports_car2.glb`, `taxi.glb` | traffic cars | Quaternius, CC0 |
 | `skyscraper_{a,b}.glb`, `large_{a,b,c}.glb`, `small_{a,b}.glb`, `low_a.glb` | roadside buildings | Kenney City Kit, CC0 |
 | `road.gltf` | the road's asphalt texture: clean asphalt, one tile two units square repeated across the road (the markings are geometry) | baked by `gen_asphalt` from `asphalt_src.jpg` (Poly Haven `asphalt_02`, CC0) |
 | `road_wear.gltf` | the wear atlas: four worn pieces of asphalt (a crack along the road, one across it, a patch, a sealed crack) laid here and there on the road | baked by `gen_asphalt` from `asphalt_src.jpg` |
@@ -785,6 +787,18 @@ one part, so they light together; per-window masks would need textures. The spor
 material also covers its white reverse lights, and the chase camera sees every car from behind, so
 that part stays unlit; its front lamps still place its beams.
 
+**Paint and clear coat.** The hatchback, saloon, SUV and coupé come in five colours each
+([`TRAFFIC_CAR_PAINTS`](../src/config.rs)): the material their bodywork is drawn in, and the
+colours, the model's own first. The untextured pipeline takes its colour from the vertices and
+ignores `MaterialParams::base_color`, so a colour can't be passed per draw; instead the bodywork
+is uploaded once per colour at load, recoloured as the tail-light lenses are, and each car draws
+the copy its `CarPaint` (picked per lot, apart from its model) names. The police car and taxi
+keep their own colours. The traffic's paint and glass are drawn with a clear coat
+(`MaterialParams::clearcoat`, [`CLEARCOAT_MATERIALS`](../src/config.rs)) that mirrors the sky,
+most where a panel is seen edge-on, so a dark car keeps its shape in a shadow, where it would
+otherwise shade almost flat black. Paint gets half a coat, as a full one washed colours out to
+pastels in the shade; the player's car gets none, as its one texture covers its stripes too.
+
 **Blinkers and brake lights.** A traffic car's lamps signal what its driver does, day or night. A
 lamp at the car's front or rear is split at load time into one part per corner
 ([`lamp_pieces`](../src/assets.rs#L234)), so a blinker turns the corner lamps on its side amber and
@@ -945,7 +959,7 @@ sources of randomness, and neither reads wall-clock time:
   [`config::SEED`](../src/config.rs#L89), advanced *only* when `spawn_lot`
   picks an obstacle lane. This is the sequence tests depend on.
 - [`hash_u64`](../src/rng.rs#L64) and the `*_for_slot` helpers, which derive
-  **cosmetic** choices (traffic-car variant, building prefab, lateral jitter) straight from the
+  **cosmetic** choices (traffic-car variant and its paint, building prefab, lateral jitter) straight from the
   lot's index without touching `Rng`. Whether a traffic lot spawns a car, and everything about its
   driver, come from the lot's hash the same way. The road's curves come from the same seed, one
   generator per section of road ([§3](#the-road)).

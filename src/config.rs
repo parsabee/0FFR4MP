@@ -728,7 +728,81 @@ pub(crate) const PLAYER_CAR_ASSET: &str = "sports_car.glb";
 /// The committed **traffic** car models (CC0 Quaternius, public domain). Each
 /// obstacle draws one of these, chosen per lot by
 /// [`variant_for_slot`](crate::rng::variant_for_slot).
-pub(crate) const TRAFFIC_CAR_ASSETS: [&str; 3] = ["car.glb", "car2.glb", "police_car.glb"];
+pub(crate) const TRAFFIC_CAR_ASSETS: [&str; 6] = [
+    "car.glb",
+    "car2.glb",
+    "police_car.glb",
+    "suv.glb",
+    "sports_car2.glb",
+    "taxi.glb",
+];
+
+/// How many colours each painted traffic car comes in.
+pub(crate) const PAINTS: usize = 5;
+
+/// A traffic car's paint: the material its bodywork is drawn with, and the
+/// colours it comes in. Each car is given one of them at spawn
+/// ([`paint_for_slot`](crate::rng::paint_for_slot)), drawn as its bodywork's
+/// colour in place of the material's own.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Paint {
+    /// The name of the bodywork's material in the model.
+    pub(crate) material: &'static str,
+    /// The colours, linear RGB. The first is the model's own.
+    pub(crate) colors: [[f32; 3]; PAINTS],
+}
+
+/// Each traffic car's paint, in [`TRAFFIC_CAR_ASSETS`] order. The police car
+/// and the taxi keep their own colours. Kept clear of yellow and orange, the
+/// taxi's and the player's.
+pub(crate) const TRAFFIC_CAR_PAINTS: [Option<Paint>; 6] = [
+    // The hatchback.
+    Some(Paint {
+        material: "LightBlue",
+        colors: [
+            [0.459, 0.548, 0.64], // light blue
+            [0.45, 0.03, 0.025],  // red
+            [0.6, 0.6, 0.58],     // white
+            [0.22, 0.36, 0.24],   // sage green
+            [0.3, 0.31, 0.33],    // silver
+        ],
+    }),
+    // The saloon.
+    Some(Paint {
+        material: "Blue",
+        colors: [
+            [0.278, 0.432, 0.64],  // blue
+            [0.3, 0.31, 0.33],     // silver
+            [0.09, 0.008, 0.016],  // maroon
+            [0.035, 0.037, 0.042], // black
+            [0.5, 0.42, 0.28],     // champagne
+        ],
+    }),
+    None,
+    // The SUV.
+    Some(Paint {
+        material: "White",
+        colors: [
+            [0.559, 0.559, 0.559], // white
+            [0.035, 0.037, 0.042], // black
+            [0.03, 0.12, 0.05],    // forest green
+            [0.02, 0.04, 0.16],    // navy
+            [0.3, 0.31, 0.33],     // silver
+        ],
+    }),
+    // The coupé.
+    Some(Paint {
+        material: "White",
+        colors: [
+            [0.549, 0.549, 0.549], // white
+            [0.45, 0.03, 0.025],   // red
+            [0.035, 0.037, 0.042], // black
+            [0.03, 0.14, 0.55],    // electric blue
+            [0.12, 0.04, 0.3],     // violet
+        ],
+    }),
+    None,
+];
 
 /// The committed roadside **building** prefabs (CC0 Kenney City Kit, public
 /// domain), imported at startup. Order matches [`BUILDING_WEIGHTS`].
@@ -1431,6 +1505,34 @@ pub(crate) const NIGHT: Look = Look {
     body: Body::Moon,
     night: 1.0,
 };
+
+// ---------------------------------------------------------------------------
+// Clear coat
+// ---------------------------------------------------------------------------
+
+/// How strongly a traffic car's paint is clear-coated
+/// ([`MaterialParams::clearcoat`](stickshift_render_api::MaterialParams::clearcoat)):
+/// it mirrors the sky, most where the body is seen edge-on, so a dark car keeps
+/// its shape in the shade, and catches the sun in a glint. Half a coat: a full
+/// one washes the colours out to pastels in the shade.
+pub(crate) const PAINT_CLEARCOAT: f32 = 0.5;
+
+/// How strongly a traffic car's glass is clear-coated: it mirrors the sky like
+/// the paint, so the windows read as glass rather than black holes.
+pub(crate) const GLASS_CLEARCOAT: f32 = 0.8;
+
+/// The car materials drawn with a clear coat, by the name the model's author
+/// gave them, and how strongly: the traffic's paint (the Quaternius cars'
+/// colour materials) and glass (`Windows`). Lamps, tyres and trim stay matt,
+/// and so does the player's car: its one texture covers its stripes too, which
+/// the sky's reflection would turn from black to blue.
+pub(crate) const CLEARCOAT_MATERIALS: [(&str, f32); 5] = [
+    ("LightBlue", PAINT_CLEARCOAT),
+    ("Blue", PAINT_CLEARCOAT),
+    ("White", PAINT_CLEARCOAT),
+    ("Yellow", PAINT_CLEARCOAT),
+    ("Windows", GLASS_CLEARCOAT),
+];
 
 // ---------------------------------------------------------------------------
 // Night lights

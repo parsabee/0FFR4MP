@@ -21,7 +21,7 @@
 //! Both live in the game crate on purpose: randomness (and how it's spent) is a
 //! *game* concern, not an engine one, so it stays out of the `stickshift-*` crates.
 
-use crate::config::{BUILDING_WEIGHTS, DARK_WINDOWS_PERCENT, WINDOW_LIGHT_RANGE};
+use crate::config::{BUILDING_WEIGHTS, DARK_WINDOWS_PERCENT, PAINTS, WINDOW_LIGHT_RANGE};
 
 /// A tiny deterministic PRNG (SplitMix64) so obstacle placement is reproducible
 /// from a seed — no wall-clock time is ever read, which the smoke path and the
@@ -78,6 +78,15 @@ pub(crate) fn variant_for_slot(slot: i64, n: usize) -> usize {
     (hash_u64(slot as u64) % n as u64) as usize
 }
 
+/// Pick a traffic car's paint (index into its
+/// [`Paint::colors`](crate::config::Paint::colors)) for a streaming `slot`.
+/// Deterministic, independent of the lane PRNG, and hashed apart from
+/// [`variant_for_slot`], so every model comes in every colour.
+pub(crate) fn paint_for_slot(slot: i64) -> usize {
+    (hash_u64((slot as u64).wrapping_mul(0xD6E8_FEB8_6659_FD93) ^ 0x5EED_9A17) % PAINTS as u64)
+        as usize
+}
+
 /// Pick a roadside building prefab (index into
 /// [`crate::config::BUILDING_ASSETS`]) for a streaming `slot` and `side`
 /// (0 = left, 1 = right), weighted by [`BUILDING_WEIGHTS`] so skyscrapers are
@@ -116,6 +125,28 @@ pub(crate) fn window_light_for_slot(slot: i64, side: u64) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_traffic_model_comes_in_every_colour_about_as_often() {
+        // The paint is hashed apart from the model, so no model is stuck with
+        // some colours: each one's cars spread over all of them.
+        let models = crate::config::TRAFFIC_CAR_ASSETS.len();
+        let mut counts = vec![[0u32; PAINTS]; models];
+        for slot in -20_000..40_000i64 {
+            counts[variant_for_slot(slot, models)][paint_for_slot(slot)] += 1;
+        }
+        for (model, colours) in counts.iter().enumerate() {
+            let total: u32 = colours.iter().sum();
+            for (paint, count) in colours.iter().enumerate() {
+                let share = *count as f32 / total as f32;
+                assert!(
+                    (share - 1.0 / PAINTS as f32).abs() < 0.02,
+                    "model {model} in paint {paint}: {share:.3} of its cars"
+                );
+            }
+        }
+        assert_eq!(paint_for_slot(1234), paint_for_slot(1234), "deterministic");
+    }
 
     #[test]
     fn about_a_quarter_of_buildings_stay_dark_and_the_rest_vary() {
