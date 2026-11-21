@@ -573,9 +573,10 @@ impl HudAssets {
 
     /// The controls of [`steer_hint`](Self::steer_hint): each's keys, and what
     /// they do.
-    const CONTROLS: [(&'static [Arrow], &'static str); 2] = [
+    const CONTROLS: [(&'static [Arrow], &'static str); 3] = [
         (&[Arrow::Left, Arrow::Right], "STEER"),
         (&[Arrow::Up], "ACCELERATE"),
+        (&[Arrow::Down], "BRAKE"),
     ];
 
     /// The width of one of [`Self::CONTROLS`] in the steering hint.
@@ -591,11 +592,11 @@ impl HudAssets {
             .iter()
             .map(|(keys, words)| self.control_width(keys, words, screen))
             .sum::<f32>()
-            + screen.pt(HUD_HINT_GROUP_GAP);
+            + screen.pt(HUD_HINT_GROUP_GAP) * (Self::CONTROLS.len() - 1) as f32;
         [width, screen.pt(HUD_HINT_KEY[1])]
     }
 
-    /// "← → STEER  ↑ ACCELERATE" in the hint colour, its top at `top`,
+    /// "← → STEER  ↑ ACCELERATE  ↓ BRAKE" in the hint colour, its top at `top`,
     /// centred: each control's keys as key caps, then what they do.
     fn steer_hint(&self, top: f32, screen: &Screen, emit: &mut impl FnMut(OverlayQuad)) {
         let label = Style::new(screen.pt(HUD_HINT_PT), HUD_HINT_COLOR).tracked(HUD_TRACK_HINT);
@@ -923,6 +924,25 @@ impl CarRunner {
             tuning,
         };
         let mut emit = |quad: OverlayQuad| renderer.draw_overlay_quad(&quad);
+
+        // The camera's cracked lens, braked too long: first of all, over the
+        // scene and under everything else, its core where the car is.
+        if let (Some(seconds), Some(texture)) = (self.cracked(), self.crack_texture) {
+            let car = self.player_position() + Vec3::Y * 0.6;
+            let clip = view_projection * car.extend(1.0);
+            let core = if clip.w > 0.0 {
+                let ndc = clip.truncate() / clip.w;
+                [
+                    (ndc.x + 1.0) * 0.5 * screen_w,
+                    (1.0 - ndc.y) * 0.5 * screen_h,
+                ]
+            } else {
+                screen.centre()
+            };
+            for quad in crate::crack::crack_quads(texture, core, [screen_w, screen_h], seconds) {
+                emit(quad);
+            }
+        }
 
         // Background wash, drawn FIRST so everything else composites over it
         // (overlay quads blend in record order):
@@ -1314,7 +1334,7 @@ mod tests {
         assert_eq!(wash, HUD_BLACK_COLOR, "Ready washes to opaque black");
         assert_within_surface(&quads, surface, "Ready");
 
-        // Exactly the badge's legend, the start prompt and the steering hint, and
+        // Exactly the badge's legend, the start prompt and the controls' hint, and
         // so no score: an exact count is stable because the strings are fixed and
         // the expected value is derived from the atlas rather than hardcoded.
         let expected = glyphs_in(
@@ -1326,6 +1346,7 @@ mod tests {
                 "TO START",
                 "STEER",
                 "ACCELERATE",
+                "BRAKE",
             ],
         );
         assert_eq!(

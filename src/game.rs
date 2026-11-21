@@ -25,8 +25,8 @@ use stickshift_ecs::{
 use stickshift_math::glam::{DQuat, DVec2, Quat, Vec2, Vec3};
 use stickshift_math::Transform;
 use stickshift_render_api::{
-    EmitterHandle, EmitterParams, Floor, MeshData, MeshHandle, ParticleBlend, ParticleFacing,
-    PipelineDescriptor, PipelineHandle, PipelineKind, TextureHandle,
+    ColorSpace, EmitterHandle, EmitterParams, Floor, MeshData, MeshHandle, ParticleBlend,
+    ParticleFacing, PipelineDescriptor, PipelineHandle, PipelineKind, TextureData, TextureHandle,
 };
 use stickshift_scene::{Scene, StreamingConfig};
 
@@ -257,6 +257,24 @@ pub(crate) struct CarRunner {
     pub(crate) pitch: f32,
     /// How fast it is rocking, in radians a second.
     pitch_rate: f32,
+    /// How hard the car is braking: `0` not at all, `1` down to
+    /// [`config::BRAKE_MIN`] of its speed ([`Self::current_speed`]). Holding
+    /// Down builds it over [`config::BRAKE_DOWN_SECONDS`]; held on past
+    /// [`config::BRAKE_LIMIT`]'s worth of it, the chase camera runs into the
+    /// car. Letting go drains it over [`config::BRAKE_UP_SECONDS`], so braking
+    /// again before it has drained leaves less time before the camera does.
+    pub(crate) brake: f32,
+    /// Whether the car's brake lights are on: while Down is held, and on
+    /// through the camera running into the car.
+    pub(crate) brake_lit: bool,
+    /// The chase camera running into the car from braking too long, while
+    /// [`GameState::Crashing`], and left standing (its lens cracked) through
+    /// [`GameState::GameOver`].
+    pub(crate) ram: Option<Ram>,
+    /// The brakes' screech, while Down is held.
+    pub(crate) screech: Option<LayerHandle>,
+    /// The cracked lens's image ([`crate::crack`]), uploaded in `init`.
+    pub(crate) crack_texture: Option<TextureHandle>,
     /// Whether the floating-origin rebase shifted the world on the most recent
     /// step. Lets tests assert behaviour on the exact frames the world moved
     /// under the camera and the collision test.
@@ -465,6 +483,18 @@ pub(crate) struct EngineLayers {
     pub(crate) hum: LayerHandle,
     /// The roar, faded in while Up is held.
     pub(crate) roar: LayerHandle,
+}
+
+/// The chase camera running into the back of the car, braked too long
+/// ([`config::BRAKE_LIMIT`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Ram {
+    /// Seconds since the camera began its run at the car.
+    pub(crate) time: f32,
+    /// Where it began: how far behind the car and how high above it.
+    pub(crate) from: [f32; 2],
+    /// Seconds since its lens cracked against the car, once it has.
+    pub(crate) cracked: Option<f32>,
 }
 
 /// How hard a crash was, by its magnitude ([`config::CRASH_TIERS`]).
@@ -919,6 +949,11 @@ impl CarRunner {
             boost: 0.0,
             pitch: 0.0,
             pitch_rate: 0.0,
+            brake: 0.0,
+            brake_lit: false,
+            ram: None,
+            screech: None,
+            crack_texture: None,
             rebased_last_step: false,
             wreck: None,
             camera_drift: Vec3::ZERO,
@@ -1088,14 +1123,22 @@ impl CarRunner {
 
     /// The car's forward speed this frame, in world units per second: the
     /// run's speed ([`Self::run_speed`]), up to [`config::BOOST_MAX`] times it
-    /// while accelerating.
+    /// while accelerating, and down to [`config::BRAKE_MIN`] of that while
+    /// braking.
     pub(crate) fn current_speed(&self) -> f32 {
         self.free_speed().min(self.ramp_cap)
     }
 
-    /// The car's speed with nothing to slow for: the run's, up to
-    /// [`config::BOOST_MAX`] times it while accelerating.
+    /// The car's speed with nothing to slow for but its brakes: the run's, up
+    /// to [`config::BOOST_MAX`] times it while accelerating, down to
+    /// [`config::BRAKE_MIN`] of that while braking.
     fn free_speed(&self) -> f32 {
+        self.unbraked_speed() * (1.0 - (1.0 - config::BRAKE_MIN) * self.brake)
+    }
+
+    /// The car's speed before its brakes: the run's, up to
+    /// [`config::BOOST_MAX`] times it while accelerating.
+    fn unbraked_speed(&self) -> f32 {
         self.run_speed() * (1.0 + (config::BOOST_MAX - 1.0) * self.boost)
     }
 
@@ -1172,9 +1215,32 @@ impl CarRunner {
     }
 
     /// Whether the accelerator is held this step: `Up`, for as long as it is
-    /// down.
+    /// down, unless the brake is too.
     fn accelerating(ctx: &EngineCtx) -> bool {
-        ctx.input().is_key_down(Key::Up)
+        ctx.input().is_key_down(Key::Up) && !Self::braking(ctx)
+    }
+
+    /// Whether the brake is held this step: `Down`, for as long as it is down.
+    fn braking(ctx: &EngineCtx) -> bool {
+        ctx.input().is_key_down(Key::Down)
+    }
+
+    /// Brake one step of `dt` seconds while `braking`, or let the brakes off:
+    /// harder up to `1` over [`config::BRAKE_DOWN_SECONDS`], off over
+    /// [`config::BRAKE_UP_SECONDS`]. Returns whether Down was held on past
+    /// where the chase camera runs into the car: from full speed, after
+    /// [`config::BRAKE_LIMIT`] held; with the brakes still part way on from
+    /// before, sooner.
+    fn brake(&mut self, braking: bool, dt: f32) -> bool {
+        self.brake_lit = braking;
+        if braking {
+            let harder = self.brake + dt / config::BRAKE_DOWN_SECONDS;
+            self.brake = harder.min(1.0);
+            harder > config::BRAKE_LIMIT / config::BRAKE_DOWN_SECONDS + 1e-4
+        } else {
+            self.brake = (self.brake - dt / config::BRAKE_UP_SECONDS).max(0.0);
+            false
+        }
     }
 
     /// Build the boost one step of `dt` seconds while `accelerating`, or let it
@@ -1189,13 +1255,20 @@ impl CarRunner {
     }
 
     /// Rock the car's body one step of `dt` seconds on its springs, the boost
-    /// having changed by `change` this step: toward [`config::SQUAT_DEG`] of
-    /// nose lift while it builds, [`config::SQUAT_DIP_DEG`] of dip while it
-    /// drains, and level otherwise, as a damped spring
-    /// ([`config::SQUAT_HZ`], [`config::SQUAT_DAMPING`]) so pressing Up kicks
-    /// the nose up past where it holds.
-    fn squat(&mut self, change: f32, dt: f32) {
-        let target = if change > 0.0 {
+    /// having changed by `change` this step and the brakes by `braked`: nose
+    /// down [`config::BRAKE_DIVE_DEG`] while `braking`, and up
+    /// [`config::BRAKE_REBOUND_DEG`] as the brakes come off; otherwise toward
+    /// [`config::SQUAT_DEG`] of nose lift while the boost builds,
+    /// [`config::SQUAT_DIP_DEG`] of dip while it drains, and level, as a
+    /// damped spring ([`config::SQUAT_HZ`], [`config::SQUAT_DAMPING`]) so
+    /// pressing Up kicks the nose up past where it holds, and braking pitches
+    /// it down past where it holds.
+    fn squat(&mut self, change: f32, braking: bool, braked: f32, dt: f32) {
+        let target = if braking {
+            -config::BRAKE_DIVE_DEG
+        } else if braked < 0.0 {
+            config::BRAKE_REBOUND_DEG
+        } else if change > 0.0 {
             config::SQUAT_DEG
         } else if change < 0.0 {
             -config::SQUAT_DIP_DEG
@@ -1749,9 +1822,11 @@ impl CarRunner {
             });
         }
         // The player, as far as they are concerned: nowhere near, at its speed
-        // (no traffic drives faster than the player).
+        // (no traffic drives faster than the player), its brakes aside: the
+        // other carriageway's traffic does not slow when the player does.
         let player = traffic::Body {
             at: Vec2::new(1.0e4, 0.0),
+            speed: self.unbraked_speed().min(self.ramp_cap),
             ..self.player_body()
         };
         let before: Vec<f64> = cars.iter().map(|car| car.driver.s).collect();
@@ -1928,6 +2003,33 @@ impl CarRunner {
         }
     }
 
+    /// The brakes' screech this step: a tyre skid looped from the moment Down
+    /// is held, dying away over [`config::BRAKE_SCREECH_FADE`] once it is let
+    /// go.
+    fn brake_sounds(&mut self, ctx: &mut EngineCtx, braking: bool) {
+        if braking && self.screech.is_none() {
+            let Some(sounds) = &self.sounds else {
+                return;
+            };
+            if sounds.skids.is_empty() {
+                return;
+            }
+            let sound = sounds.skids[self.picks as usize % sounds.skids.len()];
+            self.picks = self.picks.wrapping_add(1);
+            self.screech = Some(ctx.audio().play_layer(sound, config::BRAKE_SCREECH_VOLUME));
+        } else if !braking {
+            self.stop_screech(ctx);
+        }
+    }
+
+    /// Stop the brakes' screech, if it is playing.
+    fn stop_screech(&mut self, ctx: &mut EngineCtx) {
+        if let Some(screech) = self.screech.take() {
+            let fade = Duration::from_secs_f32(config::BRAKE_SCREECH_FADE);
+            ctx.audio().stop_layer(screech, fade);
+        }
+    }
+
     /// Play one of a set of variant sounds, taking turns, at `volume`.
     fn play_variant(
         &mut self,
@@ -2065,8 +2167,10 @@ impl CarRunner {
             ctx.audio().play_once(crash, volume);
         }
         self.stop_engine(ctx);
+        self.stop_screech(ctx);
         self.stop_tyres(ctx);
         self.doubled = false;
+        self.brake_lit = false;
         (self.s, self.car) = before;
         let mut player = Wrecked::driving(
             Who::Player,
@@ -2241,6 +2345,113 @@ impl CarRunner {
         camera.set_target(target);
     }
 
+    /// Braked too long: the chase camera, which does not brake, runs into the
+    /// back of the car. The run is over; the camera's run at the car plays out
+    /// ([`Self::ram_step`]) before the game-over screen.
+    fn ram_camera(&mut self, ctx: &mut EngineCtx) {
+        self.ram = Some(Ram {
+            time: 0.0,
+            from: [self.chase_distance(), config::CHASE_HEIGHT],
+            cracked: None,
+        });
+        self.doubled = false;
+        self.set_tyre_rates(ctx, 0.0, 0.0);
+        self.state = GameState::Crashing;
+    }
+
+    /// One step of `dt` seconds of the camera's run into the car: the car
+    /// rolls on at its speed, straight down its lane, as the camera rushes in
+    /// faster and faster over [`config::CAMERA_RAM_SECONDS`] to just behind
+    /// it ([`config::CAMERA_RAMMED`]); there its lens cracks
+    /// ([`Self::crack_lens`]), everything stops, and it shakes; and after
+    /// [`config::CRACK_HOLD_SECONDS`], the game-over screen.
+    fn ram_step(&mut self, ctx: &mut EngineCtx, dt: f32) {
+        let Some(mut ram) = self.ram else {
+            self.game_over();
+            return;
+        };
+        let forward = Road::forward(self.camera_heading());
+        let at = self.player_position();
+        match ram.cracked {
+            None => {
+                ram.time += dt;
+                let speed = self.current_speed();
+                self.s += f64::from(speed * dt);
+                self.rebase(ctx);
+                self.place_player(ctx);
+                self.stream_road(ctx, false);
+                self.drive_traffic(ctx, dt);
+                self.drive_riders(ctx, dt);
+                self.drive_ghosts(ctx, dt);
+                self.drive_oncoming(ctx, dt);
+                let q = (ram.time / config::CAMERA_RAM_SECONDS).min(1.0);
+                let rush = q * q;
+                let [distance, height] = config::CAMERA_RAMMED;
+                let look = config::CHASE_LOOK_AT_HEIGHT
+                    + (config::CAMERA_RAMMED_LOOK - config::CHASE_LOOK_AT_HEIGHT) * rush;
+                let chase = ChaseController::new(
+                    ram.from[0] + (distance - ram.from[0]) * rush,
+                    ram.from[1] + (height - ram.from[1]) * rush,
+                )
+                .with_look_at_height(look);
+                chase.follow(ctx.camera_mut(), self.player_position(), forward, dt);
+                if q >= 1.0 {
+                    ram.cracked = Some(0.0);
+                    self.ram = Some(ram);
+                    self.crack_lens(ctx);
+                    return;
+                }
+            }
+            Some(seconds) => {
+                let seconds = seconds + dt;
+                ram.cracked = Some(seconds);
+                // Where it struck, shaking and settling.
+                let [distance, height] = config::CAMERA_RAMMED;
+                let chase = ChaseController::new(distance, height)
+                    .with_look_at_height(config::CAMERA_RAMMED_LOOK);
+                let settle = (1.0 - seconds / config::CRACK_SHAKE_SECONDS).max(0.0);
+                let right = Vec3::new(-forward.z, 0.0, forward.x);
+                let shake = (right * (seconds * 97.0).sin()
+                    + Vec3::Y * (seconds * 131.0 + 1.0).sin())
+                    * config::CRACK_SHAKE
+                    * settle;
+                let camera = ctx.camera_mut();
+                camera.set_position(chase.desired_position(at, forward) + shake);
+                camera.set_target(chase.desired_target(at));
+                if seconds >= config::CRACK_HOLD_SECONDS {
+                    self.ram = Some(ram);
+                    self.game_over();
+                    return;
+                }
+            }
+        }
+        self.ram = Some(ram);
+    }
+
+    /// The camera strikes the car and its lens cracks: the crunch, and the
+    /// car's engine, brakes and tyres fall quiet.
+    fn crack_lens(&mut self, ctx: &mut EngineCtx) {
+        if let Some(sounds) = &self.sounds {
+            ctx.audio()
+                .play_once(sounds.crash_low, config::CAMERA_RAM_VOLUME);
+        }
+        self.stop_engine(ctx);
+        self.stop_screech(ctx);
+        self.stop_tyres(ctx);
+    }
+
+    /// How long since the camera's lens cracked, if it has (braking too long).
+    pub(crate) fn cracked(&self) -> Option<f32> {
+        self.ram.and_then(|ram| ram.cracked)
+    }
+
+    /// How far behind the car the chase camera trails: [`config::CHASE_DISTANCE`],
+    /// closing by up to [`config::BRAKE_CLOSE`] of it as the car brakes, the
+    /// camera not braking with it.
+    pub(crate) fn chase_distance(&self) -> f32 {
+        config::CHASE_DISTANCE * (1.0 - config::BRAKE_CLOSE * self.brake)
+    }
+
     /// Floating-origin rebase. The engine shifts every entity and body; the
     /// road and the camera are the game's to carry through it. The road's world
     /// placement takes the shift, which moves the player with it: the player's
@@ -2362,6 +2573,9 @@ impl CarRunner {
         self.ramp_cap = f32::INFINITY;
         self.bump_cooldown = 0.0;
         self.boost = 0.0;
+        (self.brake, self.brake_lit) = (0.0, false);
+        self.ram = None;
+        self.stop_screech(ctx);
         (self.pitch, self.pitch_rate) = (0.0, 0.0);
         self.skid_held = 0.0;
         let speed = self.current_speed();
@@ -2967,7 +3181,11 @@ impl CarRunner {
     fn follow_camera(&self, ctx: &mut EngineCtx, dt: f32) {
         let forward = Road::forward(self.camera_heading());
         let at = self.player_position();
-        self.chase.follow(ctx.camera_mut(), at, forward, dt);
+        // Closer as the car brakes: the camera does not.
+        let chase = ChaseController::new(self.chase_distance(), config::CHASE_HEIGHT)
+            .with_look_at_height(config::CHASE_LOOK_AT_HEIGHT)
+            .with_half_life(config::CHASE_HALF_LIFE);
+        chase.follow(ctx.camera_mut(), at, forward, dt);
     }
 
     /// The way the chase camera looks: down the road, or where an exit's ramp
@@ -3174,6 +3392,7 @@ impl CarRunner {
         ctx: &mut EngineCtx,
         steer: f32,
         pressed: bool,
+        braking: bool,
         speed: f32,
         dt: f32,
     ) {
@@ -3189,12 +3408,20 @@ impl CarRunner {
             (self.skid_held - config::SKID_EASE * dt).max(0.0)
         };
         let skid = (self.skid_held - config::SKID_AFTER) / (config::SKID_FULL - config::SKID_AFTER);
-        let mark_rate = if hard && skid > 0.0 {
+        let steer_rate = if hard && skid > 0.0 {
             let [light, dark] = config::SKID_SPACING;
             speed / (light + (dark - light) * skid.min(1.0))
         } else {
             0.0
         };
+        // Braking marks the road too, darker the harder it brakes.
+        let brake_rate = if braking {
+            let [light, dark] = config::BRAKE_MARK_SPACING;
+            speed / (light + (dark - light) * self.brake)
+        } else {
+            0.0
+        };
+        let mark_rate = steer_rate.max(brake_rate);
         let building = Self::accelerating(ctx) && self.boost < 1.0;
         let smoke_rate = if building {
             config::SMOKE_WISPS * (1.0 - self.boost)
@@ -3227,8 +3454,9 @@ impl CarRunner {
                 renderer.emit(emitter, puff);
             }
         }
-        // The tyres squeal as the marks begin.
-        if mark_rate > 0.0 && self.tyre_rates.1 == 0.0 {
+        // The tyres squeal as the marks begin (the brakes screech of their
+        // own, [`Self::brake_sounds`]).
+        if steer_rate > 0.0 && self.tyre_rates.1 == 0.0 && !braking {
             self.play_variant(ctx, |sounds| &sounds.skids, config::SKID_VOLUME);
         }
         self.set_tyre_rates(ctx, smoke_rate, mark_rate);
@@ -3556,6 +3784,14 @@ impl Game for CarRunner {
             renderer,
             &asset_path(config::FONT_ASSET),
         ));
+        // The cracked lens, ready for the camera to run into the car.
+        let size = config::CRACK_TEXTURE_SIZE;
+        self.crack_texture = Some(renderer.create_texture(&TextureData {
+            width: size,
+            height: size,
+            rgba8: crate::crack::crack_pixels(),
+            color_space: ColorSpace::Srgb,
+        }));
 
         // Streetlight meshes: built once (a pole and arm, and a lamp head that
         // glows at night) and streamed along both road edges.
@@ -3622,7 +3858,16 @@ impl Game for CarRunner {
         // key skips the rest of it.
         if self.state == GameState::Crashing {
             if ctx.input().is_key_just_pressed(Key::Space) {
+                // Skipped before the lens cracked, it has cracked by now.
+                if let Some(ram) = &mut self.ram {
+                    if ram.cracked.is_none() {
+                        ram.cracked = Some(config::CRACK_FLASH_SECONDS);
+                        self.crack_lens(ctx);
+                    }
+                }
                 self.game_over();
+            } else if self.ram.is_some() {
+                self.ram_step(ctx, dt);
             } else {
                 self.crash_step(ctx, dt);
             }
@@ -3658,9 +3903,17 @@ impl Game for CarRunner {
         // where it is, and it goes as far down the road as its heading allows.
         // `s` (along the road) and `distance` (score) advance together; only
         // `distance` rewinds on a crash.
+        // Down brakes, and held on too long, the chase camera (which does not
+        // brake) runs into the car: the run ends there.
+        let braking = Self::braking(ctx);
+        let braked = self.brake;
+        if self.brake(braking, dt) {
+            self.ram_camera(ctx);
+            return;
+        }
         let was = self.boost;
         self.accelerate(Self::accelerating(ctx), dt);
-        self.squat(self.boost - was, dt);
+        self.squat(self.boost - was, braking, self.brake - braked, dt);
         self.brake_for_ramps(dt);
         let speed = self.current_speed();
         let steer = Self::steering(ctx);
@@ -3714,10 +3967,11 @@ impl Game for CarRunner {
         self.place_player(ctx);
 
         // The rear tyres smoke as the car accelerates and mark the road as it
-        // steers hard, from where they now are.
-        let pressed = ctx.input().is_key_just_pressed(Key::Up);
-        self.tyre_effects(ctx, steer, pressed, speed, dt);
+        // steers hard or brakes, from where they now are; the brakes screech.
+        let pressed = Self::accelerating(ctx) && ctx.input().is_key_just_pressed(Key::Up);
+        self.tyre_effects(ctx, steer, pressed, braking, speed, dt);
         self.engine_sounds(ctx, pressed);
+        self.brake_sounds(ctx, braking);
 
         // Follow the car with the chase camera: trail it from behind and above
         // down the road, turning with the road through a curve, looking at it.
@@ -3797,7 +4051,9 @@ mod tests {
     use crate::vehicle::Side;
     use std::collections::HashMap;
     use stickshift_core::headless::Headless;
-    use stickshift_render_api::{Light, LightKind, RecordedDraw, MAX_LIGHTS};
+    use stickshift_render_api::{
+        Light, LightKind, OverlayFill, OverlayQuad, RecordedDraw, MAX_LIGHTS,
+    };
 
     /// Boot a game and tap the start key, leaving it in [`GameState::Playing`] —
     /// the state the gameplay tests below exercise. The demo opens frozen on its
@@ -8012,5 +8268,360 @@ mod tests {
         }
         assert_eq!(game.crash_tier, None);
         assert!(game.engine.is_some(), "and the engine is running again");
+    }
+
+    /// The player's speed as a share of the run's.
+    fn braked(game: &CarRunner) -> f32 {
+        game.current_speed() / game.run_speed()
+    }
+
+    /// Drive one frame and return the HUD quads it drew, in order.
+    fn hud_frame(game: &mut CarRunner, h: &mut Headless) -> Vec<OverlayQuad> {
+        let before = h.renderer().overlay_quad_count();
+        h.run(game, 1);
+        h.renderer().overlay_quads()[before..].to_vec()
+    }
+
+    /// How far the chase camera is from the car.
+    fn camera_gap(game: &CarRunner, h: &Headless) -> f32 {
+        h.camera().position().distance(game.player_position())
+    }
+
+    #[test]
+    fn holding_down_slows_the_car_and_letting_go_restores_its_speed_in_a_second() {
+        let (mut game, mut h) = started();
+        clear_traffic(&game, &h);
+        assert_eq!(braked(&game), 1.0);
+        h.input_mut().press_key(Key::Down);
+        h.run(&mut game, 15);
+        assert!((braked(&game) - 0.75).abs() < 1e-3, "{}", braked(&game));
+        h.run(&mut game, 6);
+        assert!((braked(&game) - 0.65).abs() < 1e-3, "{}", braked(&game));
+        // Let go at 0.35 s: the brakes come off over a second, so 0.7 of the
+        // way on takes 0.7 s to come off.
+        h.input_mut().release_key(Key::Down);
+        h.run(&mut game, 30);
+        assert!((braked(&game) - 0.9).abs() < 1e-3, "{}", braked(&game));
+        h.run(&mut game, 13);
+        assert_eq!(braked(&game), 1.0, "back to the run's speed");
+        assert_eq!(game.state, GameState::Playing, "never held too long");
+        assert_eq!(game.brake, 0.0);
+
+        // Held to 0.4 s, at 60% of its speed; any longer is too long.
+        h.input_mut().press_key(Key::Down);
+        h.run(&mut game, 23);
+        assert_eq!(game.state, GameState::Playing);
+        assert!((braked(&game) - (1.0 - 0.5 * 23.0 / 30.0)).abs() < 1e-3);
+        h.run(&mut game, 3);
+        assert_eq!(game.state, GameState::Crashing, "held past 0.4 s");
+        assert!(game.ram.is_some(), "the camera runs into the car");
+        assert!(
+            braked(&game) > 0.55 && braked(&game) < 0.62,
+            "about 60% of its speed: {}",
+            braked(&game)
+        );
+    }
+
+    #[test]
+    fn braking_beats_accelerating() {
+        let (mut game, mut h) = started();
+        clear_traffic(&game, &h);
+        h.input_mut().press_key(Key::Up);
+        h.run(&mut game, 30);
+        assert!(game.boost > 0.4 && game.doubled);
+        h.input_mut().press_key(Key::Down);
+        let before = game.current_speed();
+        h.run(&mut game, 15);
+        assert!(game.current_speed() < before, "slowing with both held");
+        assert!(!game.doubled, "and no double score");
+        assert!(game.boost < 0.2, "the boost draining");
+    }
+
+    #[test]
+    fn braking_brings_the_car_back_toward_the_camera_but_not_too_close() {
+        let (mut game, mut h) = started();
+        clear_traffic(&game, &h);
+        h.run(&mut game, 30);
+        let usual = camera_gap(&game, &h);
+        h.input_mut().press_key(Key::Down);
+        let mut nearest = usual;
+        for _ in 0..21 {
+            h.run(&mut game, 1);
+            nearest = nearest.min(camera_gap(&game, &h));
+        }
+        h.input_mut().release_key(Key::Down);
+        for _ in 0..30 {
+            h.run(&mut game, 1);
+            nearest = nearest.min(camera_gap(&game, &h));
+        }
+        assert!(
+            nearest < usual - 1.5,
+            "closer: {nearest:.2} from {usual:.2}"
+        );
+        assert!(
+            nearest > usual * 0.6,
+            "not too close: {nearest:.2} from {usual:.2}"
+        );
+        h.run(&mut game, 60);
+        assert!(
+            (camera_gap(&game, &h) - usual).abs() < 0.3,
+            "back where it was"
+        );
+    }
+
+    #[test]
+    fn braking_dives_the_nose_and_it_lifts_as_the_brakes_come_off() {
+        let (mut game, mut h) = started();
+        clear_traffic(&game, &h);
+        h.input_mut().press_key(Key::Down);
+        let (_, dive) = rocking(&mut game, &mut h, 21);
+        assert!(
+            dive < -config::BRAKE_DIVE_DEG * 0.9,
+            "the nose dived to {dive:.2}°"
+        );
+        h.input_mut().release_key(Key::Down);
+        let (lift, _) = rocking(&mut game, &mut h, 30);
+        assert!(
+            lift > config::BRAKE_REBOUND_DEG * 0.8,
+            "it lifted to {lift:.2}°"
+        );
+        rocking(&mut game, &mut h, 60);
+        assert!(game.pitch.to_degrees().abs() < 0.2, "level again");
+    }
+
+    #[test]
+    fn braking_marks_the_road_and_screeches_while_held() {
+        let (mut game, mut h) = started();
+        clear_traffic(&game, &h);
+        let marks = game.tyres.expect("tyres").marks;
+        let rate = |h: &Headless| h.renderer().emitter(marks[0]).expect("live").params.rate;
+        let layers = h.audio().layer_count();
+        h.input_mut().press_key(Key::Down);
+        h.run(&mut game, 6);
+        let light = rate(&h);
+        assert!(light > 0.0, "marks as it brakes");
+        h.run(&mut game, 12);
+        assert!(rate(&h) > light, "darker the harder it brakes");
+        let screech = game.screech.expect("the brakes screech");
+        assert_eq!(h.audio().layer_count(), layers + 1);
+        let skids = &game.sounds.as_ref().expect("sounds").skids;
+        assert!(skids.contains(&h.audio().layer_sound(screech).expect("playing")));
+        assert_eq!(
+            plays_of_any(&h, skids),
+            0,
+            "no steering skid on top of the screech"
+        );
+        h.input_mut().release_key(Key::Down);
+        h.run(&mut game, 2);
+        assert!(game.screech.is_none(), "quiet once let go");
+        assert_eq!(rate(&h), 0.0, "and no more marks");
+    }
+
+    #[test]
+    fn braking_too_long_runs_the_camera_into_the_car_and_cracks_its_lens() {
+        let (mut game, mut h) = started();
+        clear_traffic(&game, &h);
+        h.run(&mut game, 30);
+        let score = game.score();
+        h.input_mut().press_key(Key::Down);
+        let mut frames = 0;
+        while game.state == GameState::Playing {
+            h.run(&mut game, 1);
+            frames += 1;
+            assert!(frames <= 25, "it should end just past 0.4 s held");
+        }
+        assert_eq!(game.state, GameState::Crashing);
+        let ram = game.ram.expect("the camera runs at the car");
+        assert_eq!(ram.cracked, None, "not yet cracked");
+        let crunch = game.sounds.as_ref().expect("sounds").crash_low;
+        assert_eq!(plays_of(&h, crunch), 0);
+
+        // It rushes in, and cracks against the car, the car still in view in
+        // front of it.
+        let mut gap = camera_gap(&game, &h);
+        while game.cracked().is_none() {
+            h.run(&mut game, 1);
+            let now = camera_gap(&game, &h);
+            assert!(now < gap + 1e-3, "rushing in: {now:.2} after {gap:.2}");
+            gap = now;
+        }
+        assert_eq!(plays_of(&h, crunch), 1, "the crunch, once");
+        let [behind, above] = config::CAMERA_RAMMED;
+        assert!(
+            (gap - behind.hypot(above)).abs() < 0.5,
+            "against the car: {gap:.2}"
+        );
+        let clip = h.camera().view_projection_matrix() * game.player_position().extend(1.0);
+        let ndc = clip.truncate() / clip.w;
+        assert!(clip.w > config::CAMERA_NEAR + 1.0, "in front of the lens");
+        assert!(ndc.x.abs() < 0.8 && ndc.y.abs() < 0.9, "in view: {ndc:?}");
+        assert!(game.engine.is_none() && game.screech.is_none(), "all quiet");
+
+        // The cracked glass over the scene, first of the HUD, and a flash.
+        let texture = game.crack_texture.expect("uploaded");
+        let quads = hud_frame(&mut game, &mut h);
+        assert_eq!(quads[0].fill, OverlayFill::Textured(texture));
+        assert!(
+            quads[1].fill == OverlayFill::Solid && quads[1].color[0] == 1.0,
+            "the flash"
+        );
+
+        // Everything stops; the score with it; then the game-over screen,
+        // the lens still cracked.
+        let at = game.s;
+        h.run(&mut game, 30);
+        assert_eq!(game.s, at, "everything stopped");
+        assert_eq!(game.score(), game.score().max(score));
+        while game.state == GameState::Crashing {
+            h.run(&mut game, 1);
+        }
+        assert_eq!(game.state, GameState::GameOver);
+        let quads = hud_frame(&mut game, &mut h);
+        assert_eq!(
+            quads[0].fill,
+            OverlayFill::Textured(texture),
+            "still cracked"
+        );
+
+        // A replay mends it.
+        h.input_mut().release_key(Key::Down);
+        h.input_mut().press_key(Key::Space);
+        h.run(&mut game, 1);
+        h.input_mut().release_key(Key::Space);
+        assert_eq!(game.state, GameState::Playing);
+        assert!(game.ram.is_none() && game.brake == 0.0 && !game.brake_lit);
+        let quads = hud_frame(&mut game, &mut h);
+        assert!(!quads
+            .iter()
+            .any(|q| q.fill == OverlayFill::Textured(texture)));
+    }
+
+    #[test]
+    fn braking_lets_traffic_ahead_pull_away_and_traffic_behind_never_catch_up() {
+        let (mut game, mut h) = started();
+        h.run(&mut game, 120);
+        let mut faster_ahead = false;
+        for _ in 0..6 {
+            h.input_mut().press_key(Key::Down);
+            for _ in 0..21 {
+                h.run(&mut game, 1);
+                if game.state != GameState::Playing {
+                    return;
+                }
+                let mine = game.current_speed();
+                for (_, driver) in h.world().query::<&Driver>().iter() {
+                    if driver.wrecked || !game.road.holds(driver.s) {
+                        continue;
+                    }
+                    if driver.s < game.s {
+                        assert!(
+                            driver.speed <= mine + 1e-3,
+                            "a car behind at {:.2}, faster than the player's {mine:.2}",
+                            driver.speed
+                        );
+                    } else if driver.speed > mine + 0.5 {
+                        faster_ahead = true;
+                    }
+                }
+            }
+            h.input_mut().release_key(Key::Down);
+            h.run(&mut game, 60);
+        }
+        assert!(
+            faster_ahead,
+            "braking, some car ahead kept a speed above the player's"
+        );
+    }
+
+    #[test]
+    fn braking_again_before_the_speed_is_back_leaves_less_time() {
+        let (mut game, mut h) = started();
+        clear_traffic(&game, &h);
+        // Brake 0.3 s (0.6 of the way on), let go 0.2 s (0.4 still on)...
+        h.input_mut().press_key(Key::Down);
+        h.run(&mut game, 18);
+        h.input_mut().release_key(Key::Down);
+        h.run(&mut game, 12);
+        assert!((game.brake - 0.4).abs() < 1e-3, "{}", game.brake);
+        // ...and brake again: the 0.4 s it allows is half used, and held on
+        // past the other half, the camera runs into the car.
+        h.input_mut().press_key(Key::Down);
+        h.run(&mut game, 11);
+        assert_eq!(game.state, GameState::Playing, "not yet");
+        h.run(&mut game, 3);
+        assert_eq!(
+            game.state,
+            GameState::Crashing,
+            "0.23 s held is too long now"
+        );
+        assert!(game.ram.is_some());
+    }
+
+    #[test]
+    fn the_brake_lights_glow_red_while_braking() {
+        let (mut game, mut h) = started();
+        clear_traffic(&game, &h);
+        let player_tail_lights = |game: &CarRunner, h: &Headless, from: usize| {
+            let meshes: Vec<MeshHandle> = game
+                .player_car
+                .parts_glowing_as(Glow::TailLight)
+                .map(|part| part.mesh)
+                .collect();
+            assert!(!meshes.is_empty(), "the car has tail lights");
+            h.renderer().draws()[from..]
+                .iter()
+                .filter(|d| meshes.contains(&d.mesh))
+                .map(|d| d.material.emissive)
+                .collect::<Vec<_>>()
+        };
+        let seen = h.renderer().draw_count();
+        h.run(&mut game, 1);
+        let off = player_tail_lights(&game, &h, seen);
+        assert!(
+            off.iter().all(|e| *e != config::BRAKE_LIGHT_GLOW),
+            "off to start with"
+        );
+        h.input_mut().press_key(Key::Down);
+        let seen = h.renderer().draw_count();
+        h.run(&mut game, 1);
+        let on = player_tail_lights(&game, &h, seen);
+        assert!(
+            !on.is_empty() && on.iter().all(|e| *e == config::BRAKE_LIGHT_GLOW),
+            "{on:?}"
+        );
+        h.input_mut().release_key(Key::Down);
+        let seen = h.renderer().draw_count();
+        h.run(&mut game, 1);
+        let off = player_tail_lights(&game, &h, seen);
+        assert!(
+            off.iter().all(|e| *e != config::BRAKE_LIGHT_GLOW),
+            "off once let go"
+        );
+    }
+
+    #[test]
+    fn at_night_the_brake_lights_glow_red_on_the_road_behind() {
+        let (mut game, mut h) =
+            start(CarRunner::new().with_time_of_day(TimeOfDay::Fixed(Phase::Night)));
+        clear_traffic(&game, &h);
+        let red = |game: &CarRunner, h: &Headless| -> Vec<Light> {
+            game.night_lights(h.world(), 1.0)
+                .into_iter()
+                .filter(|l| l.color == config::BRAKE_CAST_COLOR)
+                .collect()
+        };
+        assert!(red(&game, &h).is_empty(), "none while not braking");
+        h.input_mut().press_key(Key::Down);
+        h.run(&mut game, 1);
+        let lights = red(&game, &h);
+        assert_eq!(lights.len(), 1, "one red glow");
+        let glow = lights[0];
+        // Behind the car, shining back and down.
+        let back = glow.position - game.player_position();
+        assert!(back.dot(game.player_forward()) < 0.0, "at the car's back");
+        let LightKind::Spot { direction, .. } = glow.kind else {
+            panic!("a spot");
+        };
+        assert!(direction.dot(game.player_forward()) < 0.0 && direction.y < 0.0);
     }
 }

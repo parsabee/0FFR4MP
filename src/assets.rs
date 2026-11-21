@@ -19,12 +19,12 @@ use stickshift_core::Renderer;
 use stickshift_math::glam::{Mat4, Quat, Vec2, Vec3};
 use stickshift_math::Transform;
 use stickshift_render_api::{
-    ColorSpace, MeshData, MeshHandle, TextureData, TextureHandle, VertexLayout,
+    ColorSpace, MeshData, MeshHandle, TextureData, TextureHandle, VertexFormat, VertexLayout,
 };
 
 use crate::config::{
     BUILDING_FOOTPRINT, CAR_BOTTOM, CAR_LEN, CAR_YAW, CORNER_LAMP_SHARE, GLOW_MATERIALS,
-    SIGN_SCALE, WALL_LENGTH,
+    SIGN_SCALE, TAIL_LENS_COLOR, WALL_LENGTH,
 };
 use crate::vehicle::Side;
 
@@ -170,11 +170,21 @@ pub(crate) fn load_model(
         } else {
             vec![LampPiece::whole(&points)]
         };
+        // A tail light coloured per vertex gets a red lens.
+        let lens = (glow == Glow::TailLight && texture.is_none())
+            .then(|| with_color(&mesh.vertices, &mesh.layout, TAIL_LENS_COLOR))
+            .flatten();
         for piece in pieces {
-            let mesh_handle = match &piece.indices {
-                None => asset.mesh_handles[mesh_idx],
-                Some(indices) => renderer.create_mesh(&MeshData {
-                    vertices: &mesh.vertices,
+            let vertices = lens.as_deref().unwrap_or(&mesh.vertices);
+            let mesh_handle = match (&piece.indices, &lens) {
+                (None, None) => asset.mesh_handles[mesh_idx],
+                (None, Some(_)) => renderer.create_mesh(&MeshData {
+                    vertices,
+                    indices: &mesh.indices,
+                    layout: mesh.layout.clone(),
+                }),
+                (Some(indices), _) => renderer.create_mesh(&MeshData {
+                    vertices,
                     indices,
                     layout: mesh.layout.clone(),
                 }),
@@ -203,6 +213,27 @@ pub(crate) fn load_model(
         footprint,
         half_height: (top - CAR_BOTTOM) / 2.0,
     }
+}
+
+/// `vertices` laid out as `layout` with every vertex's colour (the
+/// `Float32x3` attribute at location 2, as the untextured pipeline reads it) set
+/// to `color`, or `None` if the layout has no such colour.
+fn with_color(vertices: &[u8], layout: &VertexLayout, color: [f32; 3]) -> Option<Vec<u8>> {
+    let attribute = layout
+        .attributes
+        .iter()
+        .find(|a| a.location == 2 && a.format == VertexFormat::Float32x3)?;
+    let (stride, offset) = (layout.stride as usize, attribute.offset as usize);
+    if stride == 0 || offset + 12 > stride {
+        return None;
+    }
+    let mut out = vertices.to_vec();
+    for vertex in out.chunks_exact_mut(stride) {
+        for (i, c) in color.iter().enumerate() {
+            vertex[offset + 4 * i..offset + 4 * i + 4].copy_from_slice(&c.to_le_bytes());
+        }
+    }
+    Some(out)
 }
 
 /// A piece of a lamp mesh: the triangles of one corner of the car, or of

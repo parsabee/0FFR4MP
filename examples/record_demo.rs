@@ -43,6 +43,8 @@ mod city;
 mod components;
 #[path = "../src/config.rs"]
 mod config;
+#[path = "../src/crack.rs"]
+mod crack;
 #[path = "../src/crash.rs"]
 mod crash;
 #[path = "../src/daytime.rs"]

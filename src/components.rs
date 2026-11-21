@@ -108,8 +108,9 @@ pub(crate) struct StreetlightTag;
 /// section, or an exit sign's gantry.
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum PlacedModel {
-    /// The player's car.
-    Player,
+    /// The player's car, and what its lamps show this frame (its brake
+    /// lights).
+    Player(Lamps),
     /// A traffic car, by variant index (into
     /// [`crate::game::CarRunner::traffic_cars`]), and what its lamps show this
     /// frame (its blinker and brake lights).
