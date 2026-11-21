@@ -59,10 +59,10 @@ pub(crate) const BRAKE_UP_SECONDS: f32 = 1.0;
 /// The chase camera does not brake: Down held longer than this, in seconds,
 /// from the car at full speed, and the camera runs into the car, and the run
 /// ends with its lens cracked (at [`BRAKE_DOWN_SECONDS`]' rate, the car is
-/// down to 60% of its speed by then, never half). Braking again before the
+/// down to 70% of its speed by then, never half). Braking again before the
 /// speed is back, the brakes are still part way on, and there is that much
 /// less time before it does.
-pub(crate) const BRAKE_LIMIT: f32 = 0.4;
+pub(crate) const BRAKE_LIMIT: f32 = 0.3;
 /// How much of its distance behind the car the chase camera closes as the car
 /// brakes, at its hardest: close, but with the road still between them.
 pub(crate) const BRAKE_CLOSE: f32 = 0.35;

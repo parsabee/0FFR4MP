@@ -8297,31 +8297,31 @@ mod tests {
         clear_traffic(&game, &h);
         assert_eq!(braked(&game), 1.0);
         h.input_mut().press_key(Key::Down);
-        h.run(&mut game, 15);
-        assert!((braked(&game) - 0.75).abs() < 1e-3, "{}", braked(&game));
         h.run(&mut game, 6);
-        assert!((braked(&game) - 0.65).abs() < 1e-3, "{}", braked(&game));
-        // Let go at 0.35 s: the brakes come off over a second, so 0.7 of the
-        // way on takes 0.7 s to come off.
-        h.input_mut().release_key(Key::Down);
-        h.run(&mut game, 30);
         assert!((braked(&game) - 0.9).abs() < 1e-3, "{}", braked(&game));
-        h.run(&mut game, 13);
+        h.run(&mut game, 6);
+        assert!((braked(&game) - 0.8).abs() < 1e-3, "{}", braked(&game));
+        // Let go at 0.2 s: the brakes come off over a second, so 0.4 of the
+        // way on takes 0.4 s to come off.
+        h.input_mut().release_key(Key::Down);
+        h.run(&mut game, 15);
+        assert!((braked(&game) - 0.925).abs() < 1e-3, "{}", braked(&game));
+        h.run(&mut game, 10);
         assert_eq!(braked(&game), 1.0, "back to the run's speed");
         assert_eq!(game.state, GameState::Playing, "never held too long");
         assert_eq!(game.brake, 0.0);
 
-        // Held to 0.4 s, at 60% of its speed; any longer is too long.
+        // Held to 0.3 s, at 70% of its speed; any longer is too long.
         h.input_mut().press_key(Key::Down);
-        h.run(&mut game, 23);
+        h.run(&mut game, 17);
         assert_eq!(game.state, GameState::Playing);
-        assert!((braked(&game) - (1.0 - 0.5 * 23.0 / 30.0)).abs() < 1e-3);
+        assert!((braked(&game) - (1.0 - 0.5 * 17.0 / 30.0)).abs() < 1e-3);
         h.run(&mut game, 3);
-        assert_eq!(game.state, GameState::Crashing, "held past 0.4 s");
+        assert_eq!(game.state, GameState::Crashing, "held past 0.3 s");
         assert!(game.ram.is_some(), "the camera runs into the car");
         assert!(
-            braked(&game) > 0.55 && braked(&game) < 0.62,
-            "about 60% of its speed: {}",
+            braked(&game) > 0.65 && braked(&game) < 0.72,
+            "about 70% of its speed: {}",
             braked(&game)
         );
     }
@@ -8349,7 +8349,7 @@ mod tests {
         let usual = camera_gap(&game, &h);
         h.input_mut().press_key(Key::Down);
         let mut nearest = usual;
-        for _ in 0..21 {
+        for _ in 0..15 {
             h.run(&mut game, 1);
             nearest = nearest.min(camera_gap(&game, &h));
         }
@@ -8359,7 +8359,7 @@ mod tests {
             nearest = nearest.min(camera_gap(&game, &h));
         }
         assert!(
-            nearest < usual - 1.5,
+            nearest < usual - 1.0,
             "closer: {nearest:.2} from {usual:.2}"
         );
         assert!(
@@ -8378,7 +8378,7 @@ mod tests {
         let (mut game, mut h) = started();
         clear_traffic(&game, &h);
         h.input_mut().press_key(Key::Down);
-        let (_, dive) = rocking(&mut game, &mut h, 21);
+        let (_, dive) = rocking(&mut game, &mut h, 15);
         assert!(
             dive < -config::BRAKE_DIVE_DEG * 0.9,
             "the nose dived to {dive:.2}°"
@@ -8404,7 +8404,7 @@ mod tests {
         h.run(&mut game, 6);
         let light = rate(&h);
         assert!(light > 0.0, "marks as it brakes");
-        h.run(&mut game, 12);
+        h.run(&mut game, 9);
         assert!(rate(&h) > light, "darker the harder it brakes");
         let screech = game.screech.expect("the brakes screech");
         assert_eq!(h.audio().layer_count(), layers + 1);
@@ -8432,7 +8432,7 @@ mod tests {
         while game.state == GameState::Playing {
             h.run(&mut game, 1);
             frames += 1;
-            assert!(frames <= 25, "it should end just past 0.4 s held");
+            assert!(frames <= 19, "it should end just past 0.3 s held");
         }
         assert_eq!(game.state, GameState::Crashing);
         let ram = game.ram.expect("the camera runs at the car");
@@ -8507,7 +8507,8 @@ mod tests {
         let mut faster_ahead = false;
         for _ in 0..6 {
             h.input_mut().press_key(Key::Down);
-            for _ in 0..21 {
+            // Just short of too long: down to about 72% of its speed.
+            for _ in 0..17 {
                 h.run(&mut game, 1);
                 if game.state != GameState::Playing {
                     return;
@@ -8523,7 +8524,7 @@ mod tests {
                             "a car behind at {:.2}, faster than the player's {mine:.2}",
                             driver.speed
                         );
-                    } else if driver.speed > mine + 0.5 {
+                    } else if driver.speed > mine + 1e-3 {
                         faster_ahead = true;
                     }
                 }
@@ -8541,14 +8542,14 @@ mod tests {
     fn braking_again_before_the_speed_is_back_leaves_less_time() {
         let (mut game, mut h) = started();
         clear_traffic(&game, &h);
-        // Brake 0.3 s (0.6 of the way on), let go 0.2 s (0.4 still on)...
+        // Brake 0.2 s (0.4 of the way on), let go 0.2 s (0.2 still on)...
         h.input_mut().press_key(Key::Down);
-        h.run(&mut game, 18);
+        h.run(&mut game, 12);
         h.input_mut().release_key(Key::Down);
         h.run(&mut game, 12);
-        assert!((game.brake - 0.4).abs() < 1e-3, "{}", game.brake);
-        // ...and brake again: the 0.4 s it allows is half used, and held on
-        // past the other half, the camera runs into the car.
+        assert!((game.brake - 0.2).abs() < 1e-3, "{}", game.brake);
+        // ...and brake again: a third of the 0.3 s it allows is used, and held
+        // on past the rest, the camera runs into the car.
         h.input_mut().press_key(Key::Down);
         h.run(&mut game, 11);
         assert_eq!(game.state, GameState::Playing, "not yet");
