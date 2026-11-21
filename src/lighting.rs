@@ -10,7 +10,7 @@
 //!
 //! A frame's lights are added in priority order, because a backend that runs out
 //! of budget drops the lights added last: the player's own two headlight beams
-//! first, then the streetlights nearest the player first, then one beam for each
+//! (and its brake lights' glow behind it, while it brakes) first, then the streetlights nearest the player first, then one beam for each
 //! traffic car, nearest first. That is a few dozen lights, well inside the
 //! engine's [`MAX_LIGHTS`](stickshift_render_api::MAX_LIGHTS).
 //!
@@ -49,11 +49,12 @@ use stickshift_render_api::Light;
 use crate::assets::pick_model;
 use crate::components::{Obstacle, StreetlightTag, TrafficVariant};
 use crate::config::{
-    FORWARD, HEADLIGHT_COLOR, HEADLIGHT_INNER_DEG, HEADLIGHT_INTENSITY, HEADLIGHT_OUTER_DEG,
-    HEADLIGHT_PITCH_DEG, HEADLIGHT_RANGE, NIGHT_LIGHT_FADE_END, NIGHT_LIGHT_FADE_START,
-    STREETLIGHT_COLOR, STREETLIGHT_INNER_DEG, STREETLIGHT_INTENSITY, STREETLIGHT_OUTER_DEG,
-    STREETLIGHT_RANGE, TRAFFIC_BEAM_INNER_DEG, TRAFFIC_BEAM_INTENSITY, TRAFFIC_BEAM_OUTER_DEG,
-    TRAFFIC_BEAM_RANGE,
+    BRAKE_CAST_COLOR, BRAKE_CAST_CONE_DEG, BRAKE_CAST_INTENSITY, BRAKE_CAST_PITCH_DEG,
+    BRAKE_CAST_RANGE, FORWARD, HEADLIGHT_COLOR, HEADLIGHT_INNER_DEG, HEADLIGHT_INTENSITY,
+    HEADLIGHT_OUTER_DEG, HEADLIGHT_PITCH_DEG, HEADLIGHT_RANGE, NIGHT_LIGHT_FADE_END,
+    NIGHT_LIGHT_FADE_START, STREETLIGHT_COLOR, STREETLIGHT_INNER_DEG, STREETLIGHT_INTENSITY,
+    STREETLIGHT_OUTER_DEG, STREETLIGHT_RANGE, TRAFFIC_BEAM_INNER_DEG, TRAFFIC_BEAM_INTENSITY,
+    TRAFFIC_BEAM_OUTER_DEG, TRAFFIC_BEAM_RANGE,
 };
 use crate::game::CarRunner;
 use crate::scenery::streetlamp_position;
@@ -80,6 +81,29 @@ impl CarRunner {
                 (HEADLIGHT_INNER_DEG, HEADLIGHT_OUTER_DEG),
             )
         }));
+
+        // ...and while it brakes, its brake lights' red glow on the road
+        // behind it, from the middle of its back at its lamps' height.
+        if self.brake_lit {
+            let lamps = &self.player_car.headlamps;
+            let height = if lamps.is_empty() {
+                0.6
+            } else {
+                lamps.iter().map(|l| l.y).sum::<f32>() / lamps.len() as f32
+            };
+            let back = Vec3::new(0.0, height, self.player_car.footprint.y);
+            let (down, level) = BRAKE_CAST_PITCH_DEG.to_radians().sin_cos();
+            let (inner, outer) = BRAKE_CAST_CONE_DEG;
+            lights.push(Light::spot(
+                player + turn * back,
+                -(turn * FORWARD) * level - Vec3::Y * down,
+                BRAKE_CAST_COLOR,
+                BRAKE_CAST_INTENSITY * night,
+                BRAKE_CAST_RANGE,
+                inner,
+                outer,
+            ));
+        }
 
         // 2. The streetlights, nearest first, each shining straight down.
         let lamp = streetlamp_position();

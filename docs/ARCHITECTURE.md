@@ -172,7 +172,8 @@ which drives them front to back, each against where the others stand by then:
   two never pass side by side inside one lane.
 - **Speed** comes from the intelligent driver model ([`idm`](../src/traffic.rs#L370)): speed up toward
   the cruising speed on an open road, brake as the gap to the car ahead shrinks below a safe time
-  headway, the harder the faster it is closing. No car is ever faster than the player; a replay,
+  headway, the harder the faster it is closing. No car behind the player is ever faster than it,
+  so none catches it up, even as it brakes, while a car ahead keeps its own speed; a replay,
   which drops the player back to the base speed, slows traffic with it.
 - **Lane changes.** A car stuck behind a slower one moves over when a lane beside it would let it
   go faster, and now and then a car changes lanes on a whim. Either way it moves only into a safe

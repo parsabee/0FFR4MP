@@ -49,6 +49,32 @@ pub(crate) const BOOST_UP_SECONDS: f32 = 1.0;
 /// ...and coming back to the run's speed over this many once let go.
 pub(crate) const BOOST_DOWN_SECONDS: f32 = 0.5;
 
+/// Holding Down brakes: the car slows to this share of the speed it was
+/// going...
+pub(crate) const BRAKE_MIN: f32 = 0.5;
+/// ...slowing toward it as if it would get there over this many seconds held...
+pub(crate) const BRAKE_DOWN_SECONDS: f32 = 0.5;
+/// ...and getting back up to speed over this many once Down is let go.
+pub(crate) const BRAKE_UP_SECONDS: f32 = 1.0;
+/// The chase camera does not brake: Down held longer than this, in seconds,
+/// from the car at full speed, and the camera runs into the car, and the run
+/// ends with its lens cracked (at [`BRAKE_DOWN_SECONDS`]' rate, the car is
+/// down to 60% of its speed by then, never half). Braking again before the
+/// speed is back, the brakes are still part way on, and there is that much
+/// less time before it does.
+pub(crate) const BRAKE_LIMIT: f32 = 0.4;
+/// How much of its distance behind the car the chase camera closes as the car
+/// brakes, at its hardest: close, but with the road still between them.
+pub(crate) const BRAKE_CLOSE: f32 = 0.35;
+/// How far the car's nose dives while it brakes, in degrees: the body pitching
+/// forward onto its front wheels...
+pub(crate) const BRAKE_DIVE_DEG: f32 = 5.0;
+/// ...and how far it lifts as the car picks up speed again.
+pub(crate) const BRAKE_REBOUND_DEG: f32 = 1.5;
+/// How far apart along the road braking lays its marks' particles, in world
+/// units, as it begins and at its hardest: darker the harder it brakes.
+pub(crate) const BRAKE_MARK_SPACING: [f32; 2] = [0.12, 0.05];
+
 /// The score counts this many times as fast while Up is held (the HUD's "×2"
 /// sign). Otherwise it counts the run's speed in points a second: as fast as
 /// the run has sped up, whether or not the car is accelerating.
@@ -181,6 +207,29 @@ pub(crate) const CRASH_SUBSTEPS: u32 = 4;
 /// the speed it had, slowing with this half-life in seconds, and keeps looking
 /// at the car as the wreck slides away from it.
 pub(crate) const CRASH_CAMERA_HALF_LIFE: f32 = 0.5;
+
+/// Braking too long ([`BRAKE_LIMIT`]): how long the chase camera takes to run
+/// into the car, in seconds, rushing in faster and faster...
+pub(crate) const CAMERA_RAM_SECONDS: f32 = 0.22;
+/// ...and where it stops against it: how far behind the car's centre and how
+/// high above it, close enough for its lens to crack on the car's back and
+/// with the car still in view.
+pub(crate) const CAMERA_RAMMED: [f32; 2] = [6.4, 3.2];
+/// How high above the car the rammed camera looks: at its back.
+pub(crate) const CAMERA_RAMMED_LOOK: f32 = 0.8;
+/// How long the cracked view holds before the game-over board, in seconds.
+pub(crate) const CRACK_HOLD_SECONDS: f32 = 1.3;
+/// How long the white flash at the crack lasts, in seconds...
+pub(crate) const CRACK_FLASH_SECONDS: f32 = 0.18;
+/// ...and how bright it begins, as its opacity.
+pub(crate) const CRACK_FLASH: f32 = 0.55;
+/// How far the camera shakes at the crack, in world units...
+pub(crate) const CRACK_SHAKE: f32 = 0.12;
+/// ...dying away over this many seconds.
+pub(crate) const CRACK_SHAKE_SECONDS: f32 = 0.35;
+/// The cracked glass's image, this many pixels square: drawn over the whole
+/// screen from where the car is on it.
+pub(crate) const CRACK_TEXTURE_SIZE: u32 = 1536;
 
 // ---------------------------------------------------------------------------
 // Sparks (the engine's GPU particles; see `game.rs` and `crash.rs`)
@@ -1412,6 +1461,14 @@ pub(crate) const TAIL_LIGHT_GLOW: [f32; 3] = [3.0, 0.12, 0.06];
 /// (as the tail lights glow at night), so a moderate one renders a deeper red
 /// that reads as brakes against them, and stronger than the lamps' red by day.
 pub(crate) const BRAKE_LIGHT_GLOW: [f32; 3] = [2.0, 0.0, 0.0];
+/// A brake light's own colour while it is lit (multiplying its texture): a dark
+/// red, so its lens reads red in daylight and in shadow rather than the pale
+/// lamp lit pink by its glow.
+pub(crate) const BRAKE_LIGHT_TINT: [f32; 4] = [0.45, 0.02, 0.02, 1.0];
+/// A tail light's lens, where its model colours it per vertex rather than by
+/// texture: red, lit or not, as a real one is, so its glow reads red (the
+/// sports car's are pale in the model, and its glow would light them pink).
+pub(crate) const TAIL_LENS_COLOR: [f32; 3] = [0.3, 0.015, 0.015];
 /// Emissive colour of a lit blinker, day or night: amber once tonemapped,
 /// clearly yellower than a tail or brake light.
 pub(crate) const BLINKER_GLOW: [f32; 3] = [5.0, 0.35, 0.0];
@@ -1458,6 +1515,18 @@ pub(crate) const TRAFFIC_BEAM_RANGE: f32 = 24.0;
 pub(crate) const TRAFFIC_BEAM_INNER_DEG: f32 = 14.0;
 /// Half angle, in degrees, past which a traffic beam is gone.
 pub(crate) const TRAFFIC_BEAM_OUTER_DEG: f32 = 28.0;
+/// The player's brake lights' glow on the road behind the car after dark: its
+/// colour (a deep red)...
+pub(crate) const BRAKE_CAST_COLOR: [f32; 3] = [1.0, 0.04, 0.02];
+/// ...its brightness at full night...
+pub(crate) const BRAKE_CAST_INTENSITY: f32 = 60.0;
+/// ...how far it reaches...
+pub(crate) const BRAKE_CAST_RANGE: f32 = 7.0;
+/// ...and its cone's half angles, in degrees: a wide wash, angled this far down
+/// from level ([`BRAKE_CAST_PITCH_DEG`]).
+pub(crate) const BRAKE_CAST_CONE_DEG: (f32, f32) = (35.0, 65.0);
+/// How far below level the brake lights' glow is aimed, in degrees.
+pub(crate) const BRAKE_CAST_PITCH_DEG: f32 = 25.0;
 
 /// A streetlight on each side every this many streaming slots, the two sides
 /// staggered by half that, so a light stands every 12 units, alternating sides.
@@ -1554,5 +1623,12 @@ pub(crate) const ENGINE_STOP_FADE: f32 = 0.4;
 pub(crate) const CHIRP_VOLUME: Volume = Volume(-14.0);
 /// A tyre skid as the marks begin: a little over the music.
 pub(crate) const SKID_VOLUME: Volume = Volume(-16.0);
+/// The brakes' screech: a tyre skid, looped for as long as Down is held, a
+/// little over the music...
+pub(crate) const BRAKE_SCREECH_VOLUME: Volume = Volume(-14.0);
+/// ...dying away over this many seconds once it is let go.
+pub(crate) const BRAKE_SCREECH_FADE: f32 = 0.12;
+/// The camera running into the car: the low crash's crunch, a little quieter.
+pub(crate) const CAMERA_RAM_VOLUME: Volume = Volume(-6.0);
 /// A traffic car's horn: about level with the music, under a crash.
 pub(crate) const HORN_VOLUME: Volume = Volume(-16.0);

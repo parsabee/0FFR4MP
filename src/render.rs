@@ -44,8 +44,8 @@ use crate::components::{
     TrafficVariant, WearTag, WindowLight,
 };
 use crate::config::{
-    BLINKER_GLOW, BRAKE_LIGHT_GLOW, HEADLAMP_GLOW, SIGN_LEGEND_GLOW, STREETLAMP_GLOW,
-    TAIL_LIGHT_GLOW, WINDOW_GLOW,
+    BLINKER_GLOW, BRAKE_LIGHT_GLOW, BRAKE_LIGHT_TINT, HEADLAMP_GLOW, SIGN_LEGEND_GLOW,
+    STREETLAMP_GLOW, TAIL_LIGHT_GLOW, WINDOW_GLOW,
 };
 use crate::game::CarRunner;
 use crate::traffic::{Driver, Lamps};
@@ -114,7 +114,11 @@ impl CarRunner {
             .iter()
             .filter_map(|(e, (t, _))| {
                 if Some(e) == player_entity {
-                    Some((t.transform, PlacedModel::Player))
+                    let lamps = Lamps {
+                        braking: self.brake_lit,
+                        ..Lamps::default()
+                    };
+                    Some((t.transform, PlacedModel::Player(lamps)))
                 } else if ctx.world().get::<&Obstacle>(e).is_ok() {
                     let variant = ctx
                         .world()
@@ -259,7 +263,7 @@ impl CarRunner {
     /// variant, or a building prefab (each clamped to its loaded set).
     fn model_parts(&self, model: PlacedModel) -> &[ModelPart] {
         let model = match model {
-            PlacedModel::Player => Some(&self.player_car),
+            PlacedModel::Player(_) => Some(&self.player_car),
             PlacedModel::Traffic(i, _) => pick_model(&self.traffic_cars, i),
             PlacedModel::Building(i, _) => pick_model(&self.buildings, i),
             PlacedModel::Wall => self.wall.as_ref(),
@@ -275,7 +279,7 @@ impl PlacedModel {
     fn windows(self) -> f32 {
         match self {
             PlacedModel::Building(_, windows) => windows,
-            PlacedModel::Player
+            PlacedModel::Player(_)
             | PlacedModel::Traffic(..)
             | PlacedModel::Wall
             | PlacedModel::Sign => 0.0,
@@ -283,14 +287,12 @@ impl PlacedModel {
     }
 
     /// What this placement's lamps show beyond the time of day's glow: a traffic
-    /// car's blinker and brake lights, and nothing for anything else.
+    /// car's blinker and brake lights, the player's brake lights, and nothing
+    /// for anything else.
     fn lamps(self) -> Lamps {
         match self {
-            PlacedModel::Traffic(_, lamps) => lamps,
-            PlacedModel::Player
-            | PlacedModel::Building(..)
-            | PlacedModel::Wall
-            | PlacedModel::Sign => Lamps::default(),
+            PlacedModel::Traffic(_, lamps) | PlacedModel::Player(lamps) => lamps,
+            PlacedModel::Building(..) | PlacedModel::Wall | PlacedModel::Sign => Lamps::default(),
         }
     }
 }
@@ -332,7 +334,13 @@ impl Glows {
         let emissive = match part.glow {
             Glow::None => return MaterialParams::default(),
             Glow::Headlamp | Glow::TailLight if blinking => BLINKER_GLOW,
-            Glow::TailLight if lamps.braking => BRAKE_LIGHT_GLOW,
+            // A lit brake light's lens is red as well as glowing red.
+            Glow::TailLight if lamps.braking => {
+                return MaterialParams {
+                    base_color: BRAKE_LIGHT_TINT,
+                    emissive: BRAKE_LIGHT_GLOW,
+                };
+            }
             Glow::Headlamp => self.headlamp,
             Glow::TailLight => self.tail_light,
             Glow::Window => self.window.map(|c| c * model.windows()),

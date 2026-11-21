@@ -59,6 +59,11 @@
 //! - **Right** — steer right, for as long as it is held.
 //! - **Up** — accelerate, for as long as it is held: up to twice the run's
 //!   speed after a second, back down over half a second once let go.
+//! - **Down** — brake, the brake lights on: slowing at a rate that would halve
+//!   the speed in half a second, back up over a second once let go. Held any
+//!   longer than 0.4 s, the chase camera (which does not brake) runs into the
+//!   car, its lens cracks, and the run is over; braking again before the speed
+//!   is back leaves less time before it does.
 //! - **Space** — start the run from the title screen, skip the rest of a crash,
 //!   and replay after one.
 //!   It is ignored mid-run, so a stray press cannot throw away a good score.
@@ -93,6 +98,8 @@
 //!   a car, and taking an exit.
 //! - [`game`] — [`game::CarRunner`], the [`stickshift_core::Game`] implementation:
 //!   steering input, scoring, streaming, collision.
+//! - [`crack`] — the chase camera's cracked lens, braked too long: the cracks
+//!   drawn once into an image and laid over the screen from where the car is.
 //! - [`crash`] — crashes: how hard a hit is, and the cars in a crash as boxes
 //!   with mass, spin, tyres and tilt, thrown about harder the harder the hit,
 //!   played out until they come to rest.
@@ -134,6 +141,7 @@ mod assets;
 mod city;
 mod components;
 mod config;
+mod crack;
 mod crash;
 mod daytime;
 mod exit_signs;

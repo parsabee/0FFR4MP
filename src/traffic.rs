@@ -10,7 +10,9 @@
 //! Each car cruises at its own share of the run's speed (the player's, before
 //! any accelerating), between [`TRAFFIC_SHARE_MIN`] and [`TRAFFIC_SHARE_MAX`],
 //! so traffic speeds up as the run does and the player always gains on it.
-//! No car is ever faster than the player. Behind a slower car it keeps its distance by the intelligent driver
+//! No car behind the player is ever faster than it, so none catches the player
+//! up, even as it brakes; a car ahead keeps its own speed, and a braking player
+//! falls back from it. Behind a slower car it keeps its distance by the intelligent driver
 //! model ([`idm`]), the usual model of one driver following another: it
 //! speeds up toward its cruising speed on an open road, and brakes as the gap
 //! ahead shrinks below a safe time headway, the harder the faster it is
@@ -633,7 +635,15 @@ fn step(car: &mut Car, others: &[Body], player: &Body, pace: f32, dt: f32) {
         .filter_map(|lane| ahead_in(&me, lane, driver.line(lane) + car.shift[lane].by, &everyone))
         .min_by(|a, b| a.0.total_cmp(&b.0));
     let accel = idm(me.speed, cruise, ahead);
-    let speed = (me.speed + accel * dt).clamp(0.0, player.speed);
+    // Behind the player (further along `+y`: the road's forward is `-y`),
+    // never faster: it cannot catch the player up, even braking. Ahead, it
+    // keeps its own speed, and the player braking falls back from it.
+    let most = if me.at.y > player.at.y {
+        player.speed
+    } else {
+        f32::INFINITY
+    };
+    let speed = (me.speed + accel * dt).clamp(0.0, most);
     if (speed - me.speed) / dt < -BRAKE_LIGHT_DECEL {
         driver.braking = BRAKE_LIGHT_HOLD;
     } else {
@@ -951,12 +961,25 @@ mod tests {
     }
 
     #[test]
-    fn no_car_is_ever_faster_than_the_player() {
-        let mut cars = vec![car(1, -50.0, 0.8, true, 40.0)];
-        // The player slows (a fresh run starts at the base speed).
-        let player = player_far_behind(14.0);
+    fn no_car_behind_the_player_is_ever_faster_than_it() {
+        // The player slows (braking, or a fresh run at the base speed): a car
+        // behind it is held to its speed, and one ahead keeps its own.
+        let mut cars = vec![
+            car(1, 50.0, 0.8, true, 40.0),
+            car(1, -50.0, 0.8, true, 40.0),
+        ];
+        cars[1].id = 1;
+        let player = body(0.0, 0.0, 14.0);
         drive(&mut cars, &player, &[], player.speed, FIXED_DT);
-        assert!(cars[0].driver.speed <= 14.0);
+        let speed = |id: usize| {
+            cars.iter()
+                .find(|c| c.id == id)
+                .expect("driven")
+                .driver
+                .speed
+        };
+        assert!(speed(0) <= 14.0, "behind: {}", speed(0));
+        assert!(speed(1) > 30.0, "ahead: {}", speed(1));
     }
 
     #[test]

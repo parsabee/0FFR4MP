@@ -134,11 +134,19 @@ pub(crate) enum Arrow {
     Left,
     /// Accelerate, on the title's key cap.
     Up,
+    /// Brake, on the title's key cap.
+    Down,
 }
 
 impl Arrow {
     /// Every arrow, in field-atlas order.
-    const ALL: [Arrow; 4] = [Arrow::UpRight, Arrow::Right, Arrow::Left, Arrow::Up];
+    const ALL: [Arrow; 5] = [
+        Arrow::UpRight,
+        Arrow::Right,
+        Arrow::Left,
+        Arrow::Up,
+        Arrow::Down,
+    ];
 
     /// This arrow's cell in the field atlas.
     fn cell(self) -> usize {
@@ -158,6 +166,7 @@ pub(crate) fn arrow_points(arrow: Arrow) -> [[f32; 2]; 7] {
         Arrow::Right => 90.0,
         Arrow::Left => -90.0,
         Arrow::Up => 0.0,
+        Arrow::Down => 180.0,
     };
     let (sin, cos) = turn_deg.to_radians().sin_cos();
     // Clockwise on screen (y grows downward), about the design box's centre.

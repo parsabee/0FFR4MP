@@ -116,6 +116,7 @@ WAVs, `font.bin` and its licence `font-OFL.txt`); the baker sources (`asphalt_sr
 | `Left` | Steer left, for as long as it is held |
 | `Right` | Steer right, for as long as it is held |
 | `Up` | Accelerate, for as long as it is held |
+| `Down` | Brake, for up to 0.4 s: any longer and the camera runs into the car |
 | `Space` | Start the run from the title screen; replay after a crash |
 | `Escape` | Quit (handled by the engine's windowed entry) |
 
@@ -132,7 +133,16 @@ second once you let go. As the power comes on the car squats back on its rear wh
 nose kicking up and settling level once it is up to speed, and the rear tyres puff smoke
 that thins as the speed builds; ease off and the nose dips. Going faster scores faster,
 but it makes every hit harder (below), the traffic does not speed up with you, and a bump
-knocks the accelerating out. Hit another car or a guardrail hard enough and the run ends in a
+knocks the accelerating out. Hold `Down` to **brake**: the car slows, its brake lights
+glowing red (and at night lighting the road behind it), its nose diving onto its front
+wheels, its tyres screeching and laying dark marks, and it drops back toward the camera;
+let go and it picks up again over a second. But the camera does not brake. Hold `Down` any
+longer than 0.4 s (by when the car is down to 60% of its speed) and the camera runs into
+the back of the car: the lens cracks, with the car still there behind the glass, and the run
+is over. Brake again before the car is back up to speed and the brakes are still part way
+on, so there is even less than 0.4 s before the camera hits. Braking beats accelerating when both are held, the traffic ahead
+keeps its speed (so braking opens a gap to it), and nothing behind ever catches you up.
+Hit another car or a guardrail hard enough and the run ends in a
 crash; anything softer is a bump, and the run goes on (below). `Space` does nothing
 mid-run: it starts the run, skips the rest of a crash, and replays.
 
@@ -368,6 +378,7 @@ One line per module in [`src/`](src), and what it owns:
 | [`traffic.rs`](src/traffic.rs) | Traffic that drives: each car's own cruising speed (a share of the player's), following the car ahead (the intelligent driver model), lane changes to pass and on a whim into safe gaps only, blinkers for three drivers in four, brake lights, and the rule that traffic never moves into the player. |
 | [`vehicle.rs`](src/vehicle.rs) | The car in motion: a kinematic bicycle model in the road's frame, with the road's curvature turning it under the car (wheels that turn at a limited rate, grip that narrows full lock at speed, an assist that straightens the car on a straight), the guardrails, and the car footprints the crash test compares. |
 | [`autopilot.rs`](src/autopilot.rs) | Built only for the tests and the demo recorder: a driver that plans a lane clear of the traffic ahead and steers there by holding the arrow keys, through the game's own input. |
+| [`crack.rs`](src/crack.rs) | The chase camera's cracked lens, braked too long: a spider web of cracks drawn once into an image (jagged cracks from a frosted core, branches off them, rings across them, each a bright edge with a faint shadow) and laid over the screen from where the car is, with a white flash as it cracks. |
 | [`crash.rs`](src/crash.rs) | Crashes: how hard a hit is (the speed, weighted by what was hit and how squarely), and the cars in a crash as boxes with mass, spin, height and tilt: impacts that keep momentum (and spin a car hit off its centre), a punch that grows with the hit and throws the cars up and over, landing and lying flat, the guardrails as walls along the curve, played out on the fixed timestep. |
 | [`game.rs`](src/game.rs) | `CarRunner`, the `stickshift_core::Game` implementation: steering input, the state machine, the difficulty ramp, scoring, the day clock and the curves' ramp, streaming the road in lots along it (including where traffic spawns, and building and freeing each lot's meshes), the rebase bookkeeping, collision with traffic and the guardrails, the traffic step, the chase camera, every sound (the music, traffic and engine beds and what sets off each one-shot), and the wreck's steam, smoke and flames. |
 | [`lighting.rs`](src/lighting.rs) | The night lights a frame adds: the player's headlight beams, the streetlights and every traffic car's beam, in priority order, fading in far ahead and inside the renderer's light budget. |
