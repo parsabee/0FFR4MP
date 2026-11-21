@@ -116,7 +116,7 @@ WAVs, `font.bin` and its licence `font-OFL.txt`); the baker sources (`asphalt_sr
 | `Left` | Steer left, for as long as it is held |
 | `Right` | Steer right, for as long as it is held |
 | `Up` | Accelerate, for as long as it is held |
-| `Down` | Brake, for up to 0.4 s: any longer and the camera runs into the car |
+| `Down` | Brake, for up to 0.3 s: any longer and the camera runs into the car |
 | `Space` | Start the run from the title screen; replay after a crash |
 | `Escape` | Quit (handled by the engine's windowed entry) |
 
@@ -137,10 +137,10 @@ knocks the accelerating out. Hold `Down` to **brake**: the car slows, its brake 
 glowing red (and at night lighting the road behind it), its nose diving onto its front
 wheels, its tyres screeching and laying dark marks, and it drops back toward the camera;
 let go and it picks up again over a second. But the camera does not brake. Hold `Down` any
-longer than 0.4 s (by when the car is down to 60% of its speed) and the camera runs into
+longer than 0.3 s (by when the car is down to 70% of its speed) and the camera runs into
 the back of the car: the lens cracks, with the car still there behind the glass, and the run
 is over. Brake again before the car is back up to speed and the brakes are still part way
-on, so there is even less than 0.4 s before the camera hits. Braking beats accelerating when both are held, the traffic ahead
+on, so there is even less than 0.3 s before the camera hits. Braking beats accelerating when both are held, the traffic ahead
 keeps its speed (so braking opens a gap to it), and nothing behind ever catches you up.
 Hit another car or a guardrail hard enough and the run ends in a
 crash; anything softer is a bump, and the run goes on (below). `Space` does nothing

@@ -61,7 +61,7 @@
 //!   speed after a second, back down over half a second once let go.
 //! - **Down** — brake, the brake lights on: slowing at a rate that would halve
 //!   the speed in half a second, back up over a second once let go. Held any
-//!   longer than 0.4 s, the chase camera (which does not brake) runs into the
+//!   longer than 0.3 s, the chase camera (which does not brake) runs into the
 //!   car, its lens cracks, and the run is over; braking again before the speed
 //!   is back leaves less time before it does.
 //! - **Space** — start the run from the title screen, skip the rest of a crash,
