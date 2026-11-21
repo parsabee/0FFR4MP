@@ -40,8 +40,8 @@ use stickshift_render_api::{MaterialParams, MeshHandle};
 
 use crate::assets::{pick_model, Glow, ModelPart};
 use crate::components::{
-    BuildingVariant, GuardrailTag, LotMesh, Obstacle, PlacedModel, RoadTag, StreetlightTag,
-    TrafficVariant, WearTag, WindowLight,
+    BuildingVariant, CarPaint, GuardrailTag, LotMesh, Obstacle, PlacedModel, RoadTag,
+    StreetlightTag, TrafficVariant, WearTag, WindowLight,
 };
 use crate::config::{
     BLINKER_GLOW, BRAKE_LIGHT_GLOW, BRAKE_LIGHT_TINT, HEADLAMP_GLOW, SIGN_LEGEND_GLOW,
@@ -55,7 +55,7 @@ impl CarRunner {
     /// then issue the grouped draws described at the module level.
     pub(crate) fn render_frame(&mut self, ctx: &mut EngineCtx) {
         // Pick each entity's mesh(es) by role: the player draws the player car, an
-        // obstacle (`Obstacle`) its `TrafficVariant` car, a building its
+        // obstacle (`Obstacle`) its `TrafficVariant` car in its `CarPaint`, a building its
         // `BuildingVariant` prefab, a lot's deck (`RoadTag`) and guardrails
         // (`GuardrailTag`) their own `LotMesh`, and a streetlight
         // (`StreetlightTag`) the shared pole and lamp head. An imported model is
@@ -125,6 +125,7 @@ impl CarRunner {
                         .get::<&TrafficVariant>(e)
                         .map(|v| v.0)
                         .unwrap_or(0);
+                    let paint = ctx.world().get::<&CarPaint>(e).map(|p| p.0).unwrap_or(0);
                     let lamps = ctx
                         .world()
                         .get::<&Driver>(e)
@@ -135,7 +136,7 @@ impl CarRunner {
                                 .map(|oncoming| oncoming.driver.lamps())
                         })
                         .unwrap_or_default();
-                    Some((t.transform, PlacedModel::Traffic(variant, lamps)))
+                    Some((t.transform, PlacedModel::Traffic(variant, paint, lamps)))
                 } else if ctx.world().get::<&crate::components::WallTag>(e).is_ok() {
                     Some((t.transform, PlacedModel::Wall))
                 } else if let Ok(b) = ctx.world().get::<&BuildingVariant>(e) {
@@ -202,7 +203,7 @@ impl CarRunner {
                 if let Some(texture) = part.texture {
                     renderer.bind_texture(texture);
                     renderer.draw_mesh_matrix(
-                        part.mesh,
+                        part.mesh_in(model.paint()),
                         entity_transform.to_matrix() * part.local,
                         &glows.material(part, *model),
                     );
@@ -244,7 +245,7 @@ impl CarRunner {
             for part in self.model_parts(*model) {
                 if part.texture.is_none() {
                     renderer.draw_mesh_matrix(
-                        part.mesh,
+                        part.mesh_in(model.paint()),
                         entity_transform.to_matrix() * part.local,
                         &glows.material(part, *model),
                     );
@@ -264,7 +265,7 @@ impl CarRunner {
     fn model_parts(&self, model: PlacedModel) -> &[ModelPart] {
         let model = match model {
             PlacedModel::Player(_) => Some(&self.player_car),
-            PlacedModel::Traffic(i, _) => pick_model(&self.traffic_cars, i),
+            PlacedModel::Traffic(i, ..) => pick_model(&self.traffic_cars, i),
             PlacedModel::Building(i, _) => pick_model(&self.buildings, i),
             PlacedModel::Wall => self.wall.as_ref(),
             PlacedModel::Sign => self.sign.as_ref(),
@@ -286,12 +287,24 @@ impl PlacedModel {
         }
     }
 
+    /// The paint a placement is drawn in: a traffic car's own ([`CarPaint`]),
+    /// and the first for anything else (which has no paint to change).
+    fn paint(self) -> usize {
+        match self {
+            PlacedModel::Traffic(_, paint, _) => paint,
+            PlacedModel::Player(_)
+            | PlacedModel::Building(..)
+            | PlacedModel::Wall
+            | PlacedModel::Sign => 0,
+        }
+    }
+
     /// What this placement's lamps show beyond the time of day's glow: a traffic
     /// car's blinker and brake lights, the player's brake lights, and nothing
     /// for anything else.
     fn lamps(self) -> Lamps {
         match self {
-            PlacedModel::Traffic(_, lamps) | PlacedModel::Player(lamps) => lamps,
+            PlacedModel::Traffic(.., lamps) | PlacedModel::Player(lamps) => lamps,
             PlacedModel::Building(..) | PlacedModel::Wall | PlacedModel::Sign => Lamps::default(),
         }
     }
@@ -325,10 +338,19 @@ impl Glows {
         }
     }
 
-    /// The material `part` of a `model` is drawn with. A lit blinker turns the
+    /// The material `part` of a `model` is drawn with: its glow
+    /// ([`Glows::glow`]) and its clear coat ([`ModelPart::clearcoat`]).
+    fn material(&self, part: &ModelPart, model: PlacedModel) -> MaterialParams {
+        MaterialParams {
+            clearcoat: part.clearcoat,
+            ..self.glow(part, model)
+        }
+    }
+
+    /// The material `part` of a `model` glows with: a lit blinker turns the
     /// corner lamps on its side amber and braking brightens the tail lights, day
     /// or night; otherwise a part glows as the time of day has it.
-    fn material(&self, part: &ModelPart, model: PlacedModel) -> MaterialParams {
+    fn glow(&self, part: &ModelPart, model: PlacedModel) -> MaterialParams {
         let lamps = model.lamps();
         let blinking = part.corner.is_some() && part.corner == lamps.blinker;
         let emissive = match part.glow {
@@ -339,6 +361,7 @@ impl Glows {
                 return MaterialParams {
                     base_color: BRAKE_LIGHT_TINT,
                     emissive: BRAKE_LIGHT_GLOW,
+                    ..MaterialParams::default()
                 };
             }
             Glow::Headlamp => self.headlamp,

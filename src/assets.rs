@@ -23,8 +23,8 @@ use stickshift_render_api::{
 };
 
 use crate::config::{
-    BUILDING_FOOTPRINT, CAR_BOTTOM, CAR_LEN, CAR_YAW, CORNER_LAMP_SHARE, GLOW_MATERIALS,
-    SIGN_SCALE, TAIL_LENS_COLOR, WALL_LENGTH,
+    Paint, BUILDING_FOOTPRINT, CAR_BOTTOM, CAR_LEN, CAR_YAW, CLEARCOAT_MATERIALS,
+    CORNER_LAMP_SHARE, GLOW_MATERIALS, PAINTS, SIGN_SCALE, TAIL_LENS_COLOR, WALL_LENGTH,
 };
 use crate::vehicle::Side;
 
@@ -54,6 +54,17 @@ impl Glow {
     }
 }
 
+/// How strongly a part whose material is called `name` is clear-coated
+/// ([`CLEARCOAT_MATERIALS`]), or `0`.
+fn clearcoat_of_material(name: Option<&str>) -> f32 {
+    name.and_then(|name| {
+        CLEARCOAT_MATERIALS
+            .iter()
+            .find(|(material, _)| *material == name)
+    })
+    .map_or(0.0, |(_, coat)| *coat)
+}
+
 /// One drawable piece of an imported model.
 ///
 /// A textured part (`texture` is `Some`) draws on the textured pipeline with its
@@ -72,6 +83,23 @@ pub(crate) struct ModelPart {
     /// For a lamp at one of the car's corners, which side it is on: the lamps
     /// a blinker on that side flashes. `None` for every other part.
     pub(crate) corner: Option<Side>,
+    /// For a painted car's bodywork, the part's mesh in each of its
+    /// [`Paint::colors`]. `None` for every other part.
+    pub(crate) paints: Option<[MeshHandle; PAINTS]>,
+    /// How strongly the part is clear-coated, from its material's name
+    /// ([`CLEARCOAT_MATERIALS`]): a car's paint and glass. `0` for every other
+    /// part.
+    pub(crate) clearcoat: f32,
+}
+
+impl ModelPart {
+    /// The mesh to draw the part with on a car in paint `paint` (an index
+    /// into its [`Paint::colors`]): the bodywork in that colour, and any other
+    /// part as it is.
+    pub(crate) fn mesh_in(&self, paint: usize) -> MeshHandle {
+        self.paints
+            .map_or(self.mesh, |paints| paints[paint % PAINTS])
+    }
 }
 
 /// An imported model, fitted and uploaded: its parts, and where its headlamps
@@ -122,6 +150,19 @@ pub(crate) fn load_model(
     path: &str,
     fit: fn(&stickshift_assets::SceneAsset) -> Transform,
 ) -> Model {
+    load_painted_model(cache, renderer, path, fit, None)
+}
+
+/// [`load_model`], with the parts drawn in `paint`'s material (the car's
+/// bodywork) uploaded once in each of its colours as well
+/// ([`ModelPart::paints`]), so each car can be drawn in its own.
+pub(crate) fn load_painted_model(
+    cache: &mut AssetCache,
+    renderer: &mut dyn Renderer,
+    path: &str,
+    fit: fn(&stickshift_assets::SceneAsset) -> Transform,
+    paint: Option<Paint>,
+) -> Model {
     let asset = cache
         .load(renderer, path)
         .unwrap_or_else(|e| panic!("import model asset {path}: {e}"));
@@ -148,6 +189,7 @@ pub(crate) fn load_model(
             top = top.max(p.y);
         }
         let glow = Glow::of_material(mesh.material_name.as_deref());
+        let clearcoat = clearcoat_of_material(mesh.material_name.as_deref());
         if glow == Glow::Headlamp {
             // A fitted car faces `-Z`, so its headlamps are its lamps at negative
             // `z`: they place the headlight beams.
@@ -174,6 +216,10 @@ pub(crate) fn load_model(
         let lens = (glow == Glow::TailLight && texture.is_none())
             .then(|| with_color(&mesh.vertices, &mesh.layout, TAIL_LENS_COLOR))
             .flatten();
+        // Bodywork coloured per vertex comes in each of the paint's colours.
+        let paint = paint.filter(|paint| {
+            texture.is_none() && mesh.material_name.as_deref() == Some(paint.material)
+        });
         for piece in pieces {
             let vertices = lens.as_deref().unwrap_or(&mesh.vertices);
             let mesh_handle = match (&piece.indices, &lens) {
@@ -197,12 +243,29 @@ pub(crate) fn load_model(
             } else {
                 glow
             };
+            let paints = paint.and_then(|paint| {
+                let indices = piece.indices.as_deref().unwrap_or(&mesh.indices);
+                let painted = paint
+                    .colors
+                    .map(|color| with_color(&mesh.vertices, &mesh.layout, color));
+                painted.iter().all(Option::is_some).then(|| {
+                    painted.map(|vertices| {
+                        renderer.create_mesh(&MeshData {
+                            vertices: &vertices.unwrap_or_default(),
+                            indices,
+                            layout: mesh.layout.clone(),
+                        })
+                    })
+                })
+            });
             parts.push(ModelPart {
                 local,
                 mesh: mesh_handle,
                 texture,
                 glow,
                 corner: piece.corner,
+                paints,
+                clearcoat,
             });
         }
     }

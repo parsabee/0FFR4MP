@@ -32,19 +32,19 @@ use stickshift_scene::{Scene, StreamingConfig};
 
 use crate::asset_root::asset_path;
 use crate::assets::{
-    building_fit, color_layout, fit_transform, load_model, load_textured_mesh, pick_model,
-    sign_fit, wall_fit, Model,
+    building_fit, color_layout, fit_transform, load_model, load_painted_model, load_textured_mesh,
+    pick_model, sign_fit, wall_fit, Model,
 };
 use crate::city::roadside_building;
 use crate::components::{
-    BuildingVariant, GuardrailTag, LotMesh, Obstacle, RoadTag, StreamSlot, StreetlightTag,
-    TrafficVariant, WallTag, WearTag, WindowLight,
+    BuildingVariant, CarPaint, GuardrailTag, LotMesh, Obstacle, RoadTag, StreamSlot,
+    StreetlightTag, TrafficVariant, WallTag, WearTag, WindowLight,
 };
 use crate::config;
 use crate::crash::{magnitude, touch, Spark, Struck, Touch, Who, Wreck, Wrecked};
 use crate::daytime::{DayClock, Look, TimeOfDay};
 use crate::lanes::{self, Ramp};
-use crate::rng::{hash_u64, variant_for_slot, Rng};
+use crate::rng::{hash_u64, paint_for_slot, variant_for_slot, Rng};
 use crate::road::{ramp_progress, Crossing, Road};
 use crate::scenery::{
     crossing_geometry, deck_geometry, exit_sign_legend, ground_geometry, rail_geometry,
@@ -163,9 +163,12 @@ pub(crate) struct CarRunner {
     /// one part per drawable mesh-node, fit to the road, plus where its headlamps
     /// are. Uploaded once and reused every frame.
     pub(crate) player_car: Model,
-    /// The **traffic** car models — the CC0 `assets/{car,car2,police_car}.glb`
-    /// ([`crate::config::TRAFFIC_CAR_ASSETS`]). Each obstacle draws one of these,
-    /// chosen deterministically per streaming slot ([`variant_for_slot`]). All
+    /// The **traffic** car models — the CC0
+    /// `assets/{car,car2,police_car,suv,sports_car2,taxi}.glb`
+    /// ([`crate::config::TRAFFIC_CAR_ASSETS`]), each painted model's bodywork in
+    /// each of its colours ([`crate::config::TRAFFIC_CAR_PAINTS`]). Each obstacle
+    /// draws one of these in one of its colours, both chosen deterministically
+    /// per streaming slot ([`variant_for_slot`], [`paint_for_slot`]). All
     /// uploaded once and shared across every obstacle on screen.
     pub(crate) traffic_cars: Vec<Model>,
     /// The roadside **building** prefabs — the CC0 Kenney City Kit models
@@ -2720,6 +2723,7 @@ impl CarRunner {
                     PhysicsBodyComponent::new(handle),
                     RenderComponent::cube([0.95, 0.8, 0.1]),
                     TrafficVariant(variant),
+                    CarPaint(paint_for_slot(lot)),
                     driver,
                 ));
                 cx.spawned(obstacle);
@@ -2761,6 +2765,7 @@ impl CarRunner {
                         PhysicsBodyComponent::new(handle),
                         RenderComponent::cube([0.95, 0.8, 0.1]),
                         TrafficVariant(variant),
+                        CarPaint(paint_for_slot(key)),
                         oncoming,
                     ));
                     cx.spawned(car);
@@ -2804,6 +2809,7 @@ impl CarRunner {
                     PhysicsBodyComponent::new(handle),
                     RenderComponent::cube([0.95, 0.8, 0.1]),
                     TrafficVariant(variant),
+                    CarPaint(paint_for_slot(key)),
                     rider,
                 ));
                 cx.spawned(car);
@@ -3755,7 +3761,16 @@ impl Game for CarRunner {
         );
         self.traffic_cars = config::TRAFFIC_CAR_ASSETS
             .iter()
-            .map(|name| load_model(&mut cache, renderer, &asset_path(name), fit_transform))
+            .zip(config::TRAFFIC_CAR_PAINTS)
+            .map(|(name, paint)| {
+                load_painted_model(
+                    &mut cache,
+                    renderer,
+                    &asset_path(name),
+                    fit_transform,
+                    paint,
+                )
+            })
             .collect();
 
         // Roadside building prefabs: imported + uploaded once each, fit to
@@ -4053,7 +4068,7 @@ mod tests {
     use crate::lighting::far_fade;
     use crate::traffic::Lamps;
     use crate::vehicle::Side;
-    use std::collections::HashMap;
+    use std::collections::{HashMap, HashSet};
     use stickshift_core::headless::Headless;
     use stickshift_render_api::{
         Light, LightKind, OverlayFill, OverlayQuad, RecordedDraw, MAX_LIGHTS,
@@ -5712,6 +5727,167 @@ mod tests {
             .parts
             .iter()
             .any(|p| p.glow == Glow::TailLight && p.corner.is_none()));
+    }
+
+    #[test]
+    fn a_painted_car_comes_in_each_of_its_colours_and_the_police_car_and_taxi_in_their_own() {
+        let (game, _h) = started();
+        for ((name, car), paint) in config::TRAFFIC_CAR_ASSETS
+            .iter()
+            .zip(&game.traffic_cars)
+            .zip(config::TRAFFIC_CAR_PAINTS)
+        {
+            let painted: Vec<_> = car
+                .parts
+                .iter()
+                .filter_map(|part| part.paints.map(|paints| (part, paints)))
+                .collect();
+            let Some(paint) = paint else {
+                assert!(painted.is_empty(), "{name} keeps its own colour");
+                continue;
+            };
+            assert!(
+                !painted.is_empty(),
+                "{name}'s {} bodywork is painted",
+                paint.material
+            );
+            for (part, paints) in painted {
+                let meshes: HashSet<_> = paints.iter().chain([&part.mesh]).collect();
+                assert_eq!(
+                    meshes.len(),
+                    config::PAINTS + 1,
+                    "{name}: a mesh per colour"
+                );
+                for (i, mesh) in paints.iter().enumerate() {
+                    assert_eq!(part.mesh_in(i), *mesh, "{name}: colour {i}");
+                }
+                assert_eq!(part.glow, Glow::None, "{name}: no lamp is painted");
+            }
+            // Every other part is drawn as it is, whatever the colour.
+            for part in car.parts.iter().filter(|part| part.paints.is_none()) {
+                assert!((0..config::PAINTS).all(|i| part.mesh_in(i) == part.mesh));
+            }
+            for (i, a) in paint.colors.iter().enumerate() {
+                for b in &paint.colors[i + 1..] {
+                    assert_ne!(a, b, "{name}: five different colours");
+                }
+            }
+        }
+        for own in ["police_car.glb", "taxi.glb"] {
+            let i = config::TRAFFIC_CAR_ASSETS
+                .iter()
+                .position(|name| *name == own)
+                .expect(own);
+            assert!(config::TRAFFIC_CAR_PAINTS[i].is_none(), "{own}");
+        }
+        assert!(
+            game.player_car
+                .parts
+                .iter()
+                .all(|part| part.paints.is_none()),
+            "the player's car keeps its colour"
+        );
+    }
+
+    #[test]
+    fn each_traffic_car_is_drawn_in_its_own_paint() {
+        let mut colours = HashSet::new();
+        let mut seen = 0;
+        drive_with(3600, |game, h| {
+            let drawn: HashSet<MeshHandle> = h.renderer().draws()[seen..]
+                .iter()
+                .map(|d| d.mesh)
+                .collect();
+            seen = h.renderer().draw_count();
+            let mut cars = h.world().query::<(&TrafficVariant, &CarPaint)>();
+            for (_, (variant, paint)) in cars.iter() {
+                assert!(paint.0 < config::PAINTS, "paint {}", paint.0);
+                if config::TRAFFIC_CAR_PAINTS[variant.0].is_none() {
+                    continue;
+                }
+                colours.insert((variant.0, paint.0));
+                for part in game.traffic_cars[variant.0].parts.iter() {
+                    if part.paints.is_some() {
+                        assert!(
+                            drawn.contains(&part.mesh_in(paint.0)),
+                            "a car's bodywork is drawn in its paint"
+                        );
+                    }
+                }
+            }
+            // Bodywork is never drawn in the model's own material colour, only
+            // in a paint (the first of which is that colour).
+            for part in game.traffic_cars.iter().flat_map(|car| &car.parts) {
+                if part.paints.is_some() {
+                    assert!(!drawn.contains(&part.mesh), "bodywork drawn unpainted");
+                }
+            }
+        });
+        let painted = config::TRAFFIC_CAR_PAINTS
+            .iter()
+            .filter(|paint| paint.is_some())
+            .count();
+        assert!(
+            colours.len() >= painted * 3,
+            "a minute's drive shows {} model and colour pairs: {colours:?}",
+            colours.len()
+        );
+    }
+
+    #[test]
+    fn the_traffics_paint_and_glass_are_clear_coated_and_nothing_else_is() {
+        let (mut game, mut h) = started();
+        for (name, car) in config::TRAFFIC_CAR_ASSETS.iter().zip(&game.traffic_cars) {
+            let coats: Vec<f32> = car.parts.iter().map(|part| part.clearcoat).collect();
+            assert!(
+                coats.contains(&config::PAINT_CLEARCOAT),
+                "{name}'s paint is coated"
+            );
+            assert!(
+                coats.contains(&config::GLASS_CLEARCOAT),
+                "{name}'s glass is coated"
+            );
+            for part in &car.parts {
+                if part.paints.is_some() {
+                    assert_eq!(part.clearcoat, config::PAINT_CLEARCOAT, "{name}'s paint");
+                }
+                if part.glow != Glow::None {
+                    assert_eq!(part.clearcoat, 0.0, "{name}'s lamps stay matt");
+                }
+            }
+        }
+        let others = std::iter::once(&game.player_car)
+            .chain(&game.buildings)
+            .chain(game.wall.as_ref())
+            .chain(game.sign.as_ref());
+        for model in others {
+            assert!(model.parts.iter().all(|part| part.clearcoat == 0.0));
+        }
+
+        // Drawn so: each draw of a traffic car's part carries the part's coat,
+        // and the player's car none.
+        let coat_of: HashMap<MeshHandle, f32> = game
+            .traffic_cars
+            .iter()
+            .flat_map(|car| &car.parts)
+            .flat_map(|part| (0..config::PAINTS).map(|i| (part.mesh_in(i), part.clearcoat)))
+            .collect();
+        let player: HashSet<MeshHandle> = game.player_car.parts.iter().map(|p| p.mesh).collect();
+        let draws = next_frame_draws(&mut game, &mut h);
+        let mut drawn = HashSet::new();
+        for draw in &draws {
+            if let Some(coat) = coat_of.get(&draw.mesh) {
+                assert_eq!(draw.material.clearcoat, *coat);
+                drawn.insert(coat.to_bits());
+            } else if player.contains(&draw.mesh) {
+                assert_eq!(draw.material.clearcoat, 0.0, "the player's car is matt");
+            }
+        }
+        assert!(
+            drawn.contains(&config::PAINT_CLEARCOAT.to_bits())
+                && drawn.contains(&config::GLASS_CLEARCOAT.to_bits()),
+            "the traffic on the road is drawn coated"
+        );
     }
 
     #[test]
