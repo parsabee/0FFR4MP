@@ -656,7 +656,8 @@ pub(crate) struct Oncoming {
 
 impl Oncoming {
     /// Where to draw it on `road`, whose median is on `median`: on the other
-    /// carriageway, facing back down the road.
+    /// carriageway, facing back down the road, pitched with the grade it is
+    /// driving (the road's, the other way), so its headlights shine along it.
     fn pose(&self, road: &Road, median: crate::road::Side) -> (Vec3, Quat) {
         let driver = &self.driver;
         let centre = median.sign() as f32 * lanes::far_centre();
@@ -664,7 +665,10 @@ impl Oncoming {
         let across = f64::from(centre - driver.car.offset);
         let position = road.world(pose.beside(across), config::PLAYER_Y + road.rise(driver.s));
         let heading = pose.theta + std::f64::consts::PI + f64::from(driver.car.heading);
-        (position, Road::rotation(heading))
+        (
+            position,
+            Road::rotation(heading) * grade(road, driver.s).inverse(),
+        )
     }
 }
 

@@ -222,6 +222,38 @@ fn push_textured(bytes: &mut Vec<u8>, pos: [f32; 3], normal: [f32; 3], uv: [f32;
     }
 }
 
+/// The normal of a surface running along `along` and across `across` (any
+/// lengths, in world axes): up out of it. Straight up, exactly, where both
+/// are level, and tilted back where the surface climbs, so a lamp a little
+/// above a slope lights it (a level normal on a climb puts the road ahead
+/// above the headlights, and lights none of it).
+fn surface_normal(along: [f32; 3], across: [f32; 3]) -> [f32; 3] {
+    let n = Vec3::from_array(along)
+        .cross(Vec3::from_array(across))
+        .normalize_or_zero();
+    match n.y {
+        y if y > 0.0 => n.to_array(),
+        y if y < 0.0 => (-n).to_array(),
+        _ => [0.0, 1.0, 0.0],
+    }
+}
+
+/// `a - b`, componentwise.
+fn minus(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
+    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+}
+
+/// The normal of a lot's deck at `s`: along the road as it climbs or drops
+/// there (not the hair a ramp taken is lifted by, [`deck_y`]), and level
+/// across it.
+fn deck_normal(lot: Lot<'_>, s: f64) -> [f32; 3] {
+    let at = |s: f64, across: f32| lot.local(s, across, lot.road.rise(s));
+    surface_normal(
+        minus(at(s + 0.5, 0.0), at(s - 0.5, 0.0)),
+        minus(at(s, 1.0), at(s, 0.0)),
+    )
+}
+
 /// Build one lot's road deck: the asphalt strip across all the lanes and the
 /// shoulders, on the textured `[pos,normal,uv]` layout.
 ///
@@ -235,7 +267,6 @@ pub(crate) fn deck_geometry(lot: Lot<'_>) -> Geometry {
     let mut bytes = Vec::new();
     let mut indices = Vec::new();
     let front = lot.centre + 0.5 * lot.length;
-    let up = [0.0, 1.0, 0.0];
     let rows = lot.rows_with_breaks();
     let mut strip = |edges: &dyn Fn(f64) -> Option<(f32, f32)>| {
         for pair in rows.windows(2) {
@@ -247,9 +278,10 @@ pub(crate) fn deck_geometry(lot: Lot<'_>) -> Geometry {
             for (s, look, (left, right)) in [(pair[0], back, a), (pair[1], front_row, b)] {
                 let v = ((front - s) / f64::from(ROAD_MARKING_PERIOD)) as f32;
                 let y = deck_y(lot.road, look);
+                let normal = deck_normal(lot, look);
                 for x in [left, right] {
                     let tex = [x / ROAD_WIDTH + 0.5, v];
-                    push_textured(&mut bytes, lot.local(s, x, y), up, tex);
+                    push_textured(&mut bytes, lot.local(s, x, y), normal, tex);
                 }
             }
             // Back left, back right, front right, front left: the winding of
@@ -352,16 +384,16 @@ pub(crate) fn wear_geometry(lot: Lot<'_>, seed: u64) -> Option<Geometry> {
     let spot = wear_spot(lot, seed)?;
     let mut bytes = Vec::new();
     let mut indices = Vec::new();
-    let up = [0.0, 1.0, 0.0];
     let rows: Vec<f64> = spot.rows().collect();
     for pair in rows.windows(2) {
         let base = (bytes.len() / 32) as u32;
         for s in pair {
             let v = ((spot.front - s) / f64::from(WEAR_PIECE_LENGTH)) as f32;
             let y = deck_y(lot.road, *s) + WEAR_LIFT;
+            let normal = deck_normal(lot, *s);
             for (x, across) in [(spot.left, 0.0), (spot.left + ASPHALT_TILE, 1.0)] {
                 let u = (spot.piece as f32 + across) / WEAR_PIECES as f32;
-                push_textured(&mut bytes, lot.local(*s, x, y), up, [u, v]);
+                push_textured(&mut bytes, lot.local(*s, x, y), normal, [u, v]);
             }
         }
         // Back left, back right, front right, front left, as the deck.
@@ -689,7 +721,9 @@ fn push_flat_quad(
     corners: [[f32; 3]; 4],
     color: [f32; 3],
 ) {
-    push_quad(bytes, indices, corners, [0.0, 1.0, 0.0], color);
+    // Up out of its own plane: straight up on the level, tilted on a slope.
+    let normal = surface_normal(minus(corners[2], corners[0]), minus(corners[3], corners[1]));
+    push_quad(bytes, indices, corners, normal, color);
 }
 
 /// A quad of `color` with the normal `normal`, its corners in order around it.
@@ -1420,7 +1454,6 @@ pub(crate) fn ramp_geometry(
         }
     };
     let inner_rail = |t: f64| f64::from(lanes::ramp_inside(te(t)).1);
-    let up = [0.0, 1.0, 0.0];
     let lift = RAMP_LIFT;
 
     let mut deck = (Vec::new(), Vec::new());
@@ -1447,15 +1480,25 @@ pub(crate) fn ramp_geometry(
         rows.push((t, t));
     }
     let ts: Vec<f64> = rows.iter().map(|&(t, _)| t).collect();
+    // Up out of the deck where it is: tilted back as it climbs (or forward
+    // as it drops), level across it.
+    let centre = |t: f64| {
+        let p = lanes::ramp_point_on(crossing.kind, ramp, side, t.clamp(0.0, shape.length));
+        at(p.u, p.x, p.y)
+    };
     for &(t, look) in &rows {
         let p = lanes::ramp_point_on(crossing.kind, ramp, side, t);
         let right = p.right();
         let (left_edge, right_edge) = edges(look);
         let v = (t / f64::from(ROAD_MARKING_PERIOD)) as f32;
+        let normal = surface_normal(
+            minus(centre(t + 0.5), centre(t - 0.5)),
+            minus(at(p.u + right.x, p.x + right.y, p.y), at(p.u, p.x, p.y)),
+        );
         for edge in [left_edge, right_edge] {
             let (u, x) = (p.u + right.x * edge, p.x + right.y * edge);
             let tex = [(edge / f64::from(ROAD_WIDTH)) as f32 + 0.5, v];
-            push_textured(&mut deck.0, at(u, x, p.y + lift), up, tex);
+            push_textured(&mut deck.0, at(u, x, p.y + lift), normal, tex);
         }
     }
     for r in 0..rows.len() as u32 - 1 {
@@ -1954,6 +1997,120 @@ mod tests {
         // And its ends facing away along it.
         let ends = &vertices[64..];
         assert!(ends[0].1.z > 0.9 && ends[4].1.z < -0.9);
+    }
+
+    #[test]
+    fn a_surfaces_normal_is_straight_up_on_the_level_and_tilts_back_on_a_climb() {
+        // Level: exactly up, whichever way it runs.
+        for along in [[0.0, 0.0, -1.0], [3.0, 0.0, 1.0], [-1.0, 0.0, 0.2]] {
+            let across = [-along[2], 0.0, along[0]];
+            assert_eq!(surface_normal(along, across), [0.0, 1.0, 0.0]);
+            assert_eq!(
+                surface_normal(across, along),
+                [0.0, 1.0, 0.0],
+                "either order"
+            );
+        }
+        // Climbing along -Z at one in five: tilted back toward +Z by its grade.
+        let n = Vec3::from_array(surface_normal([0.0, 0.2, -1.0], [1.0, 0.0, 0.0]));
+        assert!((n.length() - 1.0).abs() < 1e-6);
+        assert!(n.z > 0.0 && n.y > 0.0);
+        assert!((n.z / n.y - 0.2).abs() < 1e-6, "{n}");
+    }
+
+    /// The vertices' positions and normals in a textured mesh's bytes.
+    fn textured_vertices(bytes: &[u8]) -> Vec<(Vec3, Vec3)> {
+        let f = |b: &[u8]| f32::from_ne_bytes(b.try_into().expect("4 bytes"));
+        bytes
+            .chunks_exact(32)
+            .map(|v| {
+                let at = |o: usize| {
+                    Vec3::new(f(&v[o..o + 4]), f(&v[o + 4..o + 8]), f(&v[o + 8..o + 12]))
+                };
+                (at(0), at(12))
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_deck_climbing_a_ramp_faces_back_along_its_grade_and_a_headlight_lights_it() {
+        let mut road = Road::new(SEED).on_ground(true);
+        road.extend_to(12_000.0, 0.5);
+        let c = *road
+            .crossings()
+            .find(|c| c.kind.above() && c.kind.has_exit() && c.kind != Kind::Ascent)
+            .expect("an exit up");
+        lanes::take_exit(&mut road, &c);
+        let t = road.taken().expect("taken");
+        road.extend_to(t.s + t.length + 100.0, 0.5);
+        let mut checked = 0;
+        let mut s = t.s - 30.0;
+        while s < t.s + t.length + 30.0 {
+            // A short lot, so its rows' grades are all about the grade at `s`.
+            let lot = Lot {
+                road: &road,
+                centre: s,
+                length: 1.0,
+            };
+            let slope = road.rise(s + 0.5) - road.rise(s - 0.5);
+            let forward = Road::forward(road.heading(s));
+            for (_, n) in textured_vertices(&deck_geometry(lot).0) {
+                if (road.rise(s + 1.0) - road.rise(s - 1.0)).abs() < 1e-5 {
+                    assert_eq!(n, Vec3::Y, "level at {s}");
+                } else {
+                    // Facing back down the climb, by about its grade.
+                    let tilt = (-n.dot(forward)).atan2(n.y).to_degrees();
+                    let grade = slope.atan().to_degrees();
+                    assert!(
+                        (tilt - grade).abs() < 2.0,
+                        "{tilt:.1} against {grade:.1} at {s}"
+                    );
+                }
+            }
+            let ahead_slope = road.rise(s + 8.5) - road.rise(s + 7.5);
+            if slope > 0.15 && (ahead_slope - slope).abs() < 0.01 {
+                // On a steady climb, a lamp 0.6 over the road lights it 8
+                // ahead: the road there faces it. (Straight up, it faced away:
+                // the road 8 ahead is above the lamp.)
+                let ahead = lot.local(s + 8.0, 0.0, deck_y(&road, s + 8.0));
+                let lamp = Vec3::from_array(lot.local(s, 0.0, deck_y(&road, s) + 0.6));
+                let n = Vec3::from_array(deck_normal(lot, s + 8.0));
+                assert!((lamp - Vec3::from_array(ahead)).dot(n) > 0.0, "at {s}");
+                assert!(
+                    (lamp - Vec3::from_array(ahead)).dot(Vec3::Y) < 0.0,
+                    "the road ahead is above the lamp"
+                );
+                checked += 1;
+            }
+            s += 1.5;
+        }
+        assert!(checked > 5, "only {checked} climbing lots");
+    }
+
+    #[test]
+    fn a_ramps_deck_faces_back_where_it_climbs_and_straight_up_where_it_is_level() {
+        let mut road = Road::new(SEED).on_ground(true);
+        road.extend_to(12_000.0, 0.5);
+        let c = *road
+            .crossings()
+            .find(|c| c.kind.above() && c.kind.has_exit() && c.kind != Kind::Ascent)
+            .expect("an exit up");
+        let lot = Lot {
+            road: &road,
+            centre: c.s,
+            length: 6.0,
+        };
+        let (deck, _) = ramp_geometry(lot, &c, Ramp::Exit, false);
+        let vertices = textured_vertices(&deck.0);
+        let tilted = vertices.iter().filter(|(_, n)| n.y < 0.995).count();
+        let level = vertices.iter().filter(|(_, n)| *n == Vec3::Y).count();
+        assert!(tilted > 40 && level > 20, "{tilted} tilted, {level} level");
+        // The steepest tilts by about the ramp's steepest grade.
+        let steepest = vertices
+            .iter()
+            .map(|(_, n)| n.y.acos().to_degrees())
+            .fold(0.0, f32::max);
+        assert!(steepest > 10.0 && steepest < 14.0, "{steepest:.1}°");
     }
 
     /// The lots of the first `count` slots of a road laid `length` along.
