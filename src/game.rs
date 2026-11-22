@@ -34,14 +34,14 @@ use stickshift_scene::{Scene, StreamingConfig};
 
 use crate::asset_root::asset_path;
 use crate::assets::{
-    color_layout, fit_transform, load_city_model, load_colour_map, load_model, load_painted_model,
-    load_recoloured_model, load_textured_mesh, pick_model, sign_fit, street_tree_leaf, wall_fit,
-    CellSwap, ColourMap, Model,
+    ambulance_fit, color_layout, fit_transform, load_city_model, load_colour_map, load_model,
+    load_painted_model, load_recoloured_model, load_textured_mesh, pick_model, sign_fit,
+    street_tree_leaf, wall_fit, CellSwap, ColourMap, Model,
 };
 use crate::city::{roadside, CityModel, CityModels};
 use crate::components::{
-    BuildingVariant, CarPaint, Chasing, Cop, GuardrailTag, Harmless, LotMesh, Obstacle, Rival,
-    RoadTag, StreamSlot, StreetlightTag, TrafficVariant, WallTag, WearTag, WindowLight,
+    Ambulance, BuildingVariant, CarPaint, Chasing, Cop, GuardrailTag, Harmless, LotMesh, Obstacle,
+    Rival, RoadTag, StreamSlot, StreetlightTag, TrafficVariant, WallTag, WearTag, WindowLight,
 };
 use crate::config;
 use crate::cops::{self, CopSettings, Follow, Outcome, Pursuit};
@@ -368,6 +368,24 @@ pub(crate) struct CarRunner {
     /// Whether every run begins with the rival on the player's tail, chasing
     /// it (`--road-rage`).
     pub(crate) rage_start: bool,
+    /// The spare lives the player holds: a crash with one spends it, plays
+    /// out, and puts the car back on the road ([`Self::revive`]).
+    pub(crate) lives: u32,
+    /// How many spare lives every run begins with (`--extra-life`).
+    pub(crate) start_lives: u32,
+    /// How much longer the car, revived by a spare life, flickers and passes
+    /// through the traffic, in seconds ([`config::REVIVE_SECONDS`]).
+    pub(crate) revived: f32,
+    /// How far up the spare life's sign is (`0` gone, `1` there): it stands
+    /// beside the score while the player holds one.
+    pub(crate) life_sign: f32,
+    /// The seconds of driving between one ambulance and the next
+    /// (`--ambulance-every`).
+    pub(crate) ambulance_every: f32,
+    /// The seconds of driving until the next ambulance comes, as the next
+    /// traffic car to spawn: counted across runs, whatever else is on the
+    /// road.
+    pub(crate) ambulance_due: f32,
     /// The cop or rival sent after the player as a run began, while it is on
     /// the road: the game spawned it, not the stream, so the game takes it off
     /// again.
@@ -626,6 +644,9 @@ pub(crate) struct Bonus {
     pub(crate) points: u32,
     /// Seconds since it was paid.
     pub(crate) age: f32,
+    /// Whether it was a spare life picked up from an ambulance instead
+    /// ([`CarRunner::lives`]): a heart rises in place of the points.
+    pub(crate) life: bool,
 }
 
 /// Light a wreck's steam (a low crash), black smoke (medium or high) and
@@ -1114,6 +1135,12 @@ impl CarRunner {
             chase_start: false,
             rage_sign: 0.0,
             rage_start: false,
+            lives: 0,
+            start_lives: 0,
+            revived: 0.0,
+            life_sign: 0.0,
+            ambulance_every: config::AMBULANCE_EVERY,
+            ambulance_due: config::AMBULANCE_EVERY,
             sent: None,
         }
     }
@@ -1157,6 +1184,36 @@ impl CarRunner {
     pub(crate) fn with_road_rage(mut self, rage: bool) -> Self {
         self.rage_start = rage;
         self
+    }
+
+    /// The same game with every run begun holding a spare life, if `spare`
+    /// (`--extra-life`): its first crash plays out and the car is put back
+    /// on the road ([`Self::revive`]).
+    pub(crate) fn with_extra_life(mut self, spare: bool) -> Self {
+        self.start_lives = u32::from(spare);
+        self.lives = self.start_lives;
+        self
+    }
+
+    /// The same game with an ambulance every `every` seconds of driving
+    /// (`--ambulance-every`), the first that far in.
+    pub(crate) fn with_ambulance_every(mut self, every: f32) -> Self {
+        self.ambulance_every = every;
+        self.ambulance_due = every;
+        self
+    }
+
+    /// Seconds of driving this session: what an ambulance's roof lamps flash
+    /// to.
+    pub(crate) fn session_seconds(&self) -> f32 {
+        self.session_time
+    }
+
+    /// Whether the player's car is drawn this frame: always, but while it has
+    /// just been revived, when it flickers on and off
+    /// ([`config::REVIVE_FLICKER`]).
+    pub(crate) fn player_shown(&self) -> bool {
+        self.revived <= 0.0 || ((self.revived / config::REVIVE_FLICKER) as u32).is_multiple_of(2)
     }
 
     /// The same game with a rival due every `every` seconds on average
@@ -2501,6 +2558,74 @@ impl CarRunner {
     /// The world is left frozen (the wreck stays where it came to rest) until the
     /// player hits the replay key; the HUD shows the final score on the
     /// game-over screen.
+    /// The crash has played out, or been skipped: with a spare life, the car
+    /// is put back on the road and the run goes on ([`Self::revive`]); without
+    /// one, the run is over.
+    fn crash_over(&mut self, ctx: &mut EngineCtx) {
+        if self.lives > 0 {
+            self.revive(ctx);
+        } else {
+            self.game_over();
+        }
+    }
+
+    /// Spend a spare life: the car, out of its wreck, is back on the road
+    /// where it came to rest, in the open lane nearest it, straight down the
+    /// road, at the run's speed, and the run goes on. Its score, its distance
+    /// and its speed are its own still; only the crash is undone.
+    ///
+    /// - The traffic the crash caught plays on by itself ([`Self::side_wrecks`]),
+    ///   and the car's own steam, smoke or fire dies down.
+    /// - The camera, left drifting (or run into the car), is straight back
+    ///   behind it, its lens whole.
+    /// - Any chase is over: the cops lose the car in the wreck, and the rival
+    ///   calms down.
+    /// - For [`config::REVIVE_SECONDS`] it flickers ([`Self::player_shown`])
+    ///   and the traffic passes through it, so it is not caught again in the
+    ///   wreck it came out of or by the next car along.
+    fn revive(&mut self, ctx: &mut EngineCtx) {
+        self.lives -= 1;
+        if let Some(mut wreck) = self.wreck.take() {
+            wreck.cars.retain(|car| car.who != Who::Player);
+            if !wreck.cars.is_empty() {
+                self.side_wrecks.push(wreck);
+            }
+        }
+        self.ram = None;
+        self.camera_drift = Vec3::ZERO;
+        self.lose_cops(ctx, false);
+        self.rage = None;
+
+        let lane = lanes::nearest_open(&self.road, self.s, self.car.offset);
+        self.car = CarState {
+            offset: Self::lane_x(lane),
+            ..CarState::default()
+        };
+        self.place_player(ctx);
+        let (at, forward) = (self.player_position(), Road::forward(self.camera_heading()));
+        let (position, target) = (
+            self.chase.desired_position(at, forward),
+            self.chase.desired_target(at),
+        );
+        let camera = ctx.camera_mut();
+        camera.set_position(position);
+        camera.set_target(target);
+
+        self.ignite_wreck(ctx, None);
+        self.start_engine(ctx);
+        self.slowing = None;
+        self.ramp_cap = f32::INFINITY;
+        self.bump_cooldown = 0.0;
+        self.boost = 0.0;
+        (self.brake, self.brake_lit) = (0.0, false);
+        self.stop_screech(ctx);
+        (self.pitch, self.pitch_rate) = (0.0, 0.0);
+        self.skid_held = 0.0;
+        self.revived = config::REVIVE_SECONDS;
+        self.state = GameState::Playing;
+        println!("revived by a spare life — {} left", self.lives);
+    }
+
     fn game_over(&mut self) {
         self.new_best = beats_best(self.score(), self.best_score());
         self.best = self.best.max(self.points);
@@ -2605,7 +2730,7 @@ impl CarRunner {
             chase.time += dt;
         }
         let Some(mut wreck) = self.wreck.take() else {
-            self.game_over();
+            self.crash_over(ctx);
             return;
         };
         wreck.step(&self.road, dt);
@@ -2671,7 +2796,7 @@ impl CarRunner {
         self.drive_ghosts(ctx, dt);
         self.drive_oncoming(ctx, dt);
         if over {
-            self.game_over();
+            self.crash_over(ctx);
         }
     }
 
@@ -2717,7 +2842,7 @@ impl CarRunner {
     /// [`config::CRACK_HOLD_SECONDS`], the game-over screen.
     fn ram_step(&mut self, ctx: &mut EngineCtx, dt: f32) {
         let Some(mut ram) = self.ram else {
-            self.game_over();
+            self.crash_over(ctx);
             return;
         };
         let forward = Road::forward(self.camera_heading());
@@ -2770,7 +2895,7 @@ impl CarRunner {
                 camera.set_target(chase.desired_target(at));
                 if seconds >= config::CRACK_HOLD_SECONDS {
                     self.ram = Some(ram);
-                    self.game_over();
+                    self.crash_over(ctx);
                     return;
                 }
             }
@@ -2927,6 +3052,8 @@ impl CarRunner {
         self.distance = 0.0;
         self.points = 0.0;
         self.doubled = false;
+        self.lives = self.start_lives;
+        self.revived = 0.0;
         self.bonuses.clear();
         self.threaded.clear();
         self.honked.clear();
@@ -2987,6 +3114,7 @@ impl CarRunner {
         player_speed: f32,
         priming: bool,
         due: &mut Option<Chaser>,
+        ambulance: &mut bool,
         cx: &mut stickshift_scene::SpawnCtx<'_>,
     ) -> (Entity, [Option<Extra>; 5]) {
         let s = lot as f64 * f64::from(interval);
@@ -3071,10 +3199,15 @@ impl CarRunner {
             // driver comes from the lot too, and spawns at its own place in
             // the lane.
             // A cop that is due comes as this car, if it spawns.
+            // The ambulance that is due comes as this car, if no cop or rival
+            // does.
+            let ambulance_here = *ambulance && !cop_here && !rival_here;
             let variant = if cop_here {
                 config::POLICE_CAR
             } else if rival_here {
                 config::RIVAL_CAR
+            } else if ambulance_here {
+                config::AMBULANCE_CAR
             } else {
                 civilian_for_slot(lot)
             };
@@ -3138,6 +3271,10 @@ impl CarRunner {
                 if rival_here {
                     let _ = cx.world.insert_one(obstacle, Rival);
                     *due = None;
+                }
+                if ambulance_here {
+                    let _ = cx.world.insert_one(obstacle, Ambulance::default());
+                    *ambulance = false;
                 }
                 cx.spawned(obstacle);
             }
@@ -3563,6 +3700,9 @@ impl CarRunner {
             None
         };
         let wanted = due;
+        // The ambulance, if it is due: whatever else is about.
+        let mut ambulance = !priming && self.ambulance_due <= 0.0;
+        let ambulance_wanted = ambulance;
         let (road, rng, prepared, live, next_lot, city) = (
             &self.road,
             &mut self.rng,
@@ -3578,8 +3718,18 @@ impl CarRunner {
                 };
                 debug_assert_eq!(meshes.lot, *next_lot, "lot meshes are built in order");
                 let (deck, extras) = Self::spawn_lot(
-                    *next_lot, road, city, &halves, &meshes, rng, interval, speed, priming,
-                    &mut due, cx,
+                    *next_lot,
+                    road,
+                    city,
+                    &halves,
+                    &meshes,
+                    rng,
+                    interval,
+                    speed,
+                    priming,
+                    &mut due,
+                    &mut ambulance,
+                    cx,
                 );
                 live.push_back(LotMeshes {
                     entity: Some(deck),
@@ -3590,6 +3740,10 @@ impl CarRunner {
             }
         });
 
+        // The ambulance came: the next is as long again.
+        if ambulance_wanted && !ambulance {
+            self.ambulance_due = self.ambulance_every;
+        }
         // The cop or rival came: the next is a gap away.
         let salt = self.seed ^ self.next_lot as u64;
         match (wanted, due) {
@@ -4011,12 +4165,17 @@ impl CarRunner {
             rails.right - self.car.offset - mine,
         );
 
-        // A car passed this close honks, once while it is beside the car.
+        // A car passed this close honks, once while it is beside the car; an
+        // ambulance instead hands the player a spare life.
         self.honked
             .retain(|car| beside_now.contains(&Beside::Car(*car)));
         for car in honk {
             self.honked.push(car);
-            self.play_variant(ctx, |sounds| &sounds.horns, config::HORN_VOLUME);
+            if ctx.world().get::<&Ambulance>(car).is_ok() {
+                self.pick_up_life(ctx, car);
+            } else {
+                self.play_variant(ctx, |sounds| &sounds.horns, config::HORN_VOLUME);
+            }
         }
 
         // Forget the pairs that have fallen behind.
@@ -4104,6 +4263,30 @@ impl CarRunner {
         self.side_wrecks = wrecks;
     }
 
+    /// The ambulance `car` has been passed close: it hands the player its
+    /// spare life, if it still has it and the player holds none (one is all
+    /// the player can carry), and a heart rises over the car. Otherwise
+    /// nothing happens.
+    fn pick_up_life(&mut self, ctx: &mut EngineCtx, car: Entity) {
+        if self.lives > 0 {
+            return;
+        }
+        let Ok(mut ambulance) = ctx.world_mut().get::<&mut Ambulance>(car) else {
+            return;
+        };
+        if ambulance.given {
+            return;
+        }
+        ambulance.given = true;
+        self.lives = 1;
+        self.bonuses.push(Bonus {
+            points: 0,
+            age: 0.0,
+            life: true,
+        });
+        println!("picked up a spare life from the ambulance");
+    }
+
     /// Pay a bonus of `base` points at the start's speed, as a near miss is:
     /// scaled up with the run's speed and doubled while Up is held, shown on a
     /// sign over the car. Returns the points paid.
@@ -4115,7 +4298,11 @@ impl CarRunner {
         };
         let points = (base * self.run_speed() / config::SPEED * rate).round() as u32;
         self.points += f64::from(points);
-        self.bonuses.push(Bonus { points, age: 0.0 });
+        self.bonuses.push(Bonus {
+            points,
+            age: 0.0,
+            life: false,
+        });
         points
     }
 
@@ -4264,12 +4451,14 @@ impl CarRunner {
                 self.pursuit = Some(chase);
                 match outcome {
                     Outcome::Escaped => self.lose_cops(ctx, true),
-                    Outcome::Caught => {
+                    // A car just revived passes through the cop too.
+                    Outcome::Caught if self.revived <= 0.0 => {
                         if let Some(cop) = self.caught_by(ctx) {
                             self.pit(ctx, cop);
                             return true;
                         }
                     }
+                    Outcome::Caught => {}
                     Outcome::Chasing => {}
                 }
             }
@@ -5429,6 +5618,14 @@ impl Game for CarRunner {
                 size: config::RIVAL_ATLAS_CELL,
             },
         ));
+        // And the ambulance, after it.
+        debug_assert_eq!(self.traffic_cars.len(), config::AMBULANCE_CAR);
+        self.traffic_cars.push(load_model(
+            &mut cache,
+            renderer,
+            &asset_path(config::AMBULANCE_ASSET),
+            ambulance_fit,
+        ));
 
         // The city: every model of every kit, at the kits' one scale, base at
         // the model origin so the spawn transform drops it onto the ground,
@@ -5600,6 +5797,13 @@ impl Game for CarRunner {
             (dt / config::HUD_CHASE_OUT, 0.0)
         };
         self.rage_sign += (toward - self.rage_sign).clamp(-rate, rate);
+        // And the spare life's sign while the player holds one.
+        let (rate, toward) = if self.lives > 0 {
+            (dt / config::HUD_LIFE_IN, 1.0)
+        } else {
+            (dt / config::HUD_LIFE_OUT, 0.0)
+        };
+        self.life_sign += (toward - self.life_sign).clamp(-rate, rate);
 
         // The near-miss bonuses over the car rise and fade on their own clock.
         self.age_bonuses(dt);
@@ -5615,7 +5819,7 @@ impl Game for CarRunner {
                         self.crack_lens(ctx);
                     }
                 }
-                self.game_over();
+                self.crash_over(ctx);
             } else if self.ram.is_some() {
                 self.ram_step(ctx, dt);
             } else {
@@ -5644,6 +5848,8 @@ impl Game for CarRunner {
         self.run_time += dt;
         self.cop_due -= dt;
         self.rival_due -= dt;
+        self.revived = (self.revived - dt).max(0.0);
+        self.ambulance_due -= dt;
         self.ease_off(dt);
         // The time of day and the curves' ramp move with driving time only, so
         // they stand still while the run is frozen and carry on across a crash
@@ -5753,7 +5959,12 @@ impl Game for CarRunner {
         // Nothing follows: the score needs no stdout milestone, because
         // the HUD draws it live on screen every frame.
         self.bump_cooldown = (self.bump_cooldown - dt).max(0.0);
-        let touches = self.touches(ctx, speed);
+        // A car just revived by a spare life passes through the traffic.
+        let touches = if self.revived > 0.0 {
+            Vec::new()
+        } else {
+            self.touches(ctx, speed)
+        };
         let rail = step.scraping;
         let hardest = touches
             .iter()
@@ -5774,8 +5985,8 @@ impl Game for CarRunner {
         }
         if rail.is_some() || !touches.is_empty() {
             self.bump(ctx, speed, rail, &touches);
-        } else {
-            // Only a clean pass counts as a near miss.
+        } else if self.revived <= 0.0 {
+            // Only a clean pass counts as a near miss: not one through a car.
             self.near_misses(ctx);
         }
 
@@ -5840,6 +6051,9 @@ impl Game for CarRunner {
         sample.set("score", self.score());
         sample.set("cops_chasing", u8::from(self.pursuit.is_some()));
         sample.set("rival_chasing", u8::from(self.rage.is_some()));
+        sample.set("lives", self.lives);
+        sample.set("revived", format!("{:.2}", self.revived));
+        sample.set("ambulance_due", format!("{:.1}", self.ambulance_due));
         sample.set("time_of_day", format!("{phase:?}"));
         sample.set("night", format!("{:.2}", self.look().night));
     }
@@ -5856,6 +6070,8 @@ impl Game for CarRunner {
         info.set("rival_every", self.rival_every);
         info.set("chase", self.chase_start);
         info.set("road_rage", self.rage_start);
+        info.set("extra_life", self.start_lives > 0);
+        info.set("ambulance_every", self.ambulance_every);
         info.set("start_speed", self.current_speed());
     }
 }
@@ -8213,8 +8429,12 @@ mod tests {
                     .parts
                     .iter()
                     .all(|p| !matches!(p.glow, Glow::Beacon(_)) || p.corner.is_none()));
+            } else if i == config::AMBULANCE_CAR {
+                // The ambulance's roof lamps, red and white, which flash always.
+                let all = [Beacon::Red, Beacon::White];
+                assert_eq!(beacons, HashSet::from(all), "the ambulance's lamps");
             } else {
-                assert!(beacons.is_empty(), "{}", config::TRAFFIC_CAR_ASSETS[i]);
+                assert!(beacons.is_empty(), "car {i}");
             }
         }
     }
@@ -8919,11 +9139,20 @@ mod tests {
     fn the_crash_test_matches_the_cars_bodies() {
         let (mut game, _h) = started();
 
-        // Every car is fitted to the same length, and is narrower than it is long.
-        for model in std::iter::once(&game.player_car).chain(&game.traffic_cars) {
+        // Every car is fitted to the same length (the ambulance, a van, to
+        // its own), and is narrower than it is long.
+        for (i, model) in std::iter::once(&game.player_car)
+            .chain(&game.traffic_cars)
+            .enumerate()
+        {
             let half = model.footprint;
+            let length = if i == config::AMBULANCE_CAR + 1 {
+                config::AMBULANCE_LEN
+            } else {
+                config::CAR_LEN
+            };
             assert!(
-                (half.y - config::CAR_LEN / 2.0).abs() < 1e-3,
+                (half.y - length / 2.0).abs() < 1e-3,
                 "half length {}",
                 half.y
             );
@@ -9718,6 +9947,183 @@ mod tests {
         );
         h.run(&mut game, 60);
         assert!(reach(&game) < face - 0.1, "let go, it comes off the rail");
+    }
+
+    /// A minute into the run, the road clear, steer hard right into the
+    /// guardrail: the crash begins.
+    fn crash_into_the_rail(game: &mut CarRunner, h: &mut Headless) {
+        game.run_time = 60.0;
+        clear_traffic(game, h);
+        h.input_mut().press_key(Key::Right);
+        for _ in 0..600 {
+            h.run(game, 1);
+            if game.state != GameState::Playing {
+                break;
+            }
+        }
+        h.input_mut().release_key(Key::Right);
+        assert_eq!(game.state, GameState::Crashing, "into the rail");
+    }
+
+    /// Play a crash out, however it ends. Returns how many frames it took.
+    fn play_out(game: &mut CarRunner, h: &mut Headless) -> usize {
+        let mut frames = 0;
+        while game.state == GameState::Crashing {
+            h.run(game, 1);
+            frames += 1;
+            assert!(frames < 1000, "the crash plays out");
+        }
+        frames
+    }
+
+    /// Put one slow traffic car just `ahead` of the player in its own lane.
+    fn one_car_in_its_lane(game: &CarRunner, h: &Headless, ahead: f64) -> Entity {
+        let (car, _) = one_car(game, h, ahead, 1.0);
+        let mut driver = h.world().get::<&mut Driver>(car).expect("a traffic car");
+        driver.lane = (0..config::LANES)
+            .min_by(|a, b| {
+                let off = |lane: usize| (CarRunner::lane_x(lane) - game.car.offset).abs();
+                off(*a).total_cmp(&off(*b))
+            })
+            .expect("lanes");
+        driver.car.offset = game.car.offset;
+        car
+    }
+
+    #[test]
+    fn a_spare_life_plays_the_crash_out_then_puts_the_car_back_on_the_road() {
+        let (mut game, mut h) = start(CarRunner::new().with_extra_life(true));
+        assert_eq!(game.lives, 1, "a run begins holding it");
+        crash_into_the_rail(&mut game, &mut h);
+        assert_eq!(game.lives, 1, "held while the crash plays out");
+        let (score, distance, run_time) = (game.score(), game.distance, game.run_time);
+
+        // The crash is seen, as ever, and then the car is back on the road.
+        let frames = play_out(&mut game, &mut h);
+        assert!(
+            frames as f32 * stickshift_core::FIXED_DT > 0.5,
+            "the crash is seen: {frames} frames"
+        );
+        assert_eq!(game.state, GameState::Playing, "revived, the run goes on");
+        assert_eq!(game.lives, 0, "the life spent");
+        assert!(game.wreck.is_none() && game.ram.is_none());
+        assert!(
+            game.score() >= score && game.distance >= distance && game.run_time >= run_time,
+            "the run's own still"
+        );
+        let lanes: Vec<f32> = (0..config::LANES).map(CarRunner::lane_x).collect();
+        assert!(
+            lanes.iter().any(|x| (x - game.car.offset).abs() < 1e-4),
+            "in a lane: {}",
+            game.car.offset
+        );
+        assert_eq!(game.car.heading, 0.0, "straight down the road");
+        assert_eq!(game.revived, config::REVIVE_SECONDS);
+
+        // It flickers for a while, and then it is just a car again.
+        let mut shown = Vec::new();
+        while game.revived > 0.0 {
+            h.run(&mut game, 1);
+            shown.push(game.player_shown());
+        }
+        assert!(
+            shown.iter().any(|s| *s) && shown.iter().any(|s| !*s),
+            "it flickers"
+        );
+        assert!(game.player_shown(), "and then stays");
+        h.run(&mut game, 30);
+        assert_eq!(game.state, GameState::Playing, "and drives on");
+
+        // A crash with no life left ends the run.
+        crash_into_the_rail(&mut game, &mut h);
+        play_out(&mut game, &mut h);
+        assert_eq!(game.state, GameState::GameOver);
+
+        // The next run holds a spare life again.
+        h.input_mut().press_key(Key::Space);
+        h.run(&mut game, 1);
+        h.input_mut().release_key(Key::Space);
+        assert_eq!(game.state, GameState::Playing);
+        assert_eq!(game.lives, 1, "a fresh run, a fresh life");
+    }
+
+    #[test]
+    fn without_a_spare_life_a_crash_ends_the_run_as_ever() {
+        let (mut game, mut h) = started();
+        assert_eq!(game.lives, 0);
+        crash_into_the_rail(&mut game, &mut h);
+        play_out(&mut game, &mut h);
+        assert_eq!(game.state, GameState::GameOver);
+    }
+
+    #[test]
+    fn skipping_the_crash_with_a_spare_life_revives_the_car_at_once() {
+        let (mut game, mut h) = start(CarRunner::new().with_extra_life(true));
+        crash_into_the_rail(&mut game, &mut h);
+        h.run(&mut game, 5);
+        h.input_mut().press_key(Key::Space);
+        h.run(&mut game, 1);
+        h.input_mut().release_key(Key::Space);
+        assert_eq!(game.state, GameState::Playing, "skipped to the revive");
+        assert_eq!(game.lives, 0);
+    }
+
+    #[test]
+    fn just_revived_the_car_passes_through_the_traffic_and_then_it_does_not() {
+        let (mut game, mut h) = start(CarRunner::new().with_extra_life(true));
+        crash_into_the_rail(&mut game, &mut h);
+        play_out(&mut game, &mut h);
+        assert!(game.revived > 0.0);
+
+        // A slow car just ahead in its lane: it drives through it, untouched,
+        // and no near miss is paid for it.
+        let car = one_car_in_its_lane(&game, &h, 3.0);
+        let (points, bonuses) = (game.points, game.bonuses.len());
+        for _ in 0..30 {
+            h.run(&mut game, 1);
+            assert_eq!(game.state, GameState::Playing, "through the car");
+        }
+        assert!(driver_of(&h, car).s < game.s, "and past it");
+        assert_eq!(game.bonuses.len(), bonuses, "no near miss through a car");
+        assert!(game.points > points);
+
+        // Once it has stopped flickering, the traffic is solid again.
+        while game.revived > 0.0 {
+            h.run(&mut game, 1);
+        }
+        one_car_in_its_lane(&game, &h, 3.0);
+        for _ in 0..60 {
+            h.run(&mut game, 1);
+            if game.state != GameState::Playing {
+                break;
+            }
+        }
+        assert_eq!(game.state, GameState::Crashing, "into the car");
+        play_out(&mut game, &mut h);
+        assert_eq!(game.state, GameState::GameOver, "with no life left");
+    }
+
+    #[test]
+    fn a_revived_car_is_drawn_only_while_it_is_shown() {
+        let (mut game, mut h) = start(CarRunner::new().with_extra_life(true));
+        crash_into_the_rail(&mut game, &mut h);
+        play_out(&mut game, &mut h);
+        let meshes: HashSet<MeshHandle> = game.player_car.parts.iter().map(|p| p.mesh).collect();
+        let (mut on, mut off) = (0, 0);
+        while game.revived > 0.0 {
+            let seen = h.renderer().draw_count();
+            h.run(&mut game, 1);
+            let drawn = h.renderer().draws()[seen..]
+                .iter()
+                .any(|d| meshes.contains(&d.mesh));
+            assert_eq!(drawn, game.player_shown(), "drawn as it is shown");
+            if drawn {
+                on += 1;
+            } else {
+                off += 1;
+            }
+        }
+        assert!(on > 0 && off > 0, "{on} frames shown, {off} hidden");
     }
 
     #[test]
@@ -10872,6 +11278,128 @@ mod tests {
             0,
             "a lane away, no honk"
         );
+    }
+
+    /// Bring an ambulance on, the road kept clear meanwhile: due now, it comes
+    /// as the next traffic car to spawn. Returns it (not one of those `known`
+    /// already).
+    fn an_ambulance(game: &mut CarRunner, h: &mut Headless, known: &[Entity]) -> Entity {
+        game.ambulance_due = 0.0;
+        for _ in 0..1200 {
+            clear_traffic(game, h);
+            h.run(game, 1);
+            let found = h
+                .world()
+                .query::<&Ambulance>()
+                .iter()
+                .map(|(e, _)| e)
+                .find(|e| !known.contains(e));
+            if let Some(entity) = found {
+                return entity;
+            }
+        }
+        panic!("no ambulance came");
+    }
+
+    /// Pass `ambulance` as close as a car would honk at: it slow in the right
+    /// lane a little ahead, the player's car just clear of its side, the rest
+    /// of the road clear. Returns whether a heart rose over the car.
+    fn pass_close(game: &mut CarRunner, h: &mut Headless, ambulance: Entity) -> bool {
+        clear_traffic(game, h);
+        let half = game.traffic_cars[config::AMBULANCE_CAR].footprint;
+        {
+            let mut driver = h
+                .world()
+                .get::<&mut Driver>(ambulance)
+                .expect("on the road");
+            driver.s = game.s + 5.0;
+            driver.lane = 2;
+            driver.keep_lane(60.0);
+            driver.bias = 0.0;
+            driver.car = CarState {
+                offset: CarRunner::lane_x(2),
+                ..CarState::default()
+            };
+            driver.speed = 0.4 * game.run_speed();
+            driver.share = 0.4;
+        }
+        game.car.offset = CarRunner::lane_x(2) - half.x - game.player_car.footprint.x - 0.3;
+        let mut heart = false;
+        for _ in 0..90 {
+            h.run(game, 1);
+            assert_eq!(game.state, GameState::Playing, "a clean pass");
+            heart |= game.bonuses.iter().any(|b| b.life);
+        }
+        heart
+    }
+
+    #[test]
+    fn passing_an_ambulance_close_hands_over_a_spare_life_once_if_none_is_held() {
+        let (mut game, mut h) = started();
+        let ambulance = an_ambulance(&mut game, &mut h, &[]);
+        let variant = h
+            .world()
+            .get::<&TrafficVariant>(ambulance)
+            .expect("a car")
+            .0;
+        assert_eq!(variant, config::AMBULANCE_CAR, "drawn as the ambulance");
+        let horns = sounds_of(&game).horns;
+
+        // Passed close, holding none: it hands over its spare life, and a heart
+        // rises over the car. It does not honk.
+        assert_eq!(game.lives, 0);
+        let heart = pass_close(&mut game, &mut h, ambulance);
+        assert_eq!(game.lives, 1, "a spare life picked up");
+        assert!(h.world().get::<&Ambulance>(ambulance).expect("it").given);
+        assert!(heart, "a heart over the car");
+        assert_eq!(plays_of_any(&h, &horns), 0, "no honk from it");
+
+        // The same ambulance again, the life spent meanwhile: it has none left.
+        game.lives = 0;
+        assert!(!pass_close(&mut game, &mut h, ambulance));
+        assert_eq!(game.lives, 0, "one each");
+
+        // Another, holding one already: nothing happens, and it keeps its own.
+        game.lives = 1;
+        let other = an_ambulance(&mut game, &mut h, &[ambulance]);
+        assert!(!pass_close(&mut game, &mut h, other));
+        assert_eq!(game.lives, 1, "one is all the player can carry");
+        assert!(!h.world().get::<&Ambulance>(other).expect("it").given);
+        assert_eq!(plays_of_any(&h, &horns), 0, "and no honk");
+    }
+
+    #[test]
+    fn an_ambulance_comes_every_so_often_and_its_clock_runs_on_across_runs() {
+        let every = 6.0;
+        let (mut game, mut h) = start(CarRunner::new().with_ambulance_every(every));
+        assert_eq!(game.ambulance_due, every);
+        // Along a clear road for half a minute, ambulances keep coming, each
+        // the next car to spawn once its time is up.
+        let mut seen: HashSet<Entity> = HashSet::new();
+        let mut came = Vec::new();
+        for frame in 0..(30.0 / stickshift_core::FIXED_DT) as u32 {
+            let due = game.ambulance_due;
+            clear_traffic(&game, &h);
+            h.run(&mut game, 1);
+            for (entity, _) in h.world().query::<&Ambulance>().iter() {
+                if seen.insert(entity) {
+                    came.push(frame as f32 * stickshift_core::FIXED_DT);
+                    assert!(due <= stickshift_core::FIXED_DT, "only once due: {due}");
+                    assert!(game.ambulance_due > every - 0.1, "the next as long again");
+                }
+            }
+        }
+        assert!(came.len() >= 3, "came at {came:?}");
+        for pair in came.windows(2) {
+            assert!(pair[1] - pair[0] >= every - 0.1, "came at {came:?}");
+        }
+        // And a new run does not set its clock back.
+        game.state = GameState::GameOver;
+        let due = game.ambulance_due;
+        h.input_mut().press_key(Key::Space);
+        h.run(&mut game, 1);
+        h.input_mut().release_key(Key::Space);
+        assert!((game.ambulance_due - (due - stickshift_core::FIXED_DT)).abs() < 0.05);
     }
 
     #[test]
