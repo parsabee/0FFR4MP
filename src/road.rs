@@ -354,6 +354,9 @@ fn direction(theta: f64) -> DVec2 {
 #[derive(Debug, Clone)]
 pub(crate) struct Road {
     /// Seed for the curves.
+    /// The districts the city along it runs through ([`crate::city`]),
+    /// from its seed.
+    districts: crate::city::Districts,
     seed: u64,
     /// The pieces still in use, in order along the road.
     pieces: VecDeque<Piece>,
@@ -442,6 +445,7 @@ impl Road {
             two_way: VecDeque::new(),
             level: 2,
             narrows: VecDeque::new(),
+            districts: crate::city::Districts::new(seed),
             base: 0.0,
             first_side: None,
             first_kind: None,
@@ -510,6 +514,16 @@ impl Road {
 
     /// Carry the road through a floating-origin rebase that moved the world by
     /// `offset`.
+    /// The districts the city along it runs through ([`crate::city`]).
+    pub(crate) fn districts(&self) -> &crate::city::Districts {
+        &self.districts
+    }
+
+    /// The seed it was laid from.
+    pub(crate) fn seed(&self) -> u64 {
+        self.seed
+    }
+
     pub(crate) fn rebase(&mut self, offset: Vec3) {
         self.shift += offset.as_dvec3();
     }

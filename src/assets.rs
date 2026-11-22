@@ -10,7 +10,7 @@
 //! files). This module holds the two load paths — [`load_model`] for a
 //! multi-part model whose primitives may or may not carry a texture, and
 //! [`load_textured_mesh`] for a single always-textured mesh — plus the *fit*
-//! functions ([`fit_transform`], [`building_fit`]) that turn a model's authored
+//! functions ([`fit_transform`], [`city_fit`]) that turn a model's authored
 //! bounds into a placement transform, and the small helpers the render pass
 //! ([`crate::render`]) uses to compose and pick among loaded parts.
 
@@ -23,14 +23,16 @@ use stickshift_render_api::{
 };
 
 use crate::config::{
-    Paint, BUILDING_FOOTPRINT, CAR_BOTTOM, CAR_LEN, CAR_YAW, CLEARCOAT_MATERIALS,
-    CORNER_LAMP_SHARE, GLOW_MATERIALS, PAINTS, SIGN_SCALE, TAIL_LENS_COLOR, WALL_LENGTH,
+    Paint, CAR_BOTTOM, CAR_LEN, CAR_YAW, CITY_KIT_SCALE, CLEARCOAT_MATERIALS, CORNER_LAMP_SHARE,
+    GLASS_BLUE_MIN, GLASS_BLUE_OVER_RED, GLOW_MATERIALS, PAINTS, SIGN_SCALE, TAIL_LENS_COLOR,
+    WALL_LENGTH,
 };
 use crate::cops::Beacon;
 use crate::vehicle::Side;
 
 /// What a model part glows as after dark, picked from the name of its material
-/// ([`GLOW_MATERIALS`]).
+/// ([`GLOW_MATERIALS`]), or for a City Kit building's glass, its colour
+/// ([`is_glass`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Glow {
     /// Never glows: bodywork, glass, walls, roofs.
@@ -141,7 +143,7 @@ impl Model {
 /// exactly once; each mesh's decoded base-color image is uploaded here via
 /// `create_texture` (the cache uploads meshes, not textures). `fit` computes the
 /// model→world fit transform from the scene bounds ([`fit_transform`] for cars,
-/// [`building_fit`] for buildings); each part's stored matrix is
+/// [`city_fit`] for the city); each part's stored matrix is
 /// `fit × node.world` (kept whole, so a sheared glTF hierarchy stays exact) and
 /// the render pass only composes it with the entity's placement. Each part's
 /// material name decides its [`Glow`], and the headlamp parts' geometry places
@@ -167,7 +169,7 @@ pub(crate) fn load_painted_model(
     fit: fn(&stickshift_assets::SceneAsset) -> Transform,
     paint: Option<Paint>,
 ) -> Model {
-    load_model_with(cache, renderer, path, fit, paint, None)
+    load_model_with(cache, renderer, path, fit, paint, None, None)
 }
 
 /// Two cells of a colour atlas to swap, as (column, row), and the side of a
@@ -192,7 +194,93 @@ pub(crate) fn load_recoloured_model(
     fit: fn(&stickshift_assets::SceneAsset) -> Transform,
     swap: CellSwap,
 ) -> Model {
-    load_model_with(cache, renderer, path, fit, None, Some(swap))
+    load_model_with(cache, renderer, path, fit, None, Some(swap), None)
+}
+
+/// One of the city's models (see [`crate::city`]), at [`CITY_KIT_SCALE`] times
+/// `scale` ([`city_fit`]), drawn with its kit's colour map `colours` in place
+/// of the 1-pixel placeholder the file carries (so the map is decoded once for
+/// the kit, not once a model), its glass split off to glow at night if it has
+/// `windows`: its triangles that sample the colour map's light blue
+/// ([`is_glass`]), drawn as a part of their own that glows as
+/// [`Glow::Window`]. The City Kit models give their glass no material of its
+/// own, so it is found by colour.
+pub(crate) fn load_city_model(
+    cache: &mut AssetCache,
+    renderer: &mut dyn Renderer,
+    path: &str,
+    scale: f32,
+    windows: bool,
+    colours: &ColourMap,
+) -> Model {
+    let city = Some((colours, windows));
+    let mut model = load_model_with(cache, renderer, path, city_fit, None, None, city);
+    if scale != 1.0 {
+        // A prop drawn bigger or smaller than its kit.
+        let resize = Mat4::from_scale(Vec3::splat(scale));
+        for part in &mut model.parts {
+            part.local = resize * part.local;
+        }
+        model.footprint *= scale;
+        model.half_height *= scale;
+    }
+    model
+}
+
+/// A City Kit's colour map: its pixels, to find its models' glass by
+/// ([`is_glass`]), and its uploaded texture, which its models draw with.
+#[derive(Debug, Clone)]
+pub(crate) struct ColourMap {
+    /// Its width and height in pixels.
+    pub(crate) size: (u32, u32),
+    /// Its pixels, RGBA, row by row from the top.
+    pub(crate) rgba8: Vec<u8>,
+    /// Its texture.
+    pub(crate) texture: TextureHandle,
+}
+
+/// Load a colour map carried on a quad ([`load_textured_mesh`]'s assets),
+/// keeping its pixels as well as its texture.
+pub(crate) fn load_colour_map(
+    cache: &mut AssetCache,
+    renderer: &mut dyn Renderer,
+    path: &str,
+) -> ColourMap {
+    let (_, texture) = load_textured_mesh(cache, renderer, path);
+    let asset = cache
+        .load(renderer, path)
+        .unwrap_or_else(|e| panic!("import colour map {path}: {e}"));
+    let image = asset.scene.meshes[0]
+        .base_color
+        .as_ref()
+        .expect("a colour map's quad carries it");
+    ColourMap {
+        size: (image.width, image.height),
+        rgba8: image.rgba8.clone(),
+        texture,
+    }
+}
+
+/// Whether a colour-map texel `rgb` is a City Kit model's glass: its light
+/// blue, blue well over red ([`GLASS_BLUE_OVER_RED`]) and bright
+/// ([`GLASS_BLUE_MIN`]).
+pub(crate) fn is_glass(rgb: [u8; 3]) -> bool {
+    i32::from(rgb[2]) - i32::from(rgb[0]) > GLASS_BLUE_OVER_RED && rgb[2] > GLASS_BLUE_MIN
+}
+
+impl Model {
+    /// The same model in another colour map, `texture` (one of its kit's
+    /// colourways): every textured part drawn with it instead, its meshes
+    /// shared.
+    pub(crate) fn in_colourway(&self, texture: TextureHandle) -> Model {
+        let mut model = self.clone();
+        for part in &mut model.parts {
+            if part.texture.is_some() {
+                part.texture = Some(texture);
+            }
+        }
+        model
+    }
 }
 
 /// `rgba8`, an image `width` pixels wide, with the pixels of `swap`'s two
@@ -215,7 +303,10 @@ pub(crate) fn swap_cells(rgba8: &mut [u8], width: u32, swap: CellSwap) {
 }
 
 /// [`load_painted_model`], its textures' colour atlas cells swapped as
-/// `swap` says, if it says.
+/// `swap` says, if it says. A City Kit model's (`city`: its kit's colour map,
+/// and whether it has windows) draws with its kit's colour map instead of
+/// the placeholder it carries, its glass split off to glow as windows if it
+/// has them ([`load_city_model`]).
 fn load_model_with(
     cache: &mut AssetCache,
     renderer: &mut dyn Renderer,
@@ -223,6 +314,7 @@ fn load_model_with(
     fit: fn(&stickshift_assets::SceneAsset) -> Transform,
     paint: Option<Paint>,
     swap: Option<CellSwap>,
+    city: Option<(&ColourMap, bool)>,
 ) -> Model {
     let asset = cache
         .load(renderer, path)
@@ -260,6 +352,9 @@ fn load_model_with(
         // pipeline can sample it. A mesh with no texture stays `None` and is
         // drawn on the untextured pipeline.
         let texture = mesh.base_color.as_ref().map(|tex| {
+            if let Some((colours, _)) = city {
+                return colours.texture;
+            }
             let swapped = swap.map(|swap| {
                 let mut rgba8 = tex.rgba8.clone();
                 swap_cells(&mut rgba8, tex.width, swap);
@@ -275,6 +370,14 @@ fn load_model_with(
 
         let pieces = if matches!(glow, Glow::Headlamp | Glow::TailLight) {
             lamp_pieces(&mesh.indices, &points)
+        } else if let (Some((colours, true)), true) = (city, texture.is_some()) {
+            glass_pieces(
+                &mesh.indices,
+                &mesh.vertices,
+                &mesh.layout,
+                colours,
+                &points,
+            )
         } else {
             vec![LampPiece::whole(&points)]
         };
@@ -306,6 +409,8 @@ fn load_model_with(
             // behind every car, and white rear lamps would read as tail lights.
             let glow = if glow == Glow::Headlamp && piece.rear {
                 Glow::None
+            } else if piece.glass {
+                Glow::Window
             } else {
                 glow
             };
@@ -383,6 +488,8 @@ struct LampPiece {
     indices: Option<Vec<u32>>,
     /// Whether any of it is at the back half of the car.
     rear: bool,
+    /// Whether it is a City Kit model's glass ([`glass_pieces`]).
+    glass: bool,
 }
 
 impl LampPiece {
@@ -392,8 +499,80 @@ impl LampPiece {
             corner: None,
             indices: None,
             rear: points.iter().any(|p| p.z > 0.0),
+            glass: false,
         }
     }
+}
+
+/// Split a textured mesh (its triangle `indices`, its `vertices` laid out as
+/// `layout`, its colour map `texture`, its fitted vertex `points`) into its
+/// glass and the rest, by the texel under each triangle's middle
+/// ([`is_glass`]). A mesh that is all one or the other stays whole.
+fn glass_pieces(
+    indices: &[u32],
+    vertices: &[u8],
+    layout: &VertexLayout,
+    texture: &ColourMap,
+    points: &[Vec3],
+) -> Vec<LampPiece> {
+    let Some(uv) = layout
+        .attributes
+        .iter()
+        .find(|a| a.format == VertexFormat::Float32x2)
+    else {
+        return vec![LampPiece::whole(points)];
+    };
+    let (stride, offset) = (layout.stride as usize, uv.offset as usize);
+    let read = |i: u32| -> Option<[f32; 2]> {
+        let at = i as usize * stride + offset;
+        let bytes = vertices.get(at..at + 8)?;
+        Some([
+            f32::from_le_bytes(bytes[0..4].try_into().ok()?),
+            f32::from_le_bytes(bytes[4..8].try_into().ok()?),
+        ])
+    };
+    let (width, height) = (texture.size.0 as usize, texture.size.1 as usize);
+    let texel = |[u, v]: [f32; 2]| -> [u8; 3] {
+        let x = ((u.fract() + 1.0).fract() * width as f32) as usize;
+        let y = ((v.fract() + 1.0).fract() * height as f32) as usize;
+        let at = 4 * (y.min(height - 1) * width + x.min(width - 1));
+        [
+            texture.rgba8[at],
+            texture.rgba8[at + 1],
+            texture.rgba8[at + 2],
+        ]
+    };
+    let (mut pane, mut rest) = (Vec::new(), Vec::new());
+    for triangle in indices.chunks_exact(3) {
+        let corners: Option<Vec<[f32; 2]>> = triangle.iter().map(|&i| read(i)).collect();
+        let Some(corners) = corners else {
+            return vec![LampPiece::whole(points)];
+        };
+        let middle = [
+            (corners[0][0] + corners[1][0] + corners[2][0]) / 3.0,
+            (corners[0][1] + corners[1][1] + corners[2][1]) / 3.0,
+        ];
+        if is_glass(texel(middle)) {
+            pane.extend_from_slice(triangle);
+        } else {
+            rest.extend_from_slice(triangle);
+        }
+    }
+    if pane.is_empty() || rest.is_empty() {
+        return vec![LampPiece {
+            glass: !pane.is_empty(),
+            ..LampPiece::whole(points)
+        }];
+    }
+    [(rest, false), (pane, true)]
+        .into_iter()
+        .map(|(indices, glass)| LampPiece {
+            corner: None,
+            indices: Some(indices),
+            rear: false,
+            glass,
+        })
+        .collect()
 }
 
 /// Split a lamp mesh (its triangle `indices`, its fitted vertex `points`) into
@@ -425,6 +604,7 @@ fn lamp_pieces(indices: &[u32], points: &[Vec3]) -> Vec<LampPiece> {
             corner,
             rear: indices.iter().any(|&i| points[i as usize].z > 0.0),
             indices: Some(indices),
+            glass: false,
         })
         .collect()
 }
@@ -462,16 +642,14 @@ pub(crate) fn scene_bounds(scene: &stickshift_assets::SceneAsset) -> (Vec3, Vec3
     (min, max)
 }
 
-/// Compute the transform that fits a building prefab: a uniform scale so its
-/// horizontal footprint is [`BUILDING_FOOTPRINT`] (height scales with it, keeping
-/// tall/short character), centered in `X`/`Z`, with its **underside at the model
-/// origin** so the spawn transform drops the base onto the ground plane. No
-/// rotation — buildings keep their authored upright orientation.
-pub(crate) fn building_fit(scene: &stickshift_assets::SceneAsset) -> Transform {
+/// Compute the transform that fits one of the city's models: [`CITY_KIT_SCALE`]
+/// for every kit, so its models keep their sizes against each other (a house
+/// beside a factory beside a tower), centred in `X`/`Z`, with its **underside
+/// at the model origin** so the spawn transform drops its base onto the
+/// ground. No rotation: it keeps its authored upright orientation.
+pub(crate) fn city_fit(scene: &stickshift_assets::SceneAsset) -> Transform {
     let (min, max) = scene_bounds(scene);
-    let size = max - min;
-    let footprint = size.x.max(size.z).max(f32::EPSILON);
-    let scale = BUILDING_FOOTPRINT / footprint;
+    let scale = CITY_KIT_SCALE;
 
     // Pivot at the footprint center / underside → origin, so `base = 0`, centered.
     let pivot = Vec3::new((min.x + max.x) * 0.5, min.y, (min.z + max.z) * 0.5);

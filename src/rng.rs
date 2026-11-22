@@ -21,7 +21,7 @@
 //! Both live in the game crate on purpose: randomness (and how it's spent) is a
 //! *game* concern, not an engine one, so it stays out of the `stickshift-*` crates.
 
-use crate::config::{BUILDING_WEIGHTS, DARK_WINDOWS_PERCENT, PAINTS, WINDOW_LIGHT_RANGE};
+use crate::config::{DARK_WINDOWS_PERCENT, PAINTS, WINDOW_LIGHT_RANGE};
 
 /// A tiny deterministic PRNG (SplitMix64) so obstacle placement is reproducible
 /// from a seed — no wall-clock time is ever read, which the smoke path and the
@@ -99,28 +99,6 @@ pub(crate) fn civilian_for_slot(slot: i64) -> usize {
 pub(crate) fn paint_for_slot(slot: i64) -> usize {
     (hash_u64((slot as u64).wrapping_mul(0xD6E8_FEB8_6659_FD93) ^ 0x5EED_9A17) % PAINTS as u64)
         as usize
-}
-
-/// Pick a roadside building prefab (index into
-/// [`crate::config::BUILDING_ASSETS`]) for a streaming `slot` and `side`
-/// (0 = left, 1 = right), weighted by [`BUILDING_WEIGHTS`] so skyscrapers are
-/// rare and mid/small buildings common. Deterministic and independent of the
-/// lane PRNG.
-pub(crate) fn building_for_slot(slot: i64, side: u64) -> usize {
-    let total: u32 = BUILDING_WEIGHTS.iter().sum();
-    if total == 0 {
-        return 0;
-    }
-    let r = (hash_u64((slot as u64).wrapping_mul(0x2545_F491_4F6C_DD1D) ^ (side + 1))
-        % total as u64) as u32;
-    let mut acc = 0;
-    for (i, &w) in BUILDING_WEIGHTS.iter().enumerate() {
-        acc += w;
-        if r < acc {
-            return i;
-        }
-    }
-    BUILDING_WEIGHTS.len() - 1
 }
 
 /// How brightly the building at streaming `slot` and `side` (0 = left, 1 =

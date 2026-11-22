@@ -92,14 +92,15 @@ pub(crate) struct CarPaint(
     pub(crate) usize,
 );
 
-/// A game-side ECS component tagging a streamed roadside building with which prefab
-/// it draws (index into [`crate::config::BUILDING_ASSETS`]). Assigned once at spawn
-/// (deterministic per slot + side) so a building keeps the same prefab for its
-/// whole life. A building is **non-colliding** decoration — it carries no
+/// A game-side ECS component tagging a streamed roadside building (or yard
+/// prop, or street tree) with which of the city's models it draws (index into
+/// `Game::buildings`, the City Kit models in every colourway; see
+/// [`crate::city::roadside`]). Assigned once at spawn (deterministic per lot
+/// and side) so a building keeps the same model for its whole life. A building is **non-colliding** decoration — it carries no
 /// [`Obstacle`] marker and no physics body.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct BuildingVariant(
-    /// Index into [`crate::config::BUILDING_ASSETS`].
+    /// Index into `Game::buildings`.
     pub(crate) usize,
 );
 
