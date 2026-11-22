@@ -1294,6 +1294,42 @@ pub(crate) const HUD_DEVICE_TUNING: [(&str, HudTuning); 3] = [
 
 /// Width of the game-over stack: the plaque and the board under it.
 pub(crate) const HUD_BOARD_WIDTH: f32 = 480.0;
+
+/// The POLICE PURSUIT sign, in the top-right corner while cops chase the player:
+/// a yellow alert plaque with a black border (the brand's alert plaque, as the
+/// NEW BEST strip and the GAME OVER plaque are), as tall as the score plate
+/// opposite it and lettered as it is, a small label over a large legend.
+pub(crate) const HUD_CHASE_FRAME: SignFrame = SignFrame {
+    radius: 7.0,
+    inset: 3.0,
+    stroke: 2.0,
+};
+/// The sign's small label...
+pub(crate) const HUD_CHASE_LABEL: &str = "POLICE";
+/// ...and its legend.
+pub(crate) const HUD_CHASE_LEGEND: &str = "PURSUIT";
+/// Space inside its border across its lettering, in points.
+pub(crate) const HUD_CHASE_PAD: f32 = 16.0;
+/// Diameter of each of the two beacons mounted on its top edge, red over its
+/// left quarter and blue over its right, as flashing beacons stand on a
+/// highway warning sign, in points.
+pub(crate) const HUD_CHASE_BEACON: f32 = 16.0;
+/// Width of a beacon's black rim, in points.
+pub(crate) const HUD_CHASE_BEACON_RIM: f32 = 2.0;
+/// The red and the blue beacon's lens, unlit...
+pub(crate) const HUD_BEACON_UNLIT: [[f32; 4]; 2] =
+    [[0.36, 0.07, 0.06, 1.0], [0.07, 0.13, 0.36, 1.0]];
+/// ...and lit, in step with the chasing cop's roof bar
+/// ([`crate::cops::flash`]).
+pub(crate) const HUD_BEACON_LIT: [[f32; 4]; 2] = [[1.0, 0.2, 0.14, 1.0], [0.2, 0.5, 1.0, 1.0]];
+/// How strongly a lit beacon glows round its rim.
+pub(crate) const HUD_BEACON_GLOW: f32 = 0.7;
+/// Seconds the sign takes to come up as a chase begins...
+pub(crate) const HUD_CHASE_IN: f32 = 0.2;
+/// ...and to go once it is over.
+pub(crate) const HUD_CHASE_OUT: f32 = 0.5;
+/// How far above its place it drops in from as it comes up, in points.
+pub(crate) const HUD_CHASE_DROP: f32 = 12.0;
 /// The GAME OVER plaque: a yellow warning sign with a black border.
 pub(crate) const HUD_PLAQUE_FRAME: SignFrame = SignFrame {
     radius: 14.0,

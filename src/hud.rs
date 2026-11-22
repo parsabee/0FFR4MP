@@ -95,21 +95,23 @@ use stickshift_render_api::{
 
 use crate::config::{
     HudTuning, HUD_BADGE_ARROW_PT, HUD_BADGE_FRAME, HUD_BADGE_GAP, HUD_BADGE_PAD, HUD_BADGE_PT,
-    HUD_BLACK_COLOR, HUD_BOARD_FRAME, HUD_BOARD_LABEL_PT, HUD_BOARD_PAD, HUD_BOARD_ROW_GAP,
-    HUD_BOARD_VALUE_PT, HUD_BOARD_WIDTH, HUD_BONUS_ABOVE, HUD_BONUS_FADE, HUD_BONUS_FRAME,
-    HUD_BONUS_PAD, HUD_BONUS_PT, HUD_BONUS_RISE, HUD_BONUS_SECONDS, HUD_DESIGN_SHORT,
-    HUD_DIM_COLOR, HUD_DOUBLE_ASPECT, HUD_DOUBLE_FRAME, HUD_DOUBLE_GAP, HUD_GLOW_MAX, HUD_GLOW_RGB,
-    HUD_GREEN, HUD_HINT_ARROW_PT, HUD_HINT_BOTTOM, HUD_HINT_CLEARANCE, HUD_HINT_COLOR,
-    HUD_HINT_GAP, HUD_HINT_GROUP_GAP, HUD_HINT_KEY, HUD_HINT_PT, HUD_INK, HUD_KEY_PAD,
-    HUD_KEY_RADIUS, HUD_MARGIN, HUD_PLAQUE_FRAME, HUD_PLAQUE_PAD, HUD_PLAQUE_PT, HUD_PROMPT_GAP,
-    HUD_PROMPT_PT, HUD_REPLAY_GAP, HUD_SCALE_RANGE, HUD_SCORE_FRAME, HUD_SCORE_GAP,
-    HUD_SCORE_LABEL_PT, HUD_SCORE_MIN_DIGITS, HUD_SCORE_PAD, HUD_SCORE_PT, HUD_STACK_GAP,
-    HUD_STRIP_PAD, HUD_STRIP_PT, HUD_TITLE_GAP, HUD_TRACK_HINT, HUD_TRACK_KEY, HUD_TRACK_LABEL,
-    HUD_TRACK_PROMPT, HUD_TRACK_ROW, HUD_TRACK_STRIP, HUD_TRACK_WORDMARK, HUD_WHITE, HUD_WORDMARK,
-    HUD_YELLOW,
+    HUD_BEACON_GLOW, HUD_BEACON_LIT, HUD_BEACON_UNLIT, HUD_BLACK_COLOR, HUD_BOARD_FRAME,
+    HUD_BOARD_LABEL_PT, HUD_BOARD_PAD, HUD_BOARD_ROW_GAP, HUD_BOARD_VALUE_PT, HUD_BOARD_WIDTH,
+    HUD_BONUS_ABOVE, HUD_BONUS_FADE, HUD_BONUS_FRAME, HUD_BONUS_PAD, HUD_BONUS_PT, HUD_BONUS_RISE,
+    HUD_BONUS_SECONDS, HUD_CHASE_BEACON, HUD_CHASE_BEACON_RIM, HUD_CHASE_DROP, HUD_CHASE_FRAME,
+    HUD_CHASE_LABEL, HUD_CHASE_LEGEND, HUD_CHASE_PAD, HUD_DESIGN_SHORT, HUD_DIM_COLOR,
+    HUD_DOUBLE_ASPECT, HUD_DOUBLE_FRAME, HUD_DOUBLE_GAP, HUD_GLOW_MAX, HUD_GLOW_RGB, HUD_GREEN,
+    HUD_HINT_ARROW_PT, HUD_HINT_BOTTOM, HUD_HINT_CLEARANCE, HUD_HINT_COLOR, HUD_HINT_GAP,
+    HUD_HINT_GROUP_GAP, HUD_HINT_KEY, HUD_HINT_PT, HUD_INK, HUD_KEY_PAD, HUD_KEY_RADIUS,
+    HUD_MARGIN, HUD_PLAQUE_FRAME, HUD_PLAQUE_PAD, HUD_PLAQUE_PT, HUD_PROMPT_GAP, HUD_PROMPT_PT,
+    HUD_REPLAY_GAP, HUD_SCALE_RANGE, HUD_SCORE_FRAME, HUD_SCORE_GAP, HUD_SCORE_LABEL_PT,
+    HUD_SCORE_MIN_DIGITS, HUD_SCORE_PAD, HUD_SCORE_PT, HUD_STACK_GAP, HUD_STRIP_PAD, HUD_STRIP_PT,
+    HUD_TITLE_GAP, HUD_TRACK_HINT, HUD_TRACK_KEY, HUD_TRACK_LABEL, HUD_TRACK_PROMPT, HUD_TRACK_ROW,
+    HUD_TRACK_STRIP, HUD_TRACK_WORDMARK, HUD_WHITE, HUD_WORDMARK, HUD_YELLOW,
 };
+use crate::cops::Beacon;
 use crate::game::{Bonus, CarRunner, GameState};
-use crate::signs::{inset, Arrow, SignKit};
+use crate::signs::{inset, Arrow, SignFrame, SignKit};
 
 /// A tiny fixed-capacity string, so the HUD can format numbers each frame without
 /// touching the heap. Writes past `N` bytes are dropped rather than panicking —
@@ -702,6 +704,94 @@ impl HudAssets {
         );
     }
 
+    /// The POLICE PURSUIT sign, `shown` of the way up (`0` gone, `1` there), in
+    /// the top-right corner of the safe area: a yellow alert plaque as tall as
+    /// the score plate opposite it, its small label over its large legend in
+    /// black, and on its top edge two beacons, red and blue, the `lit` one
+    /// glowing. As it comes up it drops into place and fades in.
+    fn chase_sign(
+        &self,
+        shown: f32,
+        lit: Option<Beacon>,
+        screen: &Screen,
+        emit: &mut impl FnMut(OverlayQuad),
+    ) {
+        let shown = shown.clamp(0.0, 1.0);
+        let fade = |mut color: [f32; 4]| {
+            color[3] *= shown;
+            color
+        };
+        let screen = &screen.scaled(screen.tuning.score);
+        let frame = HUD_CHASE_FRAME.scaled(screen.ui);
+        let label =
+            Style::new(screen.pt(HUD_SCORE_LABEL_PT), fade(HUD_INK)).tracked(HUD_TRACK_LABEL);
+        let legend = Style::new(screen.pt(HUD_SCORE_PT), fade(HUD_INK));
+        let pad_x = screen.pt(HUD_CHASE_PAD);
+        let gap = screen.pt(HUD_SCORE_GAP);
+        let (label_cap, legend_cap) = (self.cap_px(label.px), self.cap_px(legend.px));
+        // As tall as the score plate: its lettering and its padding.
+        let score_edge = HUD_SCORE_FRAME.scaled(screen.ui).edge();
+        let height =
+            label_cap + gap + legend_cap + 2.0 * (screen.pt(HUD_SCORE_PAD[1]) + score_edge);
+        let (label_w, legend_w) = (
+            self.width(HUD_CHASE_LABEL, label),
+            self.width(HUD_CHASE_LEGEND, legend),
+        );
+        let width = label_w.max(legend_w) + 2.0 * (pad_x + frame.edge());
+        let margin = screen.pt(HUD_MARGIN);
+        let ease = shown * shown * (3.0 - 2.0 * shown);
+        let drop = (1.0 - ease) * screen.pt(HUD_CHASE_DROP);
+        let plate = [
+            screen.safe[0] + screen.safe[2] - margin - width,
+            screen.safe[1] + margin - drop,
+            width,
+            height,
+        ];
+        self.signs
+            .plate(plate, frame, fade(HUD_YELLOW), fade(HUD_INK), NO_GLOW, emit);
+        // The lettering, centred in the plaque: the label over the legend.
+        let middle = plate[0] + plate[2] * 0.5;
+        let top = plate[1] + (plate[3] - label_cap - gap - legend_cap) * 0.5;
+        self.text(
+            HUD_CHASE_LABEL,
+            [middle - label_w * 0.5, top + label_cap],
+            label,
+            emit,
+        );
+        self.text(
+            HUD_CHASE_LEGEND,
+            [middle - legend_w * 0.5, top + label_cap + gap + legend_cap],
+            legend,
+            emit,
+        );
+        // The beacons, on the plaque's top edge over its left and right
+        // quarters.
+        let size = screen.pt(HUD_CHASE_BEACON);
+        let rim = SignFrame {
+            radius: size * 0.5,
+            inset: 0.0,
+            stroke: screen.pt(HUD_CHASE_BEACON_RIM),
+        };
+        let beacons = [(Beacon::Red, 0.25), (Beacon::Blue, 0.75)];
+        for (i, (beacon, along)) in beacons.into_iter().enumerate() {
+            let on = lit == Some(beacon);
+            let lens = if on {
+                HUD_BEACON_LIT[i]
+            } else {
+                HUD_BEACON_UNLIT[i]
+            };
+            let glow = if on {
+                [lens[0], lens[1], lens[2], HUD_BEACON_GLOW * shown]
+            } else {
+                NO_GLOW
+            };
+            let centre = [plate[0] + plate[2] * along, plate[1]];
+            let rect = [centre[0] - size * 0.5, centre[1] - size * 0.5, size, size];
+            self.signs
+                .plate(rect, rim, fade(lens), fade(HUD_INK), glow, emit);
+        }
+    }
+
     /// A near-miss bonus's sign: a white informational sign with rounded
     /// corners reading "+points" in black, centred over `anchor` and risen
     /// `rise` pixels from it, drawn at `alpha`.
@@ -969,6 +1059,12 @@ impl CarRunner {
             GameState::Ready => hud.title(&screen, &mut emit),
             GameState::Playing | GameState::Crashing => {
                 hud.score_plate(self.score(), self.doubled, &screen, &mut emit);
+                // Cops on the player's tail: the POLICE PURSUIT sign, its
+                // beacons flashing as the chasing cop's roof bar does.
+                if self.chase_sign > 0.0 {
+                    let lit = self.pursuit.map(|chase| crate::cops::flash(chase.time).0);
+                    hud.chase_sign(self.chase_sign, lit, &screen, &mut emit);
+                }
                 // Over the car, where it is on the screen.
                 let over = self.player_position() + Vec3::Y * HUD_BONUS_ABOVE;
                 let clip = view_projection * over.extend(1.0);
@@ -1800,6 +1896,71 @@ mod tests {
         for (id, _) in crate::config::HUD_DEVICE_TUNING {
             assert!(stickshift_core::DeviceScreen::find(id).is_some(), "{id}");
         }
+    }
+
+    #[test]
+    fn a_police_pursuit_sign_stands_top_right_while_a_cop_chases_its_beacons_flashing() {
+        use crate::config::{HUD_BEACON_LIT, HUD_CHASE_IN, HUD_CHASE_LABEL, HUD_CHASE_LEGEND};
+        // No chase: no sign.
+        let (mut game, mut h) = started();
+        let plain = past_the_fade(&mut game, &mut h);
+        assert!(game.pursuit.is_none());
+        assert!(sign_quads(&game, &plain, HUD_YELLOW).is_empty(), "no sign");
+
+        // Begun in a chase: once it is up, a yellow plaque in the top-right,
+        // lettered POLICE over PURSUIT beside the score.
+        let (mut game, mut h) = start(boot(CarRunner::new().with_chase(true)));
+        past_the_fade(&mut game, &mut h);
+        for _ in 0..(HUD_CHASE_IN / stickshift_core::FIXED_DT).ceil() as usize {
+            hud_frame(&mut game, &mut h);
+        }
+        assert!(game.pursuit.is_some(), "chased");
+        let quads = hud_frame(&mut game, &mut h);
+        let digits = game.score().to_string();
+        assert_eq!(
+            text_quads(&game, &quads).len(),
+            glyphs_in(
+                &game,
+                &["SCORE", &digits, HUD_CHASE_LABEL, HUD_CHASE_LEGEND]
+            ),
+            "the score plate, and the sign's lettering"
+        );
+        let surface = h.renderer().surface_size();
+        let yellow = bounds(sign_quads(&game, &quads, HUD_YELLOW));
+        let green = bounds(sign_quads(&game, &quads, HUD_GREEN));
+        assert!(
+            yellow[0] > surface.0 as f32 * 0.5,
+            "on the right: {yellow:?}"
+        );
+        assert!(yellow[2] <= surface.0 as f32, "on the screen");
+        // Level with the score plate, and as tall (compared loosely: the
+        // quads reach past a plate by an amount that grows with its radius).
+        let middle = |b: [f32; 4]| (b[1] + b[3]) * 0.5;
+        let tall = |b: [f32; 4]| b[3] - b[1];
+        assert!(
+            (middle(yellow) - middle(green)).abs() < 3.0,
+            "level with the score plate: {yellow:?} against {green:?}"
+        );
+        assert!(
+            (tall(yellow) - tall(green)).abs() < 6.0,
+            "as tall as the score plate: {yellow:?} against {green:?}"
+        );
+        // Over a flash, each beacon lights.
+        let mut lit = [false; 2];
+        for _ in 0..(crate::config::COP_FLASH_PERIOD / stickshift_core::FIXED_DT).ceil() as usize {
+            let quads = hud_frame(&mut game, &mut h);
+            for (i, colour) in HUD_BEACON_LIT.iter().enumerate() {
+                lit[i] |= !sign_quads(&game, &quads, *colour).is_empty();
+            }
+        }
+        assert_eq!(lit, [true, true], "red, then blue");
+        // The chase over, it goes.
+        game.pursuit = None;
+        for _ in 0..(crate::config::HUD_CHASE_OUT / stickshift_core::FIXED_DT).ceil() as usize + 1 {
+            hud_frame(&mut game, &mut h);
+        }
+        let after = hud_frame(&mut game, &mut h);
+        assert!(sign_quads(&game, &after, HUD_YELLOW).is_empty(), "gone");
     }
 
     #[test]

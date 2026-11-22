@@ -268,6 +268,14 @@ becomes a wreck on that road (`old_wrecks`, stepped against the road left): boun
 cushion as off a guardrail and punched as a square hit at its speed would be
 (`Wrecked::crash_into`), with the sound and fire to match, for the crash bonus.
 
+**Begun in a chase** (`--chase`, `CarRunner::with_chase`). As each run starts (the first, off the
+title screen, and every replay), the game sends a cop after the player
+(`send_a_cop_after_the_player`): a police car `COP_TRAIL_GAP` behind it in its line, at its speed,
+whose next step's look ([`spot`](../src/game.rs#L4266)) sees it and starts the chase. The stream never
+spawned it, so the scene doesn't free it: the game does, once it is out of the chase and
+`DESPAWN_BEHIND` back (`retire_chase_cop`), or when the next run starts. Until then it is one of
+the cops `--cops` counts. Once it gives up it keeps to the edge lane on the player's side.
+
 **Giving up.** The chasing cops lose the `Chasing` component and are marked `lost`, so they never
 chase again; each settles into the lane it is nearest and drives on as traffic, and the player
 gets a bonus like a near miss's. A chasing cop's roof bar flashes (render reads `Pursuit::time`),
@@ -918,7 +926,11 @@ sign reading OFF-RAMP with an exit arrow) over the black title screen, a "PRESS 
 prompt with the key drawn as a key cap, and a "← → STEER  ↑ ACCELERATE" hint; while `Playing`, and while a crash
 plays out, the score on a small green plate in the top-left corner, like a mile marker (beside it, a
 white regulatory "×2" sign while the score counts double, and over the car, each near-miss bonus on
-a white informational sign that rises and fades: [below](#scoring)); on `GameOver`, a yellow GAME OVER
+a white informational sign that rises and fades: [below](#scoring)), and while cops chase the
+player, a yellow POLICE PURSUIT plaque in the top-right corner, as tall as the score plate and lettered
+as it is, with a red and a blue beacon on its top edge that flash with the chasing cop's roof bar
+(`cops::flash`) and glow as they do. It eases in over `HUD_CHASE_IN`, dropping into place, and fades
+over `HUD_CHASE_OUT` once the chase is over (`CarRunner::chase_sign`); on `GameOver`, a yellow GAME OVER
 warning plaque over a green board listing the score and the session best, and a replay prompt. When
 the run beat an earlier run's best ([`beats_best`](../src/game.rs#L577): the session's first run
 never counts), a yellow NEW BEST strip runs along the board's foot, like a guide sign's EXIT ONLY
