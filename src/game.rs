@@ -185,9 +185,9 @@ pub(crate) struct CarRunner {
     /// Where each of the city's models' colourways are in
     /// [`buildings`](Self::buildings), and their sizes, for placing them.
     pub(crate) city: CityModels,
-    /// The wall section ([`config::WALL_ASSET`]), along a road on the ground
-    /// between it and its buildings.
-    pub(crate) wall: Option<Model>,
+    /// The wall sections ([`config::WALL_ASSETS`], in [`crate::city::Wall`]'s
+    /// order), along a road on the ground between it and the city.
+    pub(crate) walls: Vec<Model>,
     /// The exit sign's gantry ([`config::SIGN_ASSET`]), over the road where
     /// each exit's lane becomes exit-only ([`crate::exit_signs`]).
     pub(crate) sign: Option<Model>,
@@ -1054,7 +1054,7 @@ impl CarRunner {
             traffic_cars: Vec::new(),
             buildings: Vec::new(),
             city: CityModels::default(),
-            wall: None,
+            walls: Vec::new(),
             sign: None,
             sign_legend: None,
             flora: None,
@@ -3257,6 +3257,8 @@ impl CarRunner {
         if on_ground && !on_ramp {
             for side in 0..2u64 {
                 let sign: f64 = if side == 0 { -1.0 } else { 1.0 };
+                // Brick by the suburbs, iron by the factories, grey elsewhere.
+                let kind = crate::city::wall_at(lot, side, road, interval, city);
                 let side = if side == 0 {
                     crate::road::Side::Left
                 } else {
@@ -3280,7 +3282,7 @@ impl CarRunner {
                         ..Transform::identity()
                     }),
                     RenderComponent::cube([0.6, 0.3, 0.2]),
-                    WallTag,
+                    WallTag(kind as usize),
                     StaticTag,
                 ));
                 cx.spawned(wall);
@@ -5467,19 +5469,18 @@ impl Game for CarRunner {
                 config::CityRole::Tree(scale) => (*scale, false, true),
             };
             let path = asset_path(&format!("{}/{file}", kit.dir));
-            let kit_index = kits.iter().position(|k| k.dir == kit.dir).unwrap_or(0);
-            let model = load_city_model(
-                &mut cache,
-                renderer,
-                &path,
-                scale,
-                windows,
-                &colour_maps[kit_index],
-            );
-            let (model, textures) = if tree {
-                (model.in_colourway(leaves[kit_index]), &[][..])
-            } else {
-                (model, colourways[kit_index].as_slice())
+            // A kit that shares its colour map draws with it; one that
+            // doesn't, with its models' own textures, in no other colourway.
+            let shared = kits
+                .iter()
+                .position(|k| k.dir == kit.dir)
+                .filter(|_| kit.shared_map);
+            let colours = shared.map(|i| &colour_maps[i]);
+            let model = load_city_model(&mut cache, renderer, &path, scale, windows, colours);
+            let (model, textures) = match shared {
+                Some(i) if tree => (model.in_colourway(leaves[i]), &[][..]),
+                Some(i) => (model, colourways[i].as_slice()),
+                None => (model, &[][..]),
             };
             self.city.models.push(CityModel {
                 kit,
@@ -5494,12 +5495,11 @@ impl Game for CarRunner {
             self.buildings.push(model);
             self.buildings.extend(others);
         }
-        self.wall = Some(load_model(
-            &mut cache,
-            renderer,
-            &asset_path(config::WALL_ASSET),
-            wall_fit,
-        ));
+        // Every wall, in `city::Wall`'s order.
+        self.walls = config::WALL_ASSETS
+            .iter()
+            .map(|asset| load_model(&mut cache, renderer, &asset_path(asset), wall_fit))
+            .collect();
         // The exit sign: its gantry, and the arrow on its panel.
         self.sign = Some(load_model(
             &mut cache,
@@ -6425,6 +6425,24 @@ mod tests {
         }
     }
 
+    /// Whether `building`, on `lot` in a district of `kind`, lies about in the
+    /// field before the factories: short of their front row (less a lane,
+    /// where the road is down to two).
+    fn in_the_field(
+        game: &CarRunner,
+        lot: i64,
+        kind: crate::city::District,
+        building: &crate::city::RoadsideBuilding,
+    ) -> bool {
+        let s = lot as f64 * f64::from(StreamingConfig::default().spawn_interval);
+        let (s, _) = game
+            .road
+            .locate(game.road.plane(building.transform.position), s);
+        kind == crate::city::District::Industrial
+            && near_face(game, building, s)
+                < f64::from(config::INDUSTRY_FRONT_NEAR - config::LANE_WIDTH) - 0.01
+    }
+
     /// The corners of `building` (a `model`) on the ground, in the road's
     /// plane, in turn round it.
     fn corners(
@@ -6468,7 +6486,26 @@ mod tests {
                 &game.city,
             );
             for side in 0..2u64 {
-                for (lot, kind, b, model) in city_along(&game, lots.clone(), side) {
+                let placed = city_along(&game, lots.clone(), side);
+                // What lies about in the factories' fields, where it is along
+                // the road, its middle across it, and how far it reaches
+                // either way along and across, its own dirt's edge and all.
+                let edge = f64::from(
+                    config::FIELD_DIRT_MARGIN + config::DIRT_RAGGED + config::DIRT_FADE + 0.5,
+                );
+                let things: Vec<(f64, f64, f64, f64)> = placed
+                    .iter()
+                    .filter(|(lot, kind, b, _)| in_the_field(&game, *lot, *kind, b))
+                    .map(|(lot, _, b, model)| {
+                        let fit = f64::from(b.transform.scale.x);
+                        let (s, x) = game
+                            .road
+                            .locate(game.road.plane(b.transform.position), *lot as f64 * step);
+                        let reach = f64::from(model.half.x.max(model.half.y)) * fit * 1.5;
+                        (s, x, reach + edge, f64::from(model.half.y) * fit + edge)
+                    })
+                    .collect();
+                for (lot, kind, b, model) in placed {
                     // Not a street tree, which stands on the grass, nor a
                     // container stacked on another.
                     if model.file.starts_with("tree-")
@@ -6493,23 +6530,30 @@ mod tests {
                         }
                     }
                     // In front of a factory, from the road to its yard, a
-                    // field of grass.
-                    if kind == District::Industrial {
+                    // field of grass, but for the dirt under what lies about
+                    // in it.
+                    if kind == District::Industrial && !in_the_field(&game, lot, kind, &b) {
                         fields += 1;
                         let (s, x) = game.road.locate(r[0].lerp(r[2], 0.5), near);
-                        let sign = x.signum() as f32;
+                        let sign = x.signum();
                         let clear = config::INDUSTRY_FRONT_NEAR
                             - config::LANE_WIDTH
                             - 4.0
                             - config::DIRT_RAGGED
                             - config::DIRT_FADE;
-                        let mut out = config::WALL_X + 1.0;
-                        while out < clear {
-                            assert_eq!(
-                                dirt.cover(s, sign * out),
-                                0.0,
-                                "dirt {out:.1} out at {s:.0}"
-                            );
+                        let mut out = f64::from(config::WALL_X + 1.0);
+                        while out < f64::from(clear) {
+                            let x = sign * out;
+                            let by_a_thing = things.iter().any(|(ts, tx, along, across)| {
+                                (s - ts).abs() < *along && (x - tx).abs() < *across
+                            });
+                            if !by_a_thing {
+                                assert_eq!(
+                                    dirt.cover(s, x as f32),
+                                    0.0,
+                                    "dirt {out:.1} out at {s:.0}"
+                                );
+                            }
                             out += 1.0;
                         }
                     }
@@ -6567,14 +6611,45 @@ mod tests {
         let (mut game, _h) = started();
         game.road.extend_to(6100.0 * 6.0, 1.0);
         let step = f64::from(StreamingConfig::default().spawn_interval);
-        let (mut factories, mut others) = (Vec::new(), Vec::new());
+        let (mut factories, mut others, mut things) = (Vec::new(), Vec::new(), Vec::new());
+        let (mut factory_plots, mut field_plots) = (HashSet::new(), HashSet::new());
         for side in 0..2u64 {
-            for (lot, kind, b, _) in city_along(&game, 0..6000, side) {
+            for (lot, kind, b, model) in city_along(&game, 0..6000, side) {
                 let near = lot as f64 * step;
                 let (s, _) = game
                     .road
                     .locate(game.road.plane(b.transform.position), near);
-                if kind == District::Industrial {
+                if in_the_field(&game, lot, kind, &b) {
+                    // What lies about in the field: past the road's edge,
+                    // short of the yard, and none of it a building.
+                    let face = near_face(&game, &b, s);
+                    let far = face + 2.0 * f64::from(model.half.y * b.transform.scale.x);
+                    let road_side = if side == 0 {
+                        crate::road::Side::Left
+                    } else {
+                        crate::road::Side::Right
+                    };
+                    let beyond = if lanes::two_way(&game.road, s) == Some(road_side) {
+                        f64::from(lanes::far_centre())
+                    } else {
+                        0.0
+                    };
+                    assert!(
+                        face > f64::from(config::FIELD_NEAR - config::LANE_WIDTH) - 1e-3,
+                        "{} lies {face:.1} from the road at {s:.0}",
+                        model.file
+                    );
+                    assert!(
+                        far < f64::from(config::INDUSTRY_FRONT_NEAR - config::FIELD_GAP)
+                            + beyond
+                            + 1e-3,
+                        "{} reaches {far:.1} out, into the yard, at {s:.0}",
+                        model.file
+                    );
+                    assert!(!model.windows, "{} is no building", model.file);
+                    things.push(s);
+                    field_plots.insert((lot, side));
+                } else if kind == District::Industrial {
                     // Back from the road, across a field: as far as the front
                     // row stands, less a lane where the road is down to two.
                     let face = near_face(&game, &b, s);
@@ -6583,25 +6658,151 @@ mod tests {
                         "a factory stands {face:.1} from the road at {s:.0}"
                     );
                     factories.push(s);
+                    factory_plots.insert((lot, side));
                 } else {
                     others.push(s);
                 }
             }
         }
         assert!(factories.len() > 300, "{} factories", factories.len());
+        // A thing here and there: in about a third of the plots, the factories'
+        // and those along the field's kept-off ends.
+        let share = field_plots.len() as f64 / factory_plots.len() as f64;
+        assert!(
+            (0.2..0.7).contains(&share),
+            "{} fields to {} factory plots",
+            field_plots.len(),
+            factory_plots.len()
+        );
         // Nowhere near any other district's buildings along the road: as far
         // as the district keeps its factories from its ends, less a plot's
-        // length and a street tree's place at the end of one.
+        // length and a street tree's place at the end of one; and what lies in
+        // their fields, as far as the ground's blend, less the same.
         others.sort_by(f64::total_cmp);
-        let apart = config::INDUSTRY_KEEP_OFF - 12.0;
-        for s in factories {
+        let near_others = |s: f64, apart: f64, what: &str| {
             let i = others.partition_point(|o| *o < s);
             for o in others[i.saturating_sub(1)..(i + 1).min(others.len())].iter() {
                 assert!(
                     (o - s).abs() >= apart,
-                    "a factory at {s:.0} stands by another district's building at {o:.0}"
+                    "{what} at {s:.0} stands by another district's building at {o:.0}"
                 );
             }
+        };
+        for s in factories {
+            near_others(s, config::INDUSTRY_KEEP_OFF - 12.0, "a factory");
+        }
+        for s in things {
+            near_others(
+                s,
+                f64::from(config::DISTRICT_BLEND) - 12.0,
+                "a field's thing",
+            );
+        }
+    }
+
+    #[test]
+    fn walls_are_brick_by_the_suburbs_iron_by_the_factories_and_grey_elsewhere() {
+        use crate::city::{wall_at, District, Wall};
+        let (mut game, _h) = started();
+        game.road.extend_to(6100.0 * 6.0, 1.0);
+        let interval = StreamingConfig::default().spawn_interval;
+        let mut counts: HashMap<Wall, u32> = HashMap::new();
+        for side in 0..2u64 {
+            for lot in 0..6000i64 {
+                let wall = wall_at(lot, side, &game.road, interval, &game.city);
+                *counts.entry(wall).or_default() += 1;
+                let kind = game
+                    .road
+                    .districts()
+                    .at(lot as f64 * f64::from(interval))
+                    .kind;
+                match kind {
+                    District::Industrial => {
+                        assert!(
+                            matches!(wall, Wall::Fence | Wall::Grate),
+                            "{wall:?} by the factories"
+                        );
+                        continue;
+                    }
+                    District::Downtown | District::City => {
+                        assert_eq!(wall, Wall::Plain, "{kind:?} keeps the grey wall");
+                        continue;
+                    }
+                    District::Suburbs => {}
+                }
+                // Whether a building stands on the plot this lot is on: a
+                // plot's buildings stand at its middle, half a lot from
+                // either of its two lots (and further from any other).
+                let built =
+                    city_along(&game, lot - 1..lot + 1, side)
+                        .iter()
+                        .any(|(start, _, b, m)| {
+                            let (s, _) = game.road.locate(
+                                game.road.plane(b.transform.position),
+                                *start as f64 * f64::from(interval),
+                            );
+                            !m.file.starts_with("tree-")
+                                && (s / f64::from(interval) - lot as f64).abs() < 0.6
+                        });
+                match wall {
+                    Wall::Brick | Wall::BrickTall | Wall::BrickBroken => {
+                        assert!(built, "brick by no house at lot {lot}")
+                    }
+                    Wall::Plain => assert!(!built, "grey by a house at lot {lot}"),
+                    other => panic!("{other:?} by the suburbs at lot {lot}"),
+                }
+            }
+        }
+        let n = |wall| f64::from(counts.get(&wall).copied().unwrap_or(0));
+        // Mostly the plain brick wall, the taller and the broken now and then;
+        // the fence more than the grates.
+        let brick = n(Wall::Brick) + n(Wall::BrickTall) + n(Wall::BrickBroken);
+        assert!(n(Wall::Brick) / brick > 0.65, "{counts:?}");
+        assert!(
+            (0.08..0.25).contains(&(n(Wall::BrickTall) / brick)),
+            "{counts:?}"
+        );
+        assert!(
+            (0.04..0.18).contains(&(n(Wall::BrickBroken) / brick)),
+            "{counts:?}"
+        );
+        let iron = n(Wall::Fence) + n(Wall::Grate);
+        assert!((0.5..0.7).contains(&(n(Wall::Fence) / iron)), "{counts:?}");
+        assert!(
+            n(Wall::Plain) > 0.0,
+            "grey where nothing stands: {counts:?}"
+        );
+
+        // And each wall on a road on the ground is the one for its lot.
+        let (mut game, mut h) = start(CarRunner::new().with_level(1, true));
+        h.run(&mut game, 60);
+        let mut seen = 0;
+        for (_, (t, tag)) in h.world().query::<(&TransformComponent, &WallTag)>().iter() {
+            let (s, across) = game
+                .road
+                .locate(game.road.plane(t.transform.position), game.s);
+            let lot = (s / f64::from(interval)).round() as i64;
+            let side = u64::from(across > 0.0);
+            let want = wall_at(lot, side, &game.road, interval, &game.city);
+            assert_eq!(Wall::ALL[tag.0], want, "lot {lot}, side {side}");
+            assert!(game.walls[tag.0]
+                .parts
+                .iter()
+                .all(|p| p.texture.is_some() || tag.0 >= 4 || tag.0 == 0));
+            seen += 1;
+        }
+        assert!(seen > 20, "{seen} walls seen");
+    }
+
+    #[test]
+    fn every_city_model_stands_as_tall_as_it_is_drawn() {
+        // Its height, from the ground, is above the ground: a prop drawn
+        // smaller than its kit included (a stack of pallets stands on the one
+        // below).
+        let mut game = CarRunner::new();
+        let _h = stickshift_core::headless::run(&mut game, 0);
+        for city in &game.city.models {
+            assert!(city.height > 0.05, "{} is {} tall", city.file, city.height);
         }
     }
 
@@ -8139,7 +8340,7 @@ mod tests {
         }
         let others = std::iter::once(&game.player_car)
             .chain(&game.buildings)
-            .chain(game.wall.as_ref())
+            .chain(&game.walls)
             .chain(game.sign.as_ref());
         for model in others {
             assert!(model.parts.iter().all(|part| part.clearcoat == 0.0));

@@ -161,8 +161,8 @@ impl CarRunner {
                         _ => lamps,
                     };
                     Some((t.transform, PlacedModel::Traffic(variant, paint, lamps)))
-                } else if ctx.world().get::<&crate::components::WallTag>(e).is_ok() {
-                    Some((t.transform, PlacedModel::Wall))
+                } else if let Ok(wall) = ctx.world().get::<&crate::components::WallTag>(e) {
+                    Some((t.transform, PlacedModel::Wall(wall.0)))
                 } else if let Ok(b) = ctx.world().get::<&BuildingVariant>(e) {
                     let windows = ctx.world().get::<&WindowLight>(e).map_or(0.0, |w| w.0);
                     Some((t.transform, PlacedModel::Building(b.0, windows)))
@@ -291,7 +291,7 @@ impl CarRunner {
             PlacedModel::Player(_) => Some(&self.player_car),
             PlacedModel::Traffic(i, ..) => pick_model(&self.traffic_cars, i),
             PlacedModel::Building(i, _) => pick_model(&self.buildings, i),
-            PlacedModel::Wall => self.wall.as_ref(),
+            PlacedModel::Wall(i) => pick_model(&self.walls, i),
             PlacedModel::Sign => self.sign.as_ref(),
         };
         model.map_or(&[][..], |m| m.parts.as_slice())
@@ -306,7 +306,7 @@ impl PlacedModel {
             PlacedModel::Building(_, windows) => windows,
             PlacedModel::Player(_)
             | PlacedModel::Traffic(..)
-            | PlacedModel::Wall
+            | PlacedModel::Wall(_)
             | PlacedModel::Sign => 0.0,
         }
     }
@@ -318,7 +318,7 @@ impl PlacedModel {
             PlacedModel::Traffic(_, paint, _) => paint,
             PlacedModel::Player(_)
             | PlacedModel::Building(..)
-            | PlacedModel::Wall
+            | PlacedModel::Wall(_)
             | PlacedModel::Sign => 0,
         }
     }
@@ -329,7 +329,9 @@ impl PlacedModel {
     fn lamps(self) -> Lamps {
         match self {
             PlacedModel::Traffic(.., lamps) | PlacedModel::Player(lamps) => lamps,
-            PlacedModel::Building(..) | PlacedModel::Wall | PlacedModel::Sign => Lamps::default(),
+            PlacedModel::Building(..) | PlacedModel::Wall(_) | PlacedModel::Sign => {
+                Lamps::default()
+            }
         }
     }
 }

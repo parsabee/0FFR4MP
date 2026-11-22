@@ -819,16 +819,20 @@ pub(crate) const TRAFFIC_CAR_PAINTS: [Option<Paint>; 6] = [
 /// elevated road (10 up) looks down on a suburb's rooftops.
 pub(crate) const CITY_KIT_SCALE: f32 = 6.4;
 
-/// A kit of Kenney's City Kit family, under `assets/city/`: its folder, its
-/// colour map, and the colourways it ships besides, each a colour map on a
-/// quad (`colormap.glb`, `colourway-*.glb`). Its models carry a 1-pixel
-/// placeholder in place of the colour map, which is loaded once for them all.
+/// A kit of Kenney's models for the city, under `assets/city/`: its folder,
+/// and whether its models share a colour map. A City Kit's do: they carry a
+/// 1-pixel placeholder in its place, and the kit's colour map and the
+/// colourways it ships besides are each a colour map on a quad
+/// (`colormap.glb`, `colourway-*.glb`), loaded once for them all. The Retro
+/// Urban Kit's models carry their own textures.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct CityKit {
     /// Its folder, under the assets folder.
     pub(crate) dir: &'static str,
     /// Its extra colourways' files, in its folder.
     pub(crate) colourways: &'static [&'static str],
+    /// Whether its models share its colour map, or carry their own textures.
+    pub(crate) shared_map: bool,
 }
 
 /// The file of each City Kit's own colour map, in its folder.
@@ -838,17 +842,28 @@ pub(crate) const CITY_COLOUR_MAP: &str = "colormap.glb";
 pub(crate) const COMMERCIAL: CityKit = CityKit {
     dir: "city/commercial",
     colourways: &["colourway-a.glb", "colourway-b.glb"],
+    shared_map: true,
 };
 /// City Kit (Suburban) 2.0: houses, and their trees.
 pub(crate) const SUBURBAN: CityKit = CityKit {
     dir: "city/suburban",
     colourways: &["colourway-a.glb", "colourway-b.glb", "colourway-c.glb"],
+    shared_map: true,
 };
 /// City Kit (Industrial) 2.0: factories and warehouses, and their yards'
 /// chimneys, tanks, water towers and containers.
 pub(crate) const INDUSTRIAL: CityKit = CityKit {
     dir: "city/industrial",
     colourways: &["colourway-a.glb", "colourway-b.glb", "colourway-c.glb"],
+    shared_map: true,
+};
+/// Retro Urban Kit 2.0: what lies about in the field before the factories
+/// (a parked lorry, pallets, planks, bricks, blocks, beams, a skip, a
+/// barrier). Its models carry their own textures.
+pub(crate) const RETRO: CityKit = CityKit {
+    dir: "city/retro",
+    colourways: &[],
+    shared_map: false,
 };
 
 /// What one of the city's models is: a building, whose windows light at
@@ -939,6 +954,29 @@ pub(crate) const CITY_MODELS: &[(&CityKit, &str, CityRole)] = &[
     (&INDUSTRIAL, "shipping-container-a.glb", CityRole::Prop(1.0)),
     (&INDUSTRIAL, "shipping-container-b.glb", CityRole::Prop(1.0)),
     (&INDUSTRIAL, "shipping-container-c.glb", CityRole::Prop(1.0)),
+    // In the field before the factories: a solar array, a wind turbine (26
+    // tall), and the Retro Urban Kit's odds and ends, each drawn as big as
+    // it is against the cars (2.85 long): a lorry 7 long, a pallet 1.2, a
+    // plank 2.4, a pile of bricks 1.6, a concrete block 1.4, a girder 3.5, a
+    // skip 2.2 and a barrier 2.
+    (
+        &INDUSTRIAL,
+        "solar-panel-landscape-group.glb",
+        CityRole::Prop(1.0),
+    ),
+    (&INDUSTRIAL, "windmill.glb", CityRole::Prop(1.8)),
+    (&RETRO, "truck-grey.glb", CityRole::Prop(0.67)),
+    (&RETRO, "pallet.glb", CityRole::Prop(0.19)),
+    (&RETRO, "planks.glb", CityRole::Prop(0.33)),
+    (&RETRO, "detail-bricks-type-a.glb", CityRole::Prop(0.44)),
+    (&RETRO, "detail-block.glb", CityRole::Prop(0.44)),
+    (&RETRO, "detail-beam.glb", CityRole::Prop(0.55)),
+    (&RETRO, "detail-dumpster-closed.glb", CityRole::Prop(0.57)),
+    (
+        &RETRO,
+        "detail-barrier-strong-type-a.glb",
+        CityRole::Prop(0.47),
+    ),
 ];
 
 /// A choice of the city's models, each by its kit and file, and how often it
@@ -1072,6 +1110,15 @@ pub(crate) const INDUSTRY_BACK_NEAR: f32 = 52.0;
 /// either end of it, so they never stand by another district's buildings,
 /// the suburbs' houses least of all.
 pub(crate) const INDUSTRY_KEEP_OFF: f64 = 150.0;
+/// The share of the industrial district's plots, in percent, with something
+/// lying about in the field before the factories: a thing here and there.
+pub(crate) const FIELD_SHARE: u64 = 30;
+/// How far from the centreline the field's things stand, at least...
+pub(crate) const FIELD_NEAR: f32 = 13.0;
+/// ...and how far short of the factories' front row they stay.
+pub(crate) const FIELD_GAP: f32 = 4.0;
+/// How far the dirt under a thing in the field reaches past it.
+pub(crate) const FIELD_DIRT_MARGIN: f32 = 0.8;
 /// The street trees' leaves, as the colour map's 8-bit sRGB: their darkest
 /// shade and their lightest, a northwest green to sit with the woods' firs,
 /// for the kit's bright teal greens (the darkest of those to the lightest).
@@ -1153,8 +1200,29 @@ pub(crate) const GROUND_Y: f32 = -10.0;
 // ---------------------------------------------------------------------------
 
 /// The committed wall model: a wall section with a pillar each end (Kenney
-/// City Kit Suburban's `fence`, its colour map turned grey and embedded).
+/// City Kit Suburban's `fence`, its colour map turned grey and embedded),
+/// downtown, in the city, and wherever no house stands beside the road.
 pub(crate) const WALL_ASSET: &str = "wall.glb";
+/// Every wall a road on the ground has beside it, in [`crate::city::Wall`]'s
+/// order: the grey wall; by the suburbs' houses, brick (the Retro Urban
+/// Kit's `wall-type-a`, `wall-type-b` and `wall-broken-type-a`, their
+/// textures embedded and their brick at half its size, four times over each
+/// piece); and by the factories, iron (its `wall-fence`, and two of its
+/// `wall-c-flat` grates side by side, their see-through bars made iron bars).
+pub(crate) const WALL_ASSETS: [&str; 6] = [
+    WALL_ASSET,
+    "walls/brick-a.glb",
+    "walls/brick-b.glb",
+    "walls/brick-broken.glb",
+    "walls/fence.glb",
+    "walls/grate.glb",
+];
+/// How often each brick wall stands by the suburbs' houses, against the
+/// others: the plain wall, the taller one, and the broken one.
+pub(crate) const WALL_BRICK_SHARES: [u64; 3] = [75, 15, 10];
+/// How often each iron wall stands by the factories: the fence on its
+/// posts, and the grates.
+pub(crate) const WALL_FACTORY_SHARES: [u64; 2] = [60, 40];
 /// How long each wall section is fitted to, along the road: a lot's length,
 /// so one stands per lot.
 pub(crate) const WALL_LENGTH: f32 = 6.0;
