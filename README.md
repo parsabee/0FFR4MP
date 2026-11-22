@@ -503,13 +503,14 @@ the same family as the walls and the exit signs:
 - **Dirt.** Wherever buildings stand, they have worn the grass away: a patch of dirt round
   each plot's buildings, or each house on its own, its edge ragged and fading into the
   grass. Elsewhere the valley floor is grass, a shade of green for each district.
-- **Factories** stand 34 or more from the middle of the road, across a field from it, and
+- **Factories** stand 22 or more from the middle of the road, across a field from it, and
   start 150 along the road from where the industrial district begins and stop 150 before it
   ends, so they never stand by the suburbs or the rest of the city.
 - **The factories' field** has something lying about in it here and there, in about a
   third of its plots, each on its own patch of dirt: a stack of pallets, planks or girders,
   a pile of bricks, concrete blocks or barriers, a skip, a shipping container, a parked
-  lorry, a solar array, or now and then a wind turbine.
+  lorry, a solar array, or now and then a wind turbine. What is too deep for the strip
+  before the factories stands out along the district's ends, where there are none.
 - **Walls.** On the ground, the road is walled off from the city: by the suburbs' houses
   with brick (mostly a plain wall, now and then a taller one or a broken one), all along the
   industrial district with iron (a fence on concrete posts, or grates), and downtown, in the

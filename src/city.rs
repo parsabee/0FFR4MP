@@ -235,7 +235,7 @@ const INDUSTRY: Layout = Layout {
     field: FIELD_SHARE,
     keep_off: INDUSTRY_KEEP_OFF,
     dirt: (DirtPatches::Plot, 4.0),
-    flat_half: 70.0,
+    flat_half: 58.0,
     ground: [0.24, 0.27, 0.16],
 };
 
@@ -424,6 +424,11 @@ pub(crate) struct RoadsideBuilding {
     pub(crate) prefab: usize,
     /// Window brightness at night (see [`crate::components::WindowLight`]).
     pub(crate) windows: f32,
+    /// Which of its plot's rows it is in: `0` the front, `1` the back, `2`
+    /// a street tree, `3` the field before the factories. The render pass
+    /// draws a building alone; the tests tell them apart by it.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) row: u64,
 }
 
 /// A hash of `lot`, `side` and `salt`, salted with the road's `seed`.
@@ -558,9 +563,13 @@ fn plot(lot: i64, side: u64, road: &Road, interval: f32, city: &CityModels) -> O
     };
     let jitter = |salt: u64| (roll(seed, lot, side, salt) % 1000) as f32 / 1000.0 * CITY_JITTER;
 
-    // Something lying about in the field before the front row.
+    // Something lying about in the field before the front row, or where
+    // there is none, as far back as the back row would stand.
     if roll(seed, lot, side, 11) % 100 < layout.field {
-        let far = layout.front_near - FIELD_GAP;
+        let far = match layout.back {
+            Some((_, back, _)) if kept_off => back,
+            _ => layout.front_near - FIELD_GAP,
+        };
         let out = |a: f32| stretch(road, centre, sign * (a + beyond - nearer)) as f32;
         let squeeze = out(FIELD_NEAR).min(out(far));
         field_props(
@@ -680,6 +689,7 @@ pub(crate) fn roadside(
                 } else {
                     0.0
                 },
+                row: p.row,
             }
         })
         .collect()
@@ -854,9 +864,15 @@ fn field_props(
         (industrial("solar-panel-landscape-group.glb"), 1, 1, 2),
         (industrial("windmill.glb"), 1, 1, 1),
     ];
-    let total: u64 = choices.iter().map(|c| c.3).sum();
+    // Only what fits in the field, across it.
+    let fits =
+        |c: &(Option<&CityModel>, u32, u64, u64)| c.0.is_some_and(|m| 2.0 * m.half.y <= far - near);
+    let total: u64 = choices.iter().filter(|c| fits(c)).map(|c| c.3).sum();
+    if total == 0 {
+        return;
+    }
     let mut pick = roll % total;
-    let Some((Some(model), wide, high, _)) = choices.into_iter().find(|c| {
+    let Some((Some(model), wide, high, _)) = choices.into_iter().filter(|c| fits(c)).find(|c| {
         let hit = pick < c.3;
         pick = pick.saturating_sub(c.3);
         hit
