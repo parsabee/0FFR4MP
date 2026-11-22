@@ -38,6 +38,8 @@ cargo run -p offramp -- --seed 42           # drive the road seed 42 lays (each 
 cargo run -p offramp -- --cops 2 --cop-every 20  # up to 2 cops at once, one every 20 s or so (--cops 0: none)
 cargo run -p offramp -- --chase             # begin every run with a cop on your tail
 cargo run -p offramp -- --road-rage         # begin every run with the rival on your tail
+cargo run -p offramp -- --extra-life        # begin every run holding a spare life
+cargo run -p offramp -- --ambulance-every 30 # an ambulance every 30 s instead of 3 minutes
 cargo run -p offramp -- --rival-every 30    # the rival every 30 s or so (default 120)
 cargo run -p offramp -- --record            # record the run to recordings/offramp-<time>.mp4 (720p)
 cargo run -p offramp -- --diagnostics       # capture diagnostics from launch (or Graphics ▸ ⌃⌘D any time)
@@ -221,6 +223,28 @@ smoke: a square hit from about 20 seconds in, or from the start with the boost o
 hardest set it burning under its smoke: a square hit from about 45 seconds in, or a few
 seconds in with the boost on. Glancing hits and rails count for less, so they need more
 speed for each.
+
+### Spare lives
+
+A spare life saves a run from its crash. The crash plays out as ever, and then the car
+is back on the road where it came to rest, in the nearest open lane, straight down the
+road at the run's speed, its score and distance its own still. For three seconds it
+flickers and the traffic passes straight through it (no bump, and no near miss paid for
+it either), so it is not caught again in the wreck it came out of or by the next car
+along; the guardrails still hold it. The cars its crash caught play their crash out
+behind it, and any chase is over. Skipping the crash with the start key revives it at
+once. A crash with no spare life left ends the run.
+
+While you hold one, a blue sign with a white heart, a motorist-services sign, stands
+beside the score, and the "×2" sign stands beyond it; it goes once the life is spent.
+
+**Ambulances** carry them. Every three minutes of driving, whatever else is on the road
+(chases and all, and counting across runs), an ambulance comes as the next car in the
+traffic, its red and white roof lamps flashing. Pass it as close as a car would honk at (it
+doesn't honk) and it hands you its spare life: a blue heart sign rises over your car, and
+the one beside the score comes up. You can carry only one, so holding one already, nothing
+happens; and each ambulance has only one to give. `--ambulance-every <SECONDS>` sets how
+often they come, and `--extra-life` begins every run holding a spare life.
 
 ### Curves
 
@@ -552,11 +576,11 @@ One line per module in [`src/`](src), and what it owns:
 | [`autopilot.rs`](src/autopilot.rs) | Built only for the tests and the demo recorder: a driver that plans a lane clear of the traffic ahead and steers there by holding the arrow keys, through the game's own input. |
 | [`crack.rs`](src/crack.rs) | The chase camera's cracked lens, braked too long: a spider web of cracks drawn once into an image (jagged cracks from a frosted core, branches off them, rings across them, each a bright edge with a faint shadow) and laid over the screen from where the car is, with a white flash as it cracks. |
 | [`crash.rs`](src/crash.rs) | Crashes: how hard a hit is (the speed, weighted by what was hit and how squarely), and the cars in a crash as boxes with mass, spin, height and tilt: impacts that keep momentum (and spin a car hit off its centre), a punch that grows with the hit and throws the cars up and over, landing and lying flat, the guardrails as walls along the curve, played out on the fixed timestep. |
-| [`game.rs`](src/game.rs) | `CarRunner`, the `stickshift_core::Game` implementation: steering input, the state machine, the difficulty ramp, scoring, the day clock and the curves' ramp, streaming the road in lots along it (including where traffic and the cops spawn, and building and freeing each lot's meshes), the chase (cops spotting the player, driving the chasing cops, the PIT and losing them), the rebase bookkeeping, collision with traffic and the guardrails, the traffic step, the chase camera, every sound (the music, traffic and engine beds and what sets off each one-shot), and the wreck's steam, smoke and flames. |
+| [`game.rs`](src/game.rs) | `CarRunner`, the `stickshift_core::Game` implementation: steering input, the state machine, the difficulty ramp, scoring, spare lives and the revive, the day clock and the curves' ramp, streaming the road in lots along it (including where traffic and the cops spawn, and building and freeing each lot's meshes), the chase (cops spotting the player, driving the chasing cops, the PIT and losing them), the rebase bookkeeping, collision with traffic and the guardrails, the traffic step, the chase camera, every sound (the music, traffic and engine beds and what sets off each one-shot), and the wreck's steam, smoke and flames. |
 | [`lighting.rs`](src/lighting.rs) | The night lights a frame adds: the player's headlight beams, a chasing cop's flashing roof bar, the streetlights and every traffic car's beam, in priority order, fading in far ahead and inside the renderer's light budget. |
 | [`render.rs`](src/render.rs) | The render pass: pushes the time of day's sun and sky and adds the night lights, gathers this frame's transforms from the ECS world, and records the draws grouped by pipeline and texture, with glowing parts emissive after dark. Allocates no GPU resources. |
-| [`hud.rs`](src/hud.rs) | The on-screen HUD, laid out as freeway signs: loads the SDF font atlas and draws the title screen, the score plate, the POLICE PURSUIT and ROAD RAGE signs, the game-over plaque and board, their night glow, and the screen washes through the engine's 2D overlay seam. Allocation-free, letter-spaced text via `StackStr` + `FontAtlas::layout`. |
-| [`signs.rs`](src/signs.rs) | The sign kit the HUD is built from: rounded plates (nine-sliced), key-cap outlines and arrows as signed-distance fields generated at startup, and the glow atlas for their night glow. |
+| [`hud.rs`](src/hud.rs) | The on-screen HUD, laid out as freeway signs: loads the SDF font atlas and draws the title screen, the score plate and the spare life's and "×2" signs beside it, the POLICE PURSUIT and ROAD RAGE signs, the game-over plaque and board, their night glow, and the screen washes through the engine's 2D overlay seam. Allocation-free, letter-spaced text via `StackStr` + `FontAtlas::layout`. |
+| [`signs.rs`](src/signs.rs) | The sign kit the HUD is built from: rounded plates (nine-sliced), key-cap outlines, arrows, the multiplication sign and the spare life's heart as signed-distance fields generated at startup, and the glow atlas for their night glow. |
 
 ## Asset bakers (`examples/`)
 
@@ -609,6 +633,7 @@ font's full licence text is committed alongside it as `assets/font-OFL.txt`.
 | Asset | Source | Licence |
 | --- | --- | --- |
 | `sports_car.glb` (player, and recoloured, the rival), `car.glb`, `car2.glb`, `police_car.glb`, `suv.glb`, `sports_car2.glb`, `taxi.glb` (traffic) | **Quaternius** car models ([Realistic Car Pack](https://quaternius.itch.io/lowpoly-cars)) | CC0 1.0 — public domain, no attribution required |
+| `ambulance.glb` (the ambulances that carry spare lives) | **Quaternius** LowPoly Public Transport's Ambulance ([OpenGameArt](https://opengameart.org/content/lowpoly-public-transport)), converted from its OBJ to glTF, its colours given and its lamps named for the game's glowing materials | CC0 1.0 — public domain, no attribution required |
 | `city/commercial/*.glb` (downtown and the city: `building-a`–`n`, `building-skyscraper-a`–`e`, and the colour maps `colormap`, `colourway-a` and `-b`) | **Kenney** City Kit (Commercial) 2.1 ([kenney.nl](https://kenney.nl/assets/city-kit-commercial)), its colour maps on quads, each model with a 1-pixel placeholder in their place | CC0 1.0 — public domain, no attribution required |
 | `city/suburban/*.glb` (the suburbs: `building-type-a`–`u`, `tree-large`, `tree-small`, and the colour maps `colormap`, `colourway-a`–`c`) | **Kenney** City Kit (Suburban) 2.0 ([kenney.nl](https://kenney.nl/assets/city-kit-suburban)), the same | CC0 1.0 — public domain, no attribution required |
 | `city/industrial/*.glb` (the industrial district: `building-a`–`t`, `chimney-large`, `chimney-medium`, `detail-tank`, `detail-tank-large`, `water-tower`, `shipping-container-a`–`c`, and in its field `solar-panel-landscape-group` and `windmill`, and the colour maps `colormap`, `colourway-a`–`c`) | **Kenney** City Kit (Industrial) 2.0 ([kenney.nl](https://kenney.nl/assets/city-kit-industrial)), the same | CC0 1.0 — public domain, no attribution required |

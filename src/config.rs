@@ -185,6 +185,13 @@ pub(crate) const CRASH_SECONDS: f32 = 4.0;
 /// game-over screen comes up (within [`CRASH_SECONDS`]): a beat to see how it
 /// ended.
 pub(crate) const CRASH_HOLD_SECONDS: f32 = 0.6;
+/// After a crash that a spare life saves, how long the car, back on the road,
+/// flickers and passes through the traffic untouched, so it is not caught in
+/// the wreck it came from or the next car along. The guardrails still hold
+/// it.
+pub(crate) const REVIVE_SECONDS: f32 = 3.0;
+/// How long the revived car is shown, and then hidden, each flicker.
+pub(crate) const REVIVE_FLICKER: f32 = 0.08;
 /// How much of two cars' closing speed bounces back when they meet: a firm,
 /// dead thump rather than a rebound.
 pub(crate) const CRASH_RESTITUTION: f32 = 0.3;
@@ -1491,6 +1498,20 @@ pub(crate) const HUD_DOUBLE_ASPECT: f32 = 0.8;
 /// The gap between the score plate and the "×2" sign, in points.
 pub(crate) const HUD_DOUBLE_GAP: f32 = 8.0;
 
+/// The spare life's sign beside the score plate: a blue motorist-services
+/// sign, the colour of the signs for a hospital or a rest area, its frame the
+/// "×2" sign's...
+pub(crate) const HUD_BLUE: [f32; 4] = [0.0, 78.0 / 255.0, 152.0 / 255.0, 1.0];
+/// ...its width a share of its height (the score plate's): square...
+pub(crate) const HUD_LIFE_ASPECT: f32 = 1.0;
+/// ...and its white heart's size, a share of its height.
+pub(crate) const HUD_LIFE_HEART: f32 = 0.52;
+/// How long the spare life's sign takes to come up, and to go once the life
+/// is spent, in seconds.
+pub(crate) const HUD_LIFE_IN: f32 = 0.2;
+/// See [`HUD_LIFE_IN`].
+pub(crate) const HUD_LIFE_OUT: f32 = 0.4;
+
 /// The "+100" sign over the car after a near miss: a white informational sign
 /// with well-rounded corners.
 pub(crate) const HUD_BONUS_FRAME: SignFrame = SignFrame {
@@ -2088,6 +2109,30 @@ pub(crate) const RIVAL_EVERY: f32 = 120.0;
 /// random traffic.
 pub(crate) const RIVAL_CAR: usize = TRAFFIC_CAR_ASSETS.len();
 
+// ---------------------------------------------------------------------------
+// Ambulances
+// ---------------------------------------------------------------------------
+//
+// Now and then an ambulance drives in the traffic, its roof lamps flashing.
+// Passed as close as a car would honk at, it hands the player a spare life
+// (`CarRunner::lives`), if the player holds none.
+
+/// The committed ambulance model: Quaternius's Ambulance, from the Low Poly
+/// Public Transport pack (CC0, public domain), converted from its OBJ with its
+/// colours given and its lamps named for the glowing materials
+/// ([`GLOW_MATERIALS`]).
+pub(crate) const AMBULANCE_ASSET: &str = "ambulance.glb";
+/// The ambulance's index among the traffic's models, after the rival's. It is
+/// never picked for random traffic.
+pub(crate) const AMBULANCE_CAR: usize = RIVAL_CAR + 1;
+/// How long the ambulance is fitted to, nose to tail: a van, longer than the
+/// cars ([`CAR_LEN`]).
+pub(crate) const AMBULANCE_LEN: f32 = 3.4;
+/// The seconds of driving between one ambulance and the next, unless
+/// `--ambulance-every` says otherwise: three minutes, whatever else is on the
+/// road, chases and all, and across runs.
+pub(crate) const AMBULANCE_EVERY: f32 = 180.0;
+
 /// The two cells of the player's car's colour atlas whose colours the rival
 /// swaps, as (column, row) of [`RIVAL_ATLAS_CELL`]-pixel cells: its
 /// bodywork's yellow, and its stripes' black. So the rival is black with a
@@ -2205,14 +2250,16 @@ pub(crate) const CLEARCOAT_MATERIALS: [(&str, f32); 5] = [
 /// `BrakeLight`), and the police car its roof bar's blue and white lamps
 /// `BlueLights` and `WhiteLights` (its red one shares the tail lights'
 /// material, and is told apart by where it is: [`crate::assets::load_model`]).
+/// The ambulance's roof lamps are `RedLights` and `WhiteLights`.
 /// The City Kit's models have one material each, so their glass is found by
 /// its colour instead ([`crate::assets::is_glass`]).
-pub(crate) const GLOW_MATERIALS: [(&str, Glow); 5] = [
+pub(crate) const GLOW_MATERIALS: [(&str, Glow); 6] = [
     ("Headlights", Glow::Headlamp),
     ("TailLights", Glow::TailLight),
     ("BrakeLight", Glow::TailLight),
     ("BlueLights", Glow::Beacon(Beacon::Blue)),
     ("WhiteLights", Glow::Beacon(Beacon::White)),
+    ("RedLights", Glow::Beacon(Beacon::Red)),
 ];
 
 /// Emissive colour of a car's headlamps. Well over `1.0`, so after the tonemap

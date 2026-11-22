@@ -105,10 +105,14 @@ const RING: Cell = Cell {
 };
 /// The arrows follow the disc and ring, in [`Arrow::ALL`] order.
 const FIRST_ARROW: usize = 2;
-/// The multiplication sign follows the arrows.
+/// The multiplication sign follows the arrows...
 const TIMES: usize = FIRST_ARROW + Arrow::ALL.len();
+/// ...and the heart, the spare life's, follows it.
+const HEART: usize = TIMES + 1;
 /// Number of cells in the field atlas.
-const FIELD_CELLS: usize = TIMES + 1;
+const FIELD_CELLS: usize = HEART + 1;
+/// How many points the heart's outline is drawn through.
+const HEART_POINTS: usize = 72;
 
 /// How thick a multiplication sign's bars are, as a share of their length.
 const TIMES_BAR: f32 = 0.26;
@@ -215,6 +219,29 @@ pub(crate) fn times_points() -> [[f32; 2]; 12] {
     })
 }
 
+/// The outline of a heart, centred on the origin with its larger side 1 long,
+/// its point down (`+y`): the classic curve
+/// `(16 sin³ t, 13 cos t − 5 cos 2t − 2 cos 3t − cos 4t)`, through
+/// [`HEART_POINTS`] points.
+pub(crate) fn heart_points() -> [[f32; 2]; HEART_POINTS] {
+    let curve = std::array::from_fn::<[f32; 2], HEART_POINTS, _>(|i| {
+        let t = i as f32 / HEART_POINTS as f32 * std::f32::consts::TAU;
+        let x = 16.0 * t.sin().powi(3);
+        let y = 13.0 * t.cos() - 5.0 * (2.0 * t).cos() - 2.0 * (3.0 * t).cos() - (4.0 * t).cos();
+        [x, -y]
+    });
+    let (mut lo, mut hi) = ([f32::MAX; 2], [f32::MIN; 2]);
+    for p in &curve {
+        for axis in 0..2 {
+            lo[axis] = lo[axis].min(p[axis]);
+            hi[axis] = hi[axis].max(p[axis]);
+        }
+    }
+    let size = (hi[0] - lo[0]).max(hi[1] - lo[1]);
+    let middle = [0.5 * (lo[0] + hi[0]), 0.5 * (lo[1] + hi[1])];
+    curve.map(|[x, y]| [(x - middle[0]) / size, (y - middle[1]) / size])
+}
+
 /// Signed distance from `p` to the closed polygon `points`: positive inside,
 /// negative outside, in the polygon's own units.
 pub(crate) fn polygon_distance(p: [f32; 2], points: &[[f32; 2]]) -> f32 {
@@ -262,11 +289,12 @@ fn each_texel(cells: usize, mut visit: impl FnMut(usize, usize, [f32; 2])) {
 }
 
 /// The field atlas's RGBA pixels and size: one row of cells (disc, ring, each
-/// arrow, then the multiplication sign), signed distance in every channel,
-/// opaque.
+/// arrow, the multiplication sign, then the heart), signed distance in every
+/// channel, opaque.
 pub(crate) fn field_pixels() -> (u32, u32, Vec<u8>) {
     let arrows = Arrow::ALL.map(arrow_points);
     let times = times_points();
+    let heart = heart_points();
     let mut rgba = vec![0u8; FIELD_CELLS * CELL * CELL * 4];
     each_texel(FIELD_CELLS, |at, cell, p| {
         let from_centre = (p[0] * p[0] + p[1] * p[1]).sqrt();
@@ -277,6 +305,7 @@ pub(crate) fn field_pixels() -> (u32, u32, Vec<u8>) {
                 RING_STROKE * 0.5 - (from_centre - mid).abs()
             }
             TIMES => polygon_distance([p[0] / ARROW_INK, p[1] / ARROW_INK], &times) * ARROW_INK,
+            HEART => polygon_distance([p[0] / ARROW_INK, p[1] / ARROW_INK], &heart) * ARROW_INK,
             c => {
                 let arrow = &arrows[c - FIRST_ARROW];
                 polygon_distance([p[0] / ARROW_INK, p[1] / ARROW_INK], arrow) * ARROW_INK
@@ -462,6 +491,18 @@ impl SignKit {
         emit_cell(fill, FIELD_CELLS, TIMES, centre, size, color, emit);
     }
 
+    /// A heart `size` across, centred on `centre`.
+    pub(crate) fn heart(
+        &self,
+        centre: [f32; 2],
+        size: f32,
+        color: [f32; 4],
+        emit: &mut impl FnMut(OverlayQuad),
+    ) {
+        let fill = OverlayFill::Sdf(self.field);
+        emit_cell(fill, FIELD_CELLS, HEART, centre, size, color, emit);
+    }
+
     /// The glow around the exit arrow drawn by [`arrow`](Self::arrow) with the
     /// same `centre` and `size`. `color`'s alpha is the glow's strength.
     pub(crate) fn arrow_glow(
@@ -641,6 +682,36 @@ mod tests {
             polygon_distance([0.4, 0.0], &points) < 0.0,
             "between the bars"
         );
+    }
+
+    #[test]
+    fn the_heart_is_centred_fills_its_box_and_is_a_heart() {
+        let points = heart_points();
+        let (mut lo, mut hi) = ([f32::MAX; 2], [f32::MIN; 2]);
+        for p in &points {
+            for axis in 0..2 {
+                lo[axis] = lo[axis].min(p[axis]);
+                hi[axis] = hi[axis].max(p[axis]);
+            }
+        }
+        let larger = (hi[0] - lo[0]).max(hi[1] - lo[1]);
+        assert!((larger - 1.0).abs() < 1e-5, "{lo:?} {hi:?}");
+        assert!((lo[0] + hi[0]).abs() < 1e-5 && (lo[1] + hi[1]).abs() < 1e-5);
+        // Inked at its middle and in each lobe, a notch between the lobes at
+        // the top, and its point at the bottom, clear either side of it.
+        assert!(polygon_distance([0.0, 0.0], &points) > 0.0, "its middle");
+        assert!(polygon_distance([-0.25, -0.25], &points) > 0.0, "a lobe");
+        assert!(polygon_distance([0.25, -0.25], &points) > 0.0, "a lobe");
+        assert!(polygon_distance([0.0, -0.42], &points) < 0.0, "the notch");
+        assert!(polygon_distance([0.0, 0.4], &points) > 0.0, "its point");
+        assert!(
+            polygon_distance([0.3, 0.4], &points) < 0.0,
+            "beside its point"
+        );
+        // As wide one side as the other.
+        for p in &points {
+            assert!(polygon_distance([-p[0] * 0.98, p[1] * 0.98], &points) > -0.01);
+        }
     }
 
     #[test]

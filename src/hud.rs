@@ -95,7 +95,7 @@ use stickshift_render_api::{
 
 use crate::config::{
     HudTuning, HUD_BADGE_ARROW_PT, HUD_BADGE_FRAME, HUD_BADGE_GAP, HUD_BADGE_PAD, HUD_BADGE_PT,
-    HUD_BEACON_GLOW, HUD_BEACON_LIT, HUD_BEACON_UNLIT, HUD_BLACK_COLOR, HUD_BOARD_FRAME,
+    HUD_BEACON_GLOW, HUD_BEACON_LIT, HUD_BEACON_UNLIT, HUD_BLACK_COLOR, HUD_BLUE, HUD_BOARD_FRAME,
     HUD_BOARD_LABEL_PT, HUD_BOARD_PAD, HUD_BOARD_ROW_GAP, HUD_BOARD_VALUE_PT, HUD_BOARD_WIDTH,
     HUD_BONUS_ABOVE, HUD_BONUS_FADE, HUD_BONUS_FRAME, HUD_BONUS_PAD, HUD_BONUS_PT, HUD_BONUS_RISE,
     HUD_BONUS_SECONDS, HUD_CHASE_BEACON, HUD_CHASE_BEACON_RIM, HUD_CHASE_DROP, HUD_CHASE_FRAME,
@@ -103,12 +103,12 @@ use crate::config::{
     HUD_DOUBLE_ASPECT, HUD_DOUBLE_FRAME, HUD_DOUBLE_GAP, HUD_GLOW_MAX, HUD_GLOW_RGB, HUD_GREEN,
     HUD_HINT_ARROW_PT, HUD_HINT_BOTTOM, HUD_HINT_CLEARANCE, HUD_HINT_COLOR, HUD_HINT_GAP,
     HUD_HINT_GROUP_GAP, HUD_HINT_KEY, HUD_HINT_PT, HUD_INK, HUD_KEY_PAD, HUD_KEY_RADIUS,
-    HUD_MARGIN, HUD_PLAQUE_FRAME, HUD_PLAQUE_PAD, HUD_PLAQUE_PT, HUD_PROMPT_GAP, HUD_PROMPT_PT,
-    HUD_RAGE_LABEL, HUD_RAGE_LEGEND, HUD_REPLAY_GAP, HUD_SCALE_RANGE, HUD_SCORE_FRAME,
-    HUD_SCORE_GAP, HUD_SCORE_LABEL_PT, HUD_SCORE_MIN_DIGITS, HUD_SCORE_PAD, HUD_SCORE_PT,
-    HUD_STACK_GAP, HUD_STRIP_PAD, HUD_STRIP_PT, HUD_TITLE_GAP, HUD_TRACK_HINT, HUD_TRACK_KEY,
-    HUD_TRACK_LABEL, HUD_TRACK_PROMPT, HUD_TRACK_ROW, HUD_TRACK_STRIP, HUD_TRACK_WORDMARK,
-    HUD_WHITE, HUD_WORDMARK, HUD_YELLOW,
+    HUD_LIFE_ASPECT, HUD_LIFE_HEART, HUD_MARGIN, HUD_PLAQUE_FRAME, HUD_PLAQUE_PAD, HUD_PLAQUE_PT,
+    HUD_PROMPT_GAP, HUD_PROMPT_PT, HUD_RAGE_LABEL, HUD_RAGE_LEGEND, HUD_REPLAY_GAP,
+    HUD_SCALE_RANGE, HUD_SCORE_FRAME, HUD_SCORE_GAP, HUD_SCORE_LABEL_PT, HUD_SCORE_MIN_DIGITS,
+    HUD_SCORE_PAD, HUD_SCORE_PT, HUD_STACK_GAP, HUD_STRIP_PAD, HUD_STRIP_PT, HUD_TITLE_GAP,
+    HUD_TRACK_HINT, HUD_TRACK_KEY, HUD_TRACK_LABEL, HUD_TRACK_PROMPT, HUD_TRACK_ROW,
+    HUD_TRACK_STRIP, HUD_TRACK_WORDMARK, HUD_WHITE, HUD_WORDMARK, HUD_YELLOW,
 };
 use crate::cops::Beacon;
 use crate::game::{Bonus, CarRunner, GameState};
@@ -644,11 +644,14 @@ impl HudAssets {
         }
     }
 
-    /// The live score on its plate in the top-left of the safe area.
+    /// The live score on its plate in the top-left of the safe area; beside
+    /// it, the spare life's sign while `life` (the lives held, and how far up
+    /// its sign is) has it up; and beside those, the "×2" sign if `doubled`.
     fn score_plate(
         &self,
         score: u64,
         doubled: bool,
+        life: (u32, f32),
         screen: &Screen,
         emit: &mut impl FnMut(OverlayQuad),
     ) {
@@ -686,19 +689,84 @@ impl HudAssets {
             value,
             emit,
         );
+        let mut right = plate[0] + plate[2];
+        let (lives, shown) = life;
+        if shown > 0.0 {
+            right = self.life_sign(plate, right, lives, shown, screen, emit);
+        }
         if doubled {
-            self.double_sign(plate, screen, emit);
+            self.double_sign(plate, right, screen, emit);
         }
     }
 
-    /// The "×2" sign beside the score `plate` while the score counts double: a
-    /// white regulatory sign as tall as the plate, a black border and a black
-    /// "×2" the size of the score's digits.
-    fn double_sign(&self, plate: [f32; 4], screen: &Screen, emit: &mut impl FnMut(OverlayQuad)) {
+    /// The spare life's sign, `shown` of the way up (`0` gone, `1` there),
+    /// beside the score `plate` a gap past `after`: a blue motorist-services
+    /// sign as tall as the plate, a white border and a white heart, and
+    /// holding more than one life, how many beside the heart. Returns its
+    /// right edge.
+    fn life_sign(
+        &self,
+        plate: [f32; 4],
+        after: f32,
+        lives: u32,
+        shown: f32,
+        screen: &Screen,
+        emit: &mut impl FnMut(OverlayQuad),
+    ) -> f32 {
+        let shown = shown.clamp(0.0, 1.0);
+        let fade = |mut color: [f32; 4]| {
+            color[3] *= shown;
+            color
+        };
+        let frame = HUD_DOUBLE_FRAME.scaled(screen.ui);
+        let height = plate[3];
+        let heart = height * HUD_LIFE_HEART;
+        let digit = Style::new(screen.pt(HUD_SCORE_PT), fade(HUD_WHITE));
+        let count = (lives > 1).then(|| number(u64::from(lives)));
+        let between = heart * 0.2;
+        let extra = count
+            .as_ref()
+            .map_or(0.0, |n| between + self.width(n.as_str(), digit));
+        let rect = [
+            after + screen.pt(HUD_DOUBLE_GAP),
+            plate[1],
+            height * HUD_LIFE_ASPECT + extra,
+            height,
+        ];
+        let mut glow = screen.glow;
+        glow[3] *= shown;
+        self.signs
+            .plate(rect, frame, fade(HUD_BLUE), fade(HUD_WHITE), glow, emit);
+        let left = rect[0] + (rect[2] - heart - extra) * 0.5;
+        let middle = rect[1] + rect[3] * 0.5;
+        self.signs
+            .heart([left + heart * 0.5, middle], heart, fade(HUD_WHITE), emit);
+        if let Some(n) = count {
+            let cap = self.cap_px(digit.px);
+            self.text(
+                n.as_str(),
+                [left + heart + between, middle + cap * 0.5],
+                digit,
+                emit,
+            );
+        }
+        rect[0] + rect[2]
+    }
+
+    /// The "×2" sign while the score counts double, beside the score `plate`
+    /// a gap past `after`: a white regulatory sign as tall as the plate, a
+    /// black border and a black "×2" the size of the score's digits.
+    fn double_sign(
+        &self,
+        plate: [f32; 4],
+        after: f32,
+        screen: &Screen,
+        emit: &mut impl FnMut(OverlayQuad),
+    ) {
         let frame = HUD_DOUBLE_FRAME.scaled(screen.ui);
         let height = plate[3];
         let rect = [
-            plate[0] + plate[2] + screen.pt(HUD_DOUBLE_GAP),
+            after + screen.pt(HUD_DOUBLE_GAP),
             plate[1],
             height * HUD_DOUBLE_ASPECT,
             height,
@@ -853,6 +921,45 @@ impl HudAssets {
             legend.as_str(),
             [rect[0] + edge + pad_x, baseline],
             style,
+            emit,
+        );
+    }
+
+    /// A spare life picked up from an ambulance: the spare life's sign, a blue
+    /// sign with a white heart, as big as a bonus's sign, centred over
+    /// `anchor` and risen `rise` pixels from it, drawn at `alpha`, as a bonus
+    /// rises and fades.
+    fn life_bonus_sign(
+        &self,
+        anchor: [f32; 2],
+        rise: f32,
+        alpha: f32,
+        screen: &Screen,
+        emit: &mut impl FnMut(OverlayQuad),
+    ) {
+        let fade = |mut color: [f32; 4]| {
+            color[3] *= alpha;
+            color
+        };
+        let frame = HUD_BONUS_FRAME.scaled(screen.ui);
+        let style = Style::new(screen.pt(HUD_BONUS_PT), HUD_WHITE);
+        let [_, pad_y] = HUD_BONUS_PAD.map(|p| screen.pt(p));
+        let height = self.cap_px(style.px) + 2.0 * (pad_y + frame.edge());
+        let rect = [
+            anchor[0] - height * 0.5,
+            anchor[1] - rise - height,
+            height,
+            height,
+        ];
+        let mut glow = screen.glow;
+        glow[3] *= alpha;
+        self.signs
+            .plate(rect, frame, fade(HUD_BLUE), fade(HUD_WHITE), glow, emit);
+        let heart = height * HUD_LIFE_HEART;
+        self.signs.heart(
+            [rect[0] + height * 0.5, rect[1] + height * 0.5],
+            heart,
+            fade(HUD_WHITE),
             emit,
         );
     }
@@ -1079,7 +1186,13 @@ impl CarRunner {
         match self.state {
             GameState::Ready => hud.title(&screen, &mut emit),
             GameState::Playing | GameState::Crashing => {
-                hud.score_plate(self.score(), self.doubled, &screen, &mut emit);
+                hud.score_plate(
+                    self.score(),
+                    self.doubled,
+                    (self.lives, self.life_sign),
+                    &screen,
+                    &mut emit,
+                );
                 // Cops on the player's tail: the POLICE PURSUIT sign, its
                 // beacons flashing as the chasing cop's roof bar does.
                 if self.chase_sign > 0.0 {
@@ -1116,14 +1229,19 @@ impl CarRunner {
                     ];
                     for bonus in &self.bonuses {
                         let (rise, alpha) = bonus_motion(bonus);
-                        hud.bonus_sign(
-                            bonus.points,
-                            anchor,
-                            screen.pt(rise),
-                            alpha,
-                            &screen.scaled(screen.tuning.score),
-                            &mut emit,
-                        );
+                        let screen = screen.scaled(screen.tuning.score);
+                        if bonus.life {
+                            hud.life_bonus_sign(anchor, screen.pt(rise), alpha, &screen, &mut emit);
+                        } else {
+                            hud.bonus_sign(
+                                bonus.points,
+                                anchor,
+                                screen.pt(rise),
+                                alpha,
+                                &screen,
+                                &mut emit,
+                            );
+                        }
                     }
                 }
             }
@@ -1874,9 +1992,14 @@ mod tests {
                     "{what}: the prompt ({prompt_bottom}) over the hints ({hints_top})"
                 );
 
-                // Driving, Up held: the score plate and its "×2" sign.
+                // Driving, Up held, a spare life held and a chase on: the score
+                // plate, the spare life's sign and the "×2" sign along the top
+                // left, the POLICE PURSUIT sign in the top right, clear of
+                // them.
                 let (mut game, mut h) = start((game, h));
+                game.lives = 1;
                 let _ = past_the_fade(&mut game, &mut h);
+                game.chase_sign = 1.0;
                 h.input_mut().press_key(Key::Up);
                 let playing = hud_frame(&mut game, &mut h);
                 h.input_mut().release_key(Key::Up);
@@ -1884,7 +2007,23 @@ mod tests {
                     !ink_quads(&game, &playing).is_empty(),
                     "{what}: the ×2 sign"
                 );
+                assert!(
+                    !sign_quads(&game, &playing, HUD_BLUE).is_empty(),
+                    "{what}: the spare life's sign"
+                );
                 assert_within_safe(&playing, safe, &format!("{what} playing"));
+                let left = bounds(
+                    [HUD_GREEN, HUD_BLUE, HUD_WHITE]
+                        .iter()
+                        .flat_map(|colour| sign_quads(&game, &playing, *colour)),
+                );
+                let alert = bounds(sign_quads(&game, &playing, HUD_YELLOW));
+                assert!(
+                    left[2] < alert[0],
+                    "{what}: the score's signs reach {} past the alert sign's {}",
+                    left[2],
+                    alert[0]
+                );
 
                 // Game over with a new best: the tallest board.
                 game.state = GameState::GameOver;
@@ -1893,6 +2032,63 @@ mod tests {
                 assert_within_safe(&over[1..], safe, &format!("{what} game over"));
             }
         }
+    }
+
+    #[test]
+    fn a_blue_heart_sign_stands_beside_the_score_while_a_spare_life_is_held() {
+        use crate::config::{HUD_LIFE_IN, HUD_LIFE_OUT};
+        let (mut game, mut h) = start(boot(CarRunner::new().with_extra_life(true)));
+        past_the_fade(&mut game, &mut h);
+        for _ in 0..(HUD_LIFE_IN / stickshift_core::FIXED_DT).ceil() as usize {
+            hud_frame(&mut game, &mut h);
+        }
+        let quads = hud_frame(&mut game, &mut h);
+        let plate = bounds(sign_quads(&game, &quads, HUD_GREEN));
+        let blue = sign_quads(&game, &quads, HUD_BLUE);
+        assert!(!blue.is_empty(), "the spare life's sign");
+        let sign = bounds(blue.iter().copied());
+        // Beside the score plate, as tall as it, and a white heart on it.
+        assert!(sign[0] > plate[2], "to the right of the score");
+        // (Each reaching past its rect by its own corner's falloff.)
+        let slack = 0.1 * (plate[3] - plate[1]);
+        assert!(
+            (sign[1] - plate[1]).abs() < slack && (sign[3] - plate[3]).abs() < slack,
+            "as tall as the score: {sign:?} against {plate:?}"
+        );
+        let inside = |q: &&OverlayQuad| {
+            let middle = [q.rect[0] + q.rect[2] * 0.5, q.rect[1] + q.rect[3] * 0.5];
+            middle[0] > sign[0] && middle[0] < sign[2] && middle[1] > sign[1] && middle[1] < sign[3]
+        };
+        let heart: Vec<_> = sign_quads(&game, &quads, HUD_WHITE)
+            .into_iter()
+            .filter(inside)
+            .filter(|q| q.rect[2] > 0.3 * (sign[2] - sign[0]))
+            .collect();
+        assert!(!heart.is_empty(), "a white heart on it");
+
+        // Up held, the "×2" sign stands beyond it.
+        h.input_mut().press_key(Key::Up);
+        let doubled = hud_frame(&mut game, &mut h);
+        h.input_mut().release_key(Key::Up);
+        let times = bounds(ink_quads(&game, &doubled));
+        assert!(times[0] > sign[2], "the ×2 beyond the heart");
+
+        // Spent, it goes.
+        game.lives = 0;
+        for _ in 0..(HUD_LIFE_OUT / stickshift_core::FIXED_DT).ceil() as usize + 1 {
+            hud_frame(&mut game, &mut h);
+        }
+        let gone = hud_frame(&mut game, &mut h);
+        assert!(
+            sign_quads(&game, &gone, HUD_BLUE).is_empty(),
+            "gone once spent"
+        );
+
+        // Without one, there is none.
+        let (mut game, mut h) = started();
+        past_the_fade(&mut game, &mut h);
+        let plain = hud_frame(&mut game, &mut h);
+        assert!(sign_quads(&game, &plain, HUD_BLUE).is_empty());
     }
 
     #[test]
@@ -2114,10 +2310,52 @@ mod tests {
     }
 
     #[test]
+    fn a_spare_life_picked_up_rises_over_the_car_as_a_blue_heart_sign() {
+        let (mut game, mut h) = started();
+        past_the_fade(&mut game, &mut h);
+        game.bonuses.push(Bonus {
+            life: true,
+            points: 0,
+            age: 0.0,
+        });
+        let quads = hud_frame(&mut game, &mut h);
+        let (w, hgt) = h.renderer().surface_size();
+        let clip = h.camera().view_projection_matrix()
+            * (game.player_position() + Vec3::Y * HUD_BONUS_ABOVE).extend(1.0);
+        let ndc = clip.truncate() / clip.w;
+        let anchor = [
+            (ndc.x + 1.0) * 0.5 * w as f32,
+            (1.0 - ndc.y) * 0.5 * hgt as f32,
+        ];
+        // The spare life's blue sign, centred over the car and above it, a
+        // white heart on it and no points.
+        let blue = sign_quads(&game, &quads, HUD_BLUE);
+        assert!(!blue.is_empty(), "a blue sign");
+        let sign = bounds(blue.iter().copied());
+        assert!(
+            ((sign[0] + sign[2]) * 0.5 - anchor[0]).abs() < 2.0,
+            "centred over the car"
+        );
+        assert!((sign[1] + sign[3]) * 0.5 < anchor[1], "above it");
+        let digits = game.score().to_string();
+        assert_eq!(
+            text_quads(&game, &quads).len(),
+            glyphs_in(&game, &["SCORE", &digits]),
+            "no points on it"
+        );
+        let heart = sign_quads(&game, &quads, HUD_WHITE).into_iter().any(|q| {
+            let middle = [q.rect[0] + q.rect[2] * 0.5, q.rect[1] + q.rect[3] * 0.5];
+            middle[0] > sign[0] && middle[0] < sign[2] && middle[1] > sign[1] && middle[1] < sign[3]
+        });
+        assert!(heart, "a white heart on it");
+    }
+
+    #[test]
     fn a_near_miss_bonus_rises_over_the_car_and_fades() {
         let (mut game, mut h) = started();
         past_the_fade(&mut game, &mut h);
         game.bonuses.push(Bonus {
+            life: false,
             points: 140,
             age: 0.0,
         });

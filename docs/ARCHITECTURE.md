@@ -424,6 +424,25 @@ face down the world's `-Z` whatever the road was doing.
 
 ---
 
+
+**Spare lives.** Every crash ends through `CarRunner::crash_over`: the crash played out, the
+camera's run into the car played out, or either skipped with the start key. With a spare life
+(`CarRunner::lives`, `--extra-life` for every run) it is `revive` instead of the game-over screen:
+the life is spent, the player's car leaves its `Wreck` (the traffic in it plays on as a side wreck,
+`side_wrecks`), and the car is back in the open lane nearest where it came to rest, straight, at the
+run's speed, with its score, distance and run clock its own still, the camera straight back behind
+it and any chase over. For `REVIVE_SECONDS` (`CarRunner::revived`) the traffic passes through it:
+`touches` is empty, so there is no crash, bump or near miss, and no PIT; the guardrails still hold
+it. Meanwhile the render pass draws it only on alternate `REVIVE_FLICKER`s
+(`CarRunner::player_shown`).
+
+**Ambulances.** Every `AMBULANCE_EVERY` seconds of driving (`CarRunner::ambulance_due`, counted
+across runs and regardless of cops, the rival or a chase) the next traffic car to spawn is an
+ambulance (`Ambulance`, drawn as `AMBULANCE_CAR`), unless a cop or the rival takes that car, in
+which case the next one. It drives as traffic does. The near-miss pass that makes a car honk
+(`NEAR_MISS_GAP`) makes it hand over its spare life instead (`pick_up_life`), once
+(`Ambulance::given`), and only if the player holds none: the player carries one at most. A heart
+sign rises over the car, as a bonus does (`Bonus::life`).
 ### Scoring
 
 The score is its own count (`points`), no longer the distance driven
@@ -759,6 +778,7 @@ the binary is installed.
 |---|---|---|
 | `sports_car.glb` | the player's car, and recoloured, the rival's | Quaternius, CC0 |
 | `car.glb`, `car2.glb`, `police_car.glb`, `suv.glb`, `sports_car2.glb`, `taxi.glb` | traffic cars (the police car is every cop) | Quaternius, CC0 |
+| `ambulance.glb` | the ambulances that carry spare lives, after the rival among the traffic's models (`AMBULANCE_CAR`), fitted to `AMBULANCE_LEN`; its roof lamps `RedLights` and `WhiteLights`, flashing always | Quaternius LowPoly Public Transport, CC0, converted from OBJ |
 | `city/commercial/*.glb` | downtown's and the city's buildings: 14 blocks, 5 skyscrapers, and the kit's colour map and 2 colourways | Kenney City Kit (Commercial) 2.1, CC0 |
 | `city/suburban/*.glb` | the suburbs' 21 houses and 2 street trees, and the kit's colour map and 3 colourways | Kenney City Kit (Suburban) 2.0, CC0 |
 | `city/industrial/*.glb` | the industrial district's 20 factories and warehouses, its yards' props (2 chimneys, 2 tanks, a water tower, 3 shipping containers) and its field's (a solar array, a wind turbine), and the kit's colour map and 3 colourways | Kenney City Kit (Industrial) 2.0, CC0 |
@@ -1016,6 +1036,8 @@ scene's tonemap), so the HUD's colours are the brand's sRGB hex values divided b
 sign reading OFF-RAMP with an exit arrow) over the black title screen, a "PRESS [SPACE] TO START"
 prompt with the key drawn as a key cap, and a "← → STEER  ↑ ACCELERATE" hint; while `Playing`, and while a crash
 plays out, the score on a small green plate in the top-left corner, like a mile marker (beside it, a
+blue motorist-services sign with a white heart while the player holds a spare life, easing in over
+`HUD_LIFE_IN` and out over `HUD_LIFE_OUT` (`CarRunner::life_sign`), and beyond that a
 white regulatory "×2" sign while the score counts double, and over the car, each near-miss bonus on
 a white informational sign that rises and fades: [below](#scoring)), and while cops chase the
 player, a yellow POLICE PURSUIT plaque in the top-right corner, as tall as the score plate and lettered

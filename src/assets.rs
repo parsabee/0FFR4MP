@@ -23,9 +23,9 @@ use stickshift_render_api::{
 };
 
 use crate::config::{
-    Paint, CAR_BOTTOM, CAR_LEN, CAR_YAW, CITY_KIT_SCALE, CLEARCOAT_MATERIALS, CORNER_LAMP_SHARE,
-    GLASS_BLUE_MIN, GLASS_BLUE_OVER_RED, GLOW_MATERIALS, PAINTS, SIGN_SCALE, STREET_TREE_LEAVES,
-    TAIL_LENS_COLOR, WALL_LENGTH,
+    Paint, AMBULANCE_LEN, CAR_BOTTOM, CAR_LEN, CAR_YAW, CITY_KIT_SCALE, CLEARCOAT_MATERIALS,
+    CORNER_LAMP_SHARE, GLASS_BLUE_MIN, GLASS_BLUE_OVER_RED, GLOW_MATERIALS, PAINTS, SIGN_SCALE,
+    STREET_TREE_LEAVES, TAIL_LENS_COLOR, WALL_LENGTH,
 };
 use crate::cops::Beacon;
 use crate::vehicle::Side;
@@ -741,10 +741,21 @@ pub(crate) fn sign_fit(scene: &stickshift_assets::SceneAsset) -> Transform {
 /// its underside at [`CAR_BOTTOM`]. Robust to any model's authored scale /
 /// orientation, since it works from the baked world-space bounds of the geometry.
 pub(crate) fn fit_transform(scene: &stickshift_assets::SceneAsset) -> Transform {
+    fit_to_length(scene, CAR_LEN)
+}
+
+/// [`fit_transform`] for the ambulance: a van, fitted to
+/// [`AMBULANCE_LEN`] nose to tail.
+pub(crate) fn ambulance_fit(scene: &stickshift_assets::SceneAsset) -> Transform {
+    fit_to_length(scene, AMBULANCE_LEN)
+}
+
+/// [`fit_transform`], the longer horizontal extent `length`.
+fn fit_to_length(scene: &stickshift_assets::SceneAsset, length: f32) -> Transform {
     let (min, max) = scene_bounds(scene);
     let size = max - min;
     let horizontal = size.x.max(size.z).max(f32::EPSILON);
-    let scale = CAR_LEN / horizontal;
+    let scale = length / horizontal;
     let rotation = Quat::from_rotation_y(CAR_YAW);
 
     // Pivot: footprint center in X/Z, underside in Y. Scaling + rotating about the

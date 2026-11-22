@@ -55,6 +55,14 @@ pub(crate) struct Cop {
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct Rival;
 
+/// A game-side ECS component on an ambulance in the traffic: passed close, it
+/// hands the player a spare life, once, if the player holds none.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct Ambulance {
+    /// Whether it has handed its spare life over.
+    pub(crate) given: bool,
+}
+
 /// A game-side ECS component on a cop chasing the player, or on the rival: where it is against
 /// the player's car, along the road and across it, each easing toward its
 /// place in the chase ([`crate::cops::formation`]). While it chases, the game

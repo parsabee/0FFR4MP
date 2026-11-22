@@ -51,6 +51,14 @@
 //! chases. `--rival-every <SECONDS>` sets how often it comes, and `--road-rage`
 //! begins every run with it on the player's tail.
 //!
+//! A spare life saves a run from its crash: the crash plays out, and then the
+//! car is back on the road where it came to rest, flickering, the traffic
+//! passing through it for a few seconds. A blue sign with a white heart stands
+//! beside the score while the player holds one. An ambulance comes every three
+//! minutes of driving (`--ambulance-every <SECONDS>`), its roof lamps flashing:
+//! pass it as close as a car would honk at and it hands over a spare life, if
+//! the player holds none. `--extra-life` begins every run holding one.
+//!
 //! The day moves as you drive: six times of day (dawn, morning, noon, afternoon,
 //! dusk, night), a minute of each and then a blend into the next, from the
 //! afternoon on. After dark the headlights, streetlights and windows come on.
@@ -348,6 +356,19 @@ struct Cli {
     #[arg(long)]
     road_rage: bool,
 
+    /// Begin every run holding a spare life: your first crash plays out, and
+    /// then you are back on the road, flickering, the traffic passing through
+    /// you for a few seconds.
+    #[arg(long)]
+    extra_life: bool,
+
+    /// How often an ambulance comes, its roof lamps flashing: the seconds of
+    /// driving between one and the next, whatever else is on the road. Pass
+    /// it close, as close as a car would honk at, and it hands you a spare
+    /// life, if you hold none.
+    #[arg(long, value_name = "SECONDS", default_value_t = config::AMBULANCE_EVERY, value_parser = seconds)]
+    ambulance_every: f32,
+
     /// Begin a diagnostics capture as the game starts: footage, a log of every
     /// frame and a summary, in `diagnostics/offramp-<time>/`. Or start and stop
     /// one from the Graphics menu (Ctrl-Cmd-D), and mark the moment something
@@ -514,7 +535,9 @@ impl Cli {
             })
             .with_chase(self.chase)
             .with_rival_every(self.rival_every)
-            .with_road_rage(self.road_rage);
+            .with_road_rage(self.road_rage)
+            .with_extra_life(self.extra_life)
+            .with_ambulance_every(self.ambulance_every);
         if self.descent {
             return game.at_descent(self.two_way);
         }
@@ -990,6 +1013,31 @@ mod tests {
         }
         // One chase or the other.
         assert!(parse(&["offramp", "--road-rage", "--chase"]).is_err());
+    }
+
+    #[test]
+    fn the_extra_life_flag_begins_every_run_holding_a_spare_life() {
+        let parse = |args: &[&str]| Cli::try_parse_from(args).map(|cli| cli.game());
+        let plain = parse(&["offramp"]).expect("valid");
+        assert_eq!((plain.lives, plain.start_lives), (0, 0));
+        let spare = parse(&["offramp", "--extra-life"]).expect("valid");
+        assert_eq!((spare.lives, spare.start_lives), (1, 1));
+    }
+
+    #[test]
+    fn the_ambulance_flag_sets_how_often_one_comes() {
+        let parse = |args: &[&str]| Cli::try_parse_from(args).map(|cli| cli.game());
+        let plain = parse(&["offramp"]).expect("valid");
+        assert_eq!(plain.ambulance_every, config::AMBULANCE_EVERY);
+        assert_eq!(plain.ambulance_due, config::AMBULANCE_EVERY);
+        let often = parse(&["offramp", "--ambulance-every", "20"]).expect("valid");
+        assert_eq!((often.ambulance_every, often.ambulance_due), (20.0, 20.0));
+        for bad in ["0", "-5", "nan", "inf", "soon"] {
+            assert!(
+                parse(&["offramp", "--ambulance-every", bad]).is_err(),
+                "{bad}"
+            );
+        }
     }
 
     #[test]

@@ -115,6 +115,10 @@ impl CarRunner {
             .iter()
             .filter_map(|(e, (t, _))| {
                 if Some(e) == player_entity {
+                    // Just revived by a spare life, it flickers.
+                    if !self.player_shown() {
+                        return None;
+                    }
                     let lamps = Lamps {
                         braking: self.brake_lit,
                         ..Lamps::default()
@@ -143,6 +147,17 @@ impl CarRunner {
                     let lamps = if chasing {
                         Lamps {
                             blinker: None,
+                            ..lamps
+                        }
+                    } else {
+                        lamps
+                    };
+                    // An ambulance's roof lamps flash, always.
+                    let lamps = if ctx.world().get::<&crate::components::Ambulance>(e).is_ok() {
+                        let (beacon, strobe) = flash(self.session_seconds());
+                        Lamps {
+                            beacon: Some(beacon),
+                            strobe,
                             ..lamps
                         }
                     } else {
