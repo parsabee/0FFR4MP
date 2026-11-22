@@ -40,13 +40,14 @@ use stickshift_render_api::{MaterialParams, MeshHandle};
 
 use crate::assets::{pick_model, Glow, ModelPart};
 use crate::components::{
-    BuildingVariant, CarPaint, GuardrailTag, LotMesh, Obstacle, PlacedModel, RoadTag,
+    BuildingVariant, CarPaint, Chasing, GuardrailTag, LotMesh, Obstacle, PlacedModel, RoadTag,
     StreetlightTag, TrafficVariant, WearTag, WindowLight,
 };
 use crate::config::{
-    BLINKER_GLOW, BRAKE_LIGHT_GLOW, BRAKE_LIGHT_TINT, HEADLAMP_GLOW, SIGN_LEGEND_GLOW,
-    STREETLAMP_GLOW, TAIL_LIGHT_GLOW, WINDOW_GLOW,
+    BLINKER_GLOW, BRAKE_LIGHT_GLOW, BRAKE_LIGHT_TINT, COP_BEACON_GLOW, HEADLAMP_GLOW,
+    SIGN_LEGEND_GLOW, STREETLAMP_GLOW, TAIL_LIGHT_GLOW, WINDOW_GLOW,
 };
+use crate::cops::{flash, Beacon};
 use crate::game::CarRunner;
 use crate::traffic::{Driver, Lamps};
 
@@ -136,6 +137,18 @@ impl CarRunner {
                                 .map(|oncoming| oncoming.driver.lamps())
                         })
                         .unwrap_or_default();
+                    // A chasing cop's roof bar flashes.
+                    let lamps = match &self.pursuit {
+                        Some(chase) if ctx.world().get::<&Chasing>(e).is_ok() => {
+                            let (beacon, strobe) = flash(chase.time);
+                            Lamps {
+                                beacon: Some(beacon),
+                                strobe,
+                                ..lamps
+                            }
+                        }
+                        _ => lamps,
+                    };
                     Some((t.transform, PlacedModel::Traffic(variant, paint, lamps)))
                 } else if ctx.world().get::<&crate::components::WallTag>(e).is_ok() {
                     Some((t.transform, PlacedModel::Wall))
@@ -348,8 +361,9 @@ impl Glows {
     }
 
     /// The material `part` of a `model` glows with: a lit blinker turns the
-    /// corner lamps on its side amber and braking brightens the tail lights, day
-    /// or night; otherwise a part glows as the time of day has it.
+    /// corner lamps on its side amber, braking brightens the tail lights, and a
+    /// chasing police car's roof lamps flash, day or night; otherwise a part
+    /// glows as the time of day has it.
     fn glow(&self, part: &ModelPart, model: PlacedModel) -> MaterialParams {
         let lamps = model.lamps();
         let blinking = part.corner.is_some() && part.corner == lamps.blinker;
@@ -367,6 +381,16 @@ impl Glows {
             Glow::Headlamp => self.headlamp,
             Glow::TailLight => self.tail_light,
             Glow::Window => self.window.map(|c| c * model.windows()),
+            Glow::Beacon(lamp) => {
+                let lit = match lamp {
+                    Beacon::White => lamps.strobe,
+                    colour => lamps.beacon == Some(colour),
+                };
+                if !lit {
+                    return MaterialParams::default();
+                }
+                COP_BEACON_GLOW[lamp as usize]
+            }
         };
         MaterialParams {
             emissive,

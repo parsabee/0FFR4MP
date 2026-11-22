@@ -36,6 +36,44 @@ pub(crate) struct TrafficVariant(
     pub(crate) usize,
 );
 
+/// A game-side ECS component marking a traffic car as a cop ([`crate::cops`]):
+/// a police car that chases the player once it sees it.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct Cop {
+    /// Whether it has given up a chase (or crashed). It never chases again:
+    /// it drives on as traffic.
+    pub(crate) lost: bool,
+    /// Whether the player has slipped past it unseen, and been paid for it.
+    pub(crate) passed: bool,
+}
+
+/// A game-side ECS component on a cop chasing the player: where it is against
+/// the player's car, along the road and across it, each easing toward its
+/// place in the chase ([`crate::cops::formation`]). While it chases, the game
+/// drives it, not its driver; the traffic keeps clear of it.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Chasing {
+    /// Its place in line: `0` the first, which comes up to catch the player.
+    pub(crate) rank: usize,
+    /// How far behind the player it is, centre to centre.
+    pub(crate) behind: crate::cops::Follow,
+    /// How far across the road it is (its offset).
+    pub(crate) across: crate::cops::Follow,
+    /// Its place last step (how far behind, its line across the road) and
+    /// whether that was its own way there, to know how fast its place moves.
+    pub(crate) place: Option<(f32, f32, bool)>,
+    /// The traffic car the player has just threaded past with it on its
+    /// tail (a near miss): it cannot fit through after the player, and swerves
+    /// into the car.
+    pub(crate) squeezed: Option<stickshift_ecs::hecs::Entity>,
+}
+
+/// A game-side ECS marker on a car wrecked in a crash the player made a cop
+/// have: the cop, and the car it hit. It cannot hurt the player: the player's
+/// car passes through it, and it never joins the player's own crash.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Harmless;
+
 /// A game-side ECS component giving a traffic car its colour: an index into
 /// its model's [`Paint::colors`](crate::config::Paint::colors), ignored by a
 /// model that is not painted (the police car, the taxi). Assigned once at spawn

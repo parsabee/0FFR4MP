@@ -14,6 +14,7 @@ use stickshift_math::glam::Vec3;
 use stickshift_render_api::SunSky;
 
 use crate::assets::Glow;
+use crate::cops::Beacon;
 use crate::daytime::{Body, Look, Phase};
 use crate::signs::SignFrame;
 
@@ -861,6 +862,8 @@ pub(crate) const BUMP_ASSET: &str = "bump.wav";
 pub(crate) const CRASH_LOW_ASSET: &str = "crash_low.wav";
 /// The committed crash for a medium or high one: a violent smash.
 pub(crate) const CRASH_HIGH_ASSET: &str = "crash_high.wav";
+/// The committed siren: an American police wail, looped while a cop chases.
+pub(crate) const SIREN_ASSET: &str = "siren.wav";
 
 // ---------------------------------------------------------------------------
 // Buildings
@@ -1507,6 +1510,183 @@ pub(crate) const NIGHT: Look = Look {
 };
 
 // ---------------------------------------------------------------------------
+// Cops
+// ---------------------------------------------------------------------------
+//
+// Police cars cruise in the traffic and chase the player once it is in front of
+// one, inside its sight ([`crate::cops`]). How many there are and how often they
+// come are the `--cops` and `--cop-every` flags; these are their defaults.
+
+/// The most cops on the road at once, unless `--cops` says otherwise: one.
+pub(crate) const COPS_MOST: u32 = 1;
+
+/// The seconds between one cop and the next, on average, unless `--cop-every`
+/// says otherwise: a minute.
+pub(crate) const COP_EVERY: f32 = 60.0;
+
+/// How far each gap between cops is from [`COP_EVERY`] (or `--cop-every`), as
+/// a share of it either way, picked per cop: so one comes every 30 to 90
+/// seconds by default, not like clockwork.
+pub(crate) const COP_EVERY_JITTER: f32 = 0.5;
+
+/// The police car's index in [`TRAFFIC_CAR_ASSETS`]. It is never picked for
+/// random traffic: every police car on the road is a cop.
+pub(crate) const POLICE_CAR: usize = 2;
+
+/// The share of the run's speed a cop cruises at until it sees the player:
+/// steady, at the slow end of the traffic's ([`TRAFFIC_SHARE_MIN`] to
+/// [`TRAFFIC_SHARE_MAX`]), so the traffic passes it, and the player comes up
+/// on it within about 20 seconds of it coming in at the streaming edge.
+pub(crate) const COP_SHARE: f32 = 0.45;
+
+/// How far ahead a cop sees, from its nose, in world units.
+pub(crate) const COP_SIGHT_RANGE: f32 = 40.0;
+
+/// Half the angle of a cop's cone of sight, in degrees: anything nearer the
+/// line straight ahead of it than this (any part of the player's car, across
+/// the road) is seen...
+pub(crate) const COP_SIGHT_HALF_ANGLE_DEG: f32 = 25.0;
+
+/// ...as far across as the lanes beside its own, and no further: this many
+/// lanes either side of its own. A cop keeps to an edge lane, so on a road of
+/// three lanes the player can slip past it in the far one, unseen.
+pub(crate) const COP_SIGHT_LANES: f32 = 1.0;
+
+/// The bonus for slipping past a cop unseen (once the player is past where
+/// it can see), and for making one crash: paid like a near miss
+/// ([`NEAR_MISS_POINTS`]), scaled up with the run's speed and doubled while
+/// Up is held.
+pub(crate) const COP_SNEAK_POINTS: f32 = 200.0;
+
+/// See [`COP_SNEAK_POINTS`].
+pub(crate) const COP_CRASH_POINTS: f32 = 200.0;
+
+/// How many wrecked cops can smoke or burn at once: each crash lights its
+/// own steam, smoke or flames, as the player's does, from this many sets.
+pub(crate) const COP_WRECK_FX: usize = 3;
+
+/// How far a chasing cop on the player's tail swerves toward the car the
+/// player has just threaded past (a near miss), in world units: it cannot
+/// fit through the gap after the player, and clips the car.
+pub(crate) const COP_SQUEEZE: f32 = 0.7;
+
+/// How much further back than it can be seen a chasing cop starts driving
+/// round the traffic, in world units, so it is never in a car as it comes
+/// into view. Within view it can only steer and brake as hard as a car can:
+/// a car it cannot get round, it crashes into.
+pub(crate) const COP_PLAN_MARGIN: f32 = 6.0;
+
+/// Seconds a chasing cop takes to come up from right behind the player to
+/// its rear quarter, where it runs it off the road. It only comes up while
+/// the player is not accelerating and it has an opening ([`COP_OPENING_AHEAD`])...
+pub(crate) const COP_RUN_IN_SECONDS: f32 = 1.6;
+
+/// ...and otherwise backs off, all the way, in this many seconds.
+pub(crate) const COP_BACK_OFF_SECONDS: f32 = 0.8;
+
+/// An opening for the cop to come up beside the player: no traffic in the
+/// lane it comes up in, from where it is to this far ahead of the player, in
+/// world units, which the player would reach while it comes up.
+pub(crate) const COP_OPENING_AHEAD: f32 = 25.0;
+
+/// The room an opening leaves across the road between the cop and any car
+/// beside the line it comes up on, in world units: the next lane clear, not a
+/// gap to squeeze into.
+pub(crate) const COP_OPENING_ROOM: f32 = 1.0;
+
+/// Seconds of accelerating that lose a chase...
+pub(crate) const COP_ESCAPE_SECONDS: f32 = 10.0;
+
+/// ...which count back down this many times as fast while the player does not
+/// accelerate: 8 seconds of it, then 1 of not, leaves 6.
+pub(crate) const COP_ESCAPE_DRAIN: f32 = 2.0;
+
+/// How far behind the player the chasing cop keeps while the player stays
+/// ahead of it, centre to centre, in world units: a car length and a bit
+/// between their bumpers, in view of the chase camera.
+pub(crate) const COP_TRAIL_GAP: f32 = 6.5;
+
+/// How much further back each other chasing cop keeps, in line behind the
+/// first.
+pub(crate) const COP_CONVOY_GAP: f32 = 7.0;
+
+/// Where the cop's nose meets the player's car to run it off the road: this
+/// share of the player's half length behind its middle, on its rear quarter.
+pub(crate) const COP_PIT_ALONG: f32 = 0.6;
+
+/// How far the cop's side overlaps the player's as it makes contact, in world
+/// units: the push.
+pub(crate) const COP_PIT_OVERLAP: f32 = 0.2;
+
+/// How quickly a chasing cop closes on where it means to be, in radians a
+/// second, along the road and across it: it eases in, with no overshoot.
+pub(crate) const COP_RESPONSE: (f32, f32) = (2.6, 3.6);
+
+/// The hardest a chasing cop speeds up or slows down against the player, in
+/// world units a second squared: about one g.
+pub(crate) const COP_ACCEL: f32 = 10.0;
+
+/// The fastest a chasing cop closes on the player, or drops back, against the
+/// player's speed, in world units a second.
+pub(crate) const COP_CLOSING_SPEED: f32 = 18.0;
+
+/// How far in front of the chase camera a chasing cop must be, in world
+/// units, for it to be seen: the camera shows the road from about 5 in front
+/// of it, and a cop's nose reaches about 1.5 ahead of its middle. Further
+/// back than that a cop is out of view, and goes straight for its place: it
+/// only drives round the traffic where it can be seen doing it.
+pub(crate) const COP_SEEN_AHEAD_OF_CAMERA: f32 = 3.0;
+
+/// How far back the player's wake is kept, in world units: further than any
+/// chasing cop keeps behind it.
+pub(crate) const COP_WAKE: f32 = 150.0;
+
+/// How far ahead a chasing cop looks for traffic in its line, in world units.
+pub(crate) const COP_LOOK_AHEAD: f32 = 20.0;
+
+/// The fastest a chasing cop moves across the road, in world units a second:
+/// a lane in about half a second, as the player's car changes lanes.
+pub(crate) const COP_SIDE_SPEED: f32 = 6.0;
+
+/// The room a chasing cop keeps from traffic, beside and ahead, in world units.
+pub(crate) const COP_ROOM: f32 = 0.35;
+
+/// How fast the cop's tap spins the player's car round, in radians a second,
+/// turning it toward the cop's side: against the wreck's spin dying away
+/// ([`CRASH_SPIN_DECEL`]), it turns about half way round...
+pub(crate) const COP_PIT_SPIN: f32 = 6.5;
+
+/// ...and how fast it shoves its back away from the cop, in world units a
+/// second.
+pub(crate) const COP_PIT_PUSH: f32 = 2.5;
+
+/// The bonus for losing the cops, at the start's speed: paid like a near miss
+/// ([`NEAR_MISS_POINTS`]), scaled up with the run's speed and doubled while Up
+/// is held.
+pub(crate) const COP_ESCAPE_POINTS: f32 = 1000.0;
+
+/// Seconds a chasing cop's roof bar takes to flash red and then blue.
+pub(crate) const COP_FLASH_PERIOD: f32 = 0.5;
+
+/// Seconds its white lamp strobes each time the colours change.
+pub(crate) const COP_STROBE_SECONDS: f32 = 0.08;
+
+/// Emissive colours of the roof bar's red, blue and white lamps while they are
+/// lit, day or night: bright enough to read as lights in sunlight.
+pub(crate) const COP_BEACON_GLOW: [[f32; 3]; 3] =
+    [[6.0, 0.15, 0.1], [0.1, 0.6, 6.0], [5.0, 5.0, 5.0]];
+
+/// At night, the colour each flash throws on the road around the cop (red,
+/// then blue)...
+pub(crate) const COP_FLASH_COLORS: [[f32; 3]; 2] = [[1.0, 0.08, 0.05], [0.1, 0.3, 1.0]];
+
+/// ...how bright it is...
+pub(crate) const COP_FLASH_INTENSITY: f32 = 60.0;
+
+/// ...and how far it reaches, in world units.
+pub(crate) const COP_FLASH_RANGE: f32 = 9.0;
+
+// ---------------------------------------------------------------------------
 // Clear coat
 // ---------------------------------------------------------------------------
 
@@ -1545,11 +1725,16 @@ pub(crate) const CLEARCOAT_MATERIALS: [(&str, f32); 5] = [
 /// The materials that glow after dark, by the name the model's author gave them
 /// (`MeshAsset::material_name`), and what each glows as. The Quaternius cars name
 /// their lamps `Headlights` and `TailLights` (the sports car's rear lamp is
-/// `BrakeLight`); the Kenney buildings name their glass `window`.
-pub(crate) const GLOW_MATERIALS: [(&str, Glow); 4] = [
+/// `BrakeLight`), and the police car its roof bar's blue and white lamps
+/// `BlueLights` and `WhiteLights` (its red one shares the tail lights'
+/// material, and is told apart by where it is: [`crate::assets::load_model`]);
+/// the Kenney buildings name their glass `window`.
+pub(crate) const GLOW_MATERIALS: [(&str, Glow); 6] = [
     ("Headlights", Glow::Headlamp),
     ("TailLights", Glow::TailLight),
     ("BrakeLight", Glow::TailLight),
+    ("BlueLights", Glow::Beacon(Beacon::Blue)),
+    ("WhiteLights", Glow::Beacon(Beacon::White)),
     ("window", Glow::Window),
 ];
 
@@ -1576,7 +1761,7 @@ pub(crate) const TAIL_LENS_COLOR: [f32; 3] = [0.3, 0.015, 0.015];
 pub(crate) const BLINKER_GLOW: [f32; 3] = [5.0, 0.35, 0.0];
 /// A lamp counts as a corner lamp (one a blinker flashes) where it is at least
 /// this share of the car's half length from its middle. Lamps nearer the middle
-/// (a police car's roof bar) never flash.
+/// (a police car's roof bar) never blink: they flash in a chase instead.
 pub(crate) const CORNER_LAMP_SHARE: f32 = 0.75;
 /// Emissive colour of a lit building's windows, before its own brightness
 /// ([`WINDOW_LIGHT_RANGE`]): warm interior light.
@@ -1734,3 +1919,9 @@ pub(crate) const BRAKE_SCREECH_FADE: f32 = 0.12;
 pub(crate) const CAMERA_RAM_VOLUME: Volume = Volume(-6.0);
 /// A traffic car's horn: about level with the music, under a crash.
 pub(crate) const HORN_VOLUME: Volume = Volume(-16.0);
+/// A chasing cop's siren, while it trails the player: under the music...
+pub(crate) const SIREN_FAR_VOLUME: Volume = Volume(-24.0);
+/// ...rising to over it as the cop comes up to run the player off the road.
+pub(crate) const SIREN_NEAR_VOLUME: Volume = Volume(-13.0);
+/// Seconds the siren takes to die away once the cops give up.
+pub(crate) const SIREN_FADE: f32 = 1.2;

@@ -76,6 +76,7 @@ use crate::config::{
     TRAFFIC_SIGNAL_LEAD, TRAFFIC_SIGNAL_PATIENCE, TRAFFIC_SPAWN_CHANCE, TRAFFIC_WHIM_SECONDS,
     WHEELBASE,
 };
+use crate::cops::Beacon;
 use crate::game::CarRunner;
 use crate::lanes::{Rails, Shift};
 use crate::rng::{hash_u64, Rng};
@@ -135,6 +136,10 @@ pub(crate) struct Driver {
     pub(crate) wrecked: bool,
     /// Whether it signals before changing lanes (three drivers in four).
     pub(crate) signals: bool,
+    /// A lane it keeps to, if it has one (a cop's: [`crate::cops`]): it never
+    /// changes lanes to pass or on a whim, moves out of it only while it is
+    /// exit-only (never taking an exit), and moves back once it can.
+    pub(crate) home: Option<usize>,
     /// A lane change it is signalling for: the lane, and the seconds until it
     /// moves (negative while it waits for a gap).
     pending: Option<(usize, f32)>,
@@ -155,6 +160,10 @@ pub(crate) struct Lamps {
     pub(crate) blinker: Option<Side>,
     /// Whether its brake lights are on.
     pub(crate) braking: bool,
+    /// A chasing police car's roof lamp lit this frame, red or blue, if any.
+    pub(crate) beacon: Option<Beacon>,
+    /// Whether a chasing police car's white roof lamp strobes this frame.
+    pub(crate) strobe: bool,
 }
 
 /// A car on the road as traffic sees it: the player's or another traffic car.
@@ -256,6 +265,7 @@ impl Driver {
             half_width,
             wrecked: false,
             signals,
+            home: None,
             pending: None,
             blinking: 0.0,
             whim,
@@ -277,6 +287,7 @@ impl Driver {
         Lamps {
             blinker: self.signalling().filter(|_| lit),
             braking: self.braking > 0.0,
+            ..Lamps::default()
         }
     }
 
@@ -573,6 +584,29 @@ fn decide(
         return;
     }
 
+    // Keeping to a lane of its own: out of it while it is exit-only, to the
+    // nearest lane it may join, and back into it once it may again.
+    if let Some(home) = driver.home {
+        let want = if joinable[home] {
+            Some(home)
+        } else {
+            beside(home).find(|&lane| joinable[lane])
+        };
+        let lane = want.filter(|&lane| {
+            lane != driver.lane && safe(me, cruise, lane, driver.line(lane), others, player)
+        });
+        if let Some(lane) = lane {
+            if driver.signals {
+                driver.pending = Some((lane, TRAFFIC_SIGNAL_LEAD));
+                driver.blinking = 0.0;
+            } else {
+                driver.from = driver.lane;
+                driver.lane = lane;
+            }
+        }
+        return;
+    }
+
     let everyone: Vec<Body> = others.iter().copied().chain([*player]).collect();
     let here = ahead_in(me, driver.lane, driver.line(driver.lane), &everyone);
     let stuck = here.is_some_and(|(gap, speed)| {
@@ -764,6 +798,33 @@ mod tests {
     /// A player far behind, out of everyone's way, at `speed`.
     fn player_far_behind(speed: f32) -> Body {
         body(0.0, 500.0, speed)
+    }
+
+    #[test]
+    fn a_driver_keeping_to_its_lane_leaves_it_only_while_it_is_an_exits_and_comes_back() {
+        let mut cars = vec![car(2, -20.0, 0.5, false, 10.0)];
+        cars[0].driver.home = Some(2);
+        // It would change lanes on a whim at once, but keeps to its own.
+        cars[0].driver.whim = 0.0;
+        let player = player_far_behind(20.0);
+        let lane = |cars: &[Car]| cars[0].driver.lane;
+        for _ in 0..300 {
+            drive(&mut cars, &player, &[], 20.0, FIXED_DT);
+        }
+        assert_eq!(lane(&cars), 2, "keeps to its lane");
+        // Its lane exit-only: out of it, into the one beside it...
+        cars[0].joinable = [true, true, false];
+        for _ in 0..300 {
+            drive(&mut cars, &player, &[], 20.0, FIXED_DT);
+        }
+        assert_eq!(lane(&cars), 1, "out of the exit's lane");
+        assert!(!cars[0].driver.moving(), "settled in it");
+        // ...and back once it may.
+        cars[0].joinable = [true; LANES];
+        for _ in 0..300 {
+            drive(&mut cars, &player, &[], 20.0, FIXED_DT);
+        }
+        assert_eq!(lane(&cars), 2, "back in its own lane");
     }
 
     #[test]

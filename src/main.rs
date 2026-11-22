@@ -27,6 +27,17 @@
 //! The score counts the run's speed, double while Up is held, and threading
 //! between two obstacles side by side pays a near-miss bonus.
 //!
+//! Police cars cruise in the traffic, one every minute or so, each in an edge
+//! lane, seeing its own lane and the next. A cop the player passes in its
+//! sight gives chase (in the far lane of three the player can slip past,
+//! unseen, for a bonus). Off Up, with an opening beside the player, it comes
+//! up and runs the player off the road; holding Up keeps it back, and ten
+//! seconds of Up (or an exit) loses it, for a bonus. A chasing
+//! cop that cannot get round a car crashes into it (and one on the player's
+//! tail through a near miss cannot fit), for a bonus. `--cops <N>` sets the
+//! most at once (`0` for none), and `--cop-every <SECONDS>` how often one
+//! comes.
+//!
 //! The day moves as you drive: six times of day (dawn, morning, noon, afternoon,
 //! dusk, night), a minute of each and then a blend into the next, from the
 //! afternoon on. After dark the headlights, streetlights and windows come on.
@@ -58,7 +69,9 @@
 //! - **Left** — steer left, for as long as it is held.
 //! - **Right** — steer right, for as long as it is held.
 //! - **Up** — accelerate, for as long as it is held: up to twice the run's
-//!   speed after a second, back down over half a second once let go.
+//!   speed after a second, back down over half a second once let go. With a
+//!   cop chasing, it keeps the cop from coming up to run the car off the road,
+//!   and ten seconds of it loses the cop.
 //! - **Down** — brake, the brake lights on: slowing at a rate that would halve
 //!   the speed in half a second, back up over a second once let go. Held any
 //!   longer than 0.3 s, the chase camera (which does not brake) runs into the
@@ -141,6 +154,7 @@ mod assets;
 mod city;
 mod components;
 mod config;
+mod cops;
 mod crack;
 mod crash;
 mod daytime;
@@ -283,6 +297,28 @@ struct Cli {
     /// from 2021 on), and exit.
     #[arg(long)]
     list_devices: bool,
+
+    /// The most cops on the road at once: police cars cruising in the traffic,
+    /// which chase you once you pass in front of one, in its sight. 0 for none.
+    #[arg(long, value_name = "N", default_value_t = config::COPS_MOST)]
+    cops: u32,
+
+    /// How often a cop comes: the seconds between one and the next, on
+    /// average (each gap give or take half of that).
+    #[arg(long, value_name = "SECONDS", default_value_t = config::COP_EVERY, value_parser = seconds)]
+    cop_every: f32,
+}
+
+/// A number of seconds for a flag: more than none, and finite.
+fn seconds(text: &str) -> Result<f32, String> {
+    let seconds: f32 = text
+        .parse()
+        .map_err(|_| format!("`{text}` is not a number"))?;
+    if seconds.is_finite() && seconds > 0.0 {
+        Ok(seconds)
+    } else {
+        Err(format!("`{text}` is not a number of seconds above 0"))
+    }
 }
 
 /// The heights a recording (`--record`) can be made at.
@@ -413,7 +449,11 @@ impl Cli {
             .with_seed(self.seed.unwrap_or(config::SEED))
             .with_time_of_day(self.time_of_day())
             .with_start_speed(speed)
-            .with_device(self.device_window().map(|d| d.screen.id));
+            .with_device(self.device_window().map(|d| d.screen.id))
+            .with_cops(cops::CopSettings {
+                most: self.cops,
+                every: self.cop_every,
+            });
         if self.descent {
             return game.at_descent(self.two_way);
         }
@@ -851,5 +891,26 @@ mod tests {
     fn smoke_prints_the_expected_contract_line() {
         // Guards the exact `--smoke` stdout contract (`smoke: 120 frames OK`).
         assert_eq!(smoke_report(SMOKE_FRAMES), "smoke: 120 frames OK");
+    }
+
+    #[test]
+    fn the_cop_flags_set_how_many_cops_and_how_often_and_default_to_one_a_minute() {
+        let cops = |args: &[&str]| {
+            let game = Cli::try_parse_from(args).expect("valid flags").game();
+            game.cops
+        };
+        let defaults = cops(&["offramp"]);
+        assert_eq!(defaults.most, config::COPS_MOST);
+        assert_eq!(defaults.every, config::COP_EVERY);
+        let busy = cops(&["offramp", "--cops", "3", "--cop-every", "12.5"]);
+        assert_eq!((busy.most, busy.every), (3, 12.5));
+        assert_eq!(cops(&["offramp", "--cops", "0"]).most, 0, "none at all");
+        for bad in ["0", "-5", "nan", "inf", "soon"] {
+            assert!(
+                Cli::try_parse_from(["offramp", "--cop-every", bad]).is_err(),
+                "--cop-every {bad}"
+            );
+        }
+        assert!(Cli::try_parse_from(["offramp", "--cops", "-1"]).is_err());
     }
 }
