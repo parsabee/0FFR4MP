@@ -198,22 +198,23 @@ pub(crate) fn load_recoloured_model(
 }
 
 /// One of the city's models (see [`crate::city`]), at [`CITY_KIT_SCALE`] times
-/// `scale` ([`city_fit`]), drawn with its kit's colour map `colours` in place
-/// of the 1-pixel placeholder the file carries (so the map is decoded once for
-/// the kit, not once a model), its glass split off to glow at night if it has
-/// `windows`: its triangles that sample the colour map's light blue
-/// ([`is_glass`]), drawn as a part of their own that glows as
-/// [`Glow::Window`]. The City Kit models give their glass no material of its
-/// own, so it is found by colour.
+/// `scale` ([`city_fit`]). A City Kit's model draws with its kit's colour map
+/// `colours` in place of the 1-pixel placeholder the file carries (so the map
+/// is decoded once for the kit, not once a model), its glass split off to
+/// glow at night if it has `windows`: its triangles that sample the colour
+/// map's light blue ([`is_glass`]), drawn as a part of their own that glows
+/// as [`Glow::Window`]. The City Kit models give their glass no material of
+/// its own, so it is found by colour. A model of a kit with no shared colour
+/// map (`colours` none) draws with the textures it carries.
 pub(crate) fn load_city_model(
     cache: &mut AssetCache,
     renderer: &mut dyn Renderer,
     path: &str,
     scale: f32,
     windows: bool,
-    colours: &ColourMap,
+    colours: Option<&ColourMap>,
 ) -> Model {
-    let city = Some((colours, windows));
+    let city = colours.map(|colours| (colours, windows));
     let mut model = load_model_with(cache, renderer, path, city_fit, None, None, city);
     if scale != 1.0 {
         // A prop drawn bigger or smaller than its kit.
@@ -222,7 +223,9 @@ pub(crate) fn load_city_model(
             part.local = resize * part.local;
         }
         model.footprint *= scale;
-        model.half_height *= scale;
+        // Its top scales; the underside it is measured from does not.
+        let top = 2.0 * model.half_height + CAR_BOTTOM;
+        model.half_height = (top * scale - CAR_BOTTOM) / 2.0;
     }
     model
 }
