@@ -167,6 +167,63 @@ pub(crate) fn load_painted_model(
     fit: fn(&stickshift_assets::SceneAsset) -> Transform,
     paint: Option<Paint>,
 ) -> Model {
+    load_model_with(cache, renderer, path, fit, paint, None)
+}
+
+/// Two cells of a colour atlas to swap, as (column, row), and the side of a
+/// cell in pixels.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct CellSwap {
+    /// The two cells.
+    pub(crate) cells: [[u32; 2]; 2],
+    /// The side of a cell, in pixels.
+    pub(crate) size: u32,
+}
+
+/// [`load_model`], with two cells of its textures' colour atlas swapped
+/// before they are uploaded: the model in other colours, sharing its meshes
+/// with the model as it is (the cache uploads them once). The rival is the
+/// player's car so, its bodywork's and stripes' colours swapped
+/// ([`RIVAL_SWAP_CELLS`](crate::config::RIVAL_SWAP_CELLS)).
+pub(crate) fn load_recoloured_model(
+    cache: &mut AssetCache,
+    renderer: &mut dyn Renderer,
+    path: &str,
+    fit: fn(&stickshift_assets::SceneAsset) -> Transform,
+    swap: CellSwap,
+) -> Model {
+    load_model_with(cache, renderer, path, fit, None, Some(swap))
+}
+
+/// `rgba8`, an image `width` pixels wide, with the pixels of `swap`'s two
+/// cells swapped. A cell past the image's edge is left as it is.
+pub(crate) fn swap_cells(rgba8: &mut [u8], width: u32, swap: CellSwap) {
+    let height = rgba8.len() as u32 / (4 * width.max(1));
+    let [[ac, ar], [bc, br]] = swap.cells;
+    let inside = |c: u32, r: u32| (c + 1) * swap.size <= width && (r + 1) * swap.size <= height;
+    if !inside(ac, ar) || !inside(bc, br) {
+        return;
+    }
+    let row_bytes = (swap.size * 4) as usize;
+    for y in 0..swap.size {
+        let start = |c: u32, r: u32| (((r * swap.size + y) * width + c * swap.size) * 4) as usize;
+        let (a, b) = (start(ac, ar), start(bc, br));
+        for i in 0..row_bytes {
+            rgba8.swap(a + i, b + i);
+        }
+    }
+}
+
+/// [`load_painted_model`], its textures' colour atlas cells swapped as
+/// `swap` says, if it says.
+fn load_model_with(
+    cache: &mut AssetCache,
+    renderer: &mut dyn Renderer,
+    path: &str,
+    fit: fn(&stickshift_assets::SceneAsset) -> Transform,
+    paint: Option<Paint>,
+    swap: Option<CellSwap>,
+) -> Model {
     let asset = cache
         .load(renderer, path)
         .unwrap_or_else(|e| panic!("import model asset {path}: {e}"));
@@ -203,10 +260,15 @@ pub(crate) fn load_painted_model(
         // pipeline can sample it. A mesh with no texture stays `None` and is
         // drawn on the untextured pipeline.
         let texture = mesh.base_color.as_ref().map(|tex| {
+            let swapped = swap.map(|swap| {
+                let mut rgba8 = tex.rgba8.clone();
+                swap_cells(&mut rgba8, tex.width, swap);
+                rgba8
+            });
             renderer.create_texture(&TextureData {
                 width: tex.width,
                 height: tex.height,
-                rgba8: &tex.rgba8,
+                rgba8: swapped.as_deref().unwrap_or(&tex.rgba8),
                 color_space: ColorSpace::Srgb,
             })
         });
@@ -523,4 +585,103 @@ pub(crate) fn pick_model(models: &[Model], i: usize) -> Option<&Model> {
 /// mesh uses — the same layout the untextured Phong pipeline binds.
 pub(crate) fn color_layout() -> VertexLayout {
     stickshift_assets::render_vertex_layout()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::asset_root::asset_path;
+    use crate::config::{PLAYER_CAR_ASSET, RIVAL_ATLAS_CELL, RIVAL_SWAP_CELLS};
+
+    /// The colour of the pixel in the middle of cell (`column`, `row`) of an
+    /// atlas `width` pixels wide in cells of `size`.
+    fn cell_colour(rgba8: &[u8], width: u32, size: u32, [column, row]: [u32; 2]) -> [u8; 3] {
+        let (x, y) = (column * size + size / 2, row * size + size / 2);
+        let i = ((y * width + x) * 4) as usize;
+        [rgba8[i], rgba8[i + 1], rgba8[i + 2]]
+    }
+
+    #[test]
+    fn swapping_two_cells_swaps_their_pixels_and_nothing_else() {
+        // A 4 x 3 atlas of 2-pixel cells, each pixel its own value.
+        let (width, height) = (8u32, 6u32);
+        let image: Vec<u8> = (0..width * height * 4).map(|i| (i % 251) as u8).collect();
+        let swap = CellSwap {
+            cells: [[0, 0], [3, 2]],
+            size: 2,
+        };
+        let mut swapped = image.clone();
+        swap_cells(&mut swapped, width, swap);
+        let at = |x: u32, y: u32| ((y * width + x) * 4) as usize;
+        for y in 0..height {
+            for x in 0..width {
+                let (from_x, from_y) = match (x / 2, y / 2) {
+                    (0, 0) => (x + 6, y + 4),
+                    (3, 2) => (x - 6, y - 4),
+                    _ => (x, y),
+                };
+                assert_eq!(
+                    swapped[at(x, y)..at(x, y) + 4],
+                    image[at(from_x, from_y)..at(from_x, from_y) + 4],
+                    "pixel {x}, {y}"
+                );
+            }
+        }
+        // A cell off the image leaves it as it was.
+        let mut untouched = image.clone();
+        swap_cells(
+            &mut untouched,
+            width,
+            CellSwap {
+                cells: [[0, 0], [4, 0]],
+                size: 2,
+            },
+        );
+        assert_eq!(untouched, image);
+    }
+
+    #[test]
+    fn the_rival_is_the_players_car_black_with_a_yellow_stripe() {
+        let scene = stickshift_assets::import_gltf(asset_path(PLAYER_CAR_ASSET)).expect("import");
+        let atlas = scene
+            .meshes
+            .iter()
+            .find_map(|mesh| mesh.base_color.as_ref())
+            .expect("the car's colour atlas");
+        let swap = CellSwap {
+            cells: RIVAL_SWAP_CELLS,
+            size: RIVAL_ATLAS_CELL,
+        };
+        let [body, stripe] = RIVAL_SWAP_CELLS;
+        let colour = |rgba8: &[u8], cell| cell_colour(rgba8, atlas.width, RIVAL_ATLAS_CELL, cell);
+        let (yellow, black) = (colour(&atlas.rgba8, body), colour(&atlas.rgba8, stripe));
+        // The player's car: yellow, with black stripes.
+        assert!(
+            yellow[0] > 180 && yellow[1] > 120 && yellow[2] < 40,
+            "{yellow:?}"
+        );
+        assert!(black.iter().all(|c| *c < 50), "{black:?}");
+        // The rival's: the other way round.
+        let mut rival = atlas.rgba8.clone();
+        swap_cells(&mut rival, atlas.width, swap);
+        assert_eq!(colour(&rival, body), black);
+        assert_eq!(colour(&rival, stripe), yellow);
+        // The rest as it was: its windows, trim and wheels (whose black is
+        // the same as the stripes', in a cell of its own).
+        let changed = rival
+            .chunks_exact(4)
+            .zip(atlas.rgba8.chunks_exact(4))
+            .enumerate()
+            .filter(|(_, (a, b))| a != b)
+            .map(|(i, _)| {
+                let (x, y) = (i as u32 % atlas.width, i as u32 / atlas.width);
+                [x / RIVAL_ATLAS_CELL, y / RIVAL_ATLAS_CELL]
+            });
+        for cell in changed {
+            assert!(RIVAL_SWAP_CELLS.contains(&cell), "{cell:?} changed");
+        }
+        for wheel in [[2, 23], [3, 23]] {
+            assert_eq!(colour(&rival, wheel), colour(&atlas.rgba8, wheel));
+        }
+    }
 }

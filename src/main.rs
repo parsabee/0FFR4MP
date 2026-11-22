@@ -40,6 +40,17 @@
 //! give chase, a yellow POLICE PURSUIT sign stands in the HUD's top-right corner,
 //! its beacons flashing.
 //!
+//! Every two minutes or so, when no cop is about, the rival comes: the
+//! player's own car, black with a yellow stripe, faster than the traffic. Once
+//! the player gets past it, it chases it, and when the moment is right it
+//! comes past, cuts in front and brake-checks it, again and again: a tap of
+//! the brakes or a move into another lane gets the player clear, driving into
+//! it ends the run. It never gives up: only making it crash, or taking an exit
+//! (which it follows the player into, hitting the barrels), ends its chase,
+//! for a bonus. A black ROAD RAGE sign stands in the HUD's corner while it
+//! chases. `--rival-every <SECONDS>` sets how often it comes, and `--road-rage`
+//! begins every run with it on the player's tail.
+//!
 //! The day moves as you drive: six times of day (dawn, morning, noon, afternoon,
 //! dusk, night), a minute of each and then a blend into the next, from the
 //! afternoon on. After dark the headlights, streetlights and windows come on.
@@ -113,6 +124,10 @@
 //!   a car, and taking an exit.
 //! - [`game`] — [`game::CarRunner`], the [`stickshift_core::Game`] implementation:
 //!   steering input, scoring, streaming, collision.
+//! - [`cops`] — the cops' rules: when one is due, what it sees, a chase's
+//!   counts, where each chasing cop means to be, and the roof bar's flash.
+//! - [`rival`] — the rival's rules: when it is due, a chase's moves (on the
+//!   tail, coming past, in front, braking), its openings and its brake check.
 //! - [`crack`] — the chase camera's cracked lens, braked too long: the cracks
 //!   drawn once into an image and laid over the screen from where the car is.
 //! - [`crash`] — crashes: how hard a hit is, and the cars in a crash as boxes
@@ -167,6 +182,7 @@ mod hud;
 mod lanes;
 mod lighting;
 mod render;
+mod rival;
 mod rng;
 mod road;
 mod scenery;
@@ -311,8 +327,19 @@ struct Cli {
     cop_every: f32,
 
     /// Begin every run with a cop on your tail, chasing you.
-    #[arg(long)]
+    #[arg(long, conflicts_with = "road_rage")]
     chase: bool,
+
+    /// How often the rival comes, the black car with the yellow stripe that
+    /// brake-checks you: the seconds between one and the next, on average
+    /// (each gap give or take half of that). It never comes while a cop is
+    /// about.
+    #[arg(long, value_name = "SECONDS", default_value_t = config::RIVAL_EVERY, value_parser = seconds)]
+    rival_every: f32,
+
+    /// Begin every run with the rival on your tail, chasing you.
+    #[arg(long)]
+    road_rage: bool,
 }
 
 /// A number of seconds for a flag: more than none, and finite.
@@ -460,7 +487,9 @@ impl Cli {
                 most: self.cops,
                 every: self.cop_every,
             })
-            .with_chase(self.chase);
+            .with_chase(self.chase)
+            .with_rival_every(self.rival_every)
+            .with_road_rage(self.road_rage);
         if self.descent {
             return game.at_descent(self.two_way);
         }
@@ -919,6 +948,22 @@ mod tests {
             );
         }
         assert!(Cli::try_parse_from(["offramp", "--cops", "-1"]).is_err());
+    }
+
+    #[test]
+    fn the_rival_flags_set_how_often_it_comes_and_begin_every_run_with_it() {
+        let parse = |args: &[&str]| Cli::try_parse_from(args).map(|cli| cli.game());
+        let plain = parse(&["offramp"]).expect("valid");
+        assert_eq!(plain.rival_every, config::RIVAL_EVERY);
+        assert!(!plain.rage_start);
+        let rage = parse(&["offramp", "--road-rage", "--rival-every", "30"]).expect("valid");
+        assert!(rage.rage_start);
+        assert_eq!(rage.rival_every, 30.0);
+        for bad in ["0", "-5", "nan", "inf", "soon"] {
+            assert!(parse(&["offramp", "--rival-every", bad]).is_err(), "{bad}");
+        }
+        // One chase or the other.
+        assert!(parse(&["offramp", "--road-rage", "--chase"]).is_err());
     }
 
     #[test]

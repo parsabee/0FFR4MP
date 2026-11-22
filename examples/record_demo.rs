@@ -65,6 +65,8 @@ mod lanes;
 mod lighting;
 #[path = "../src/render.rs"]
 mod render;
+#[path = "../src/rival.rs"]
+mod rival;
 #[path = "../src/rng.rs"]
 mod rng;
 #[path = "../src/road.rs"]

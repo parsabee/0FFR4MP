@@ -314,6 +314,12 @@ impl Driver {
         self.braking = BRAKE_LIGHT_HOLD;
     }
 
+    /// Put its brake lights out: the rival, driven by the game, letting off
+    /// its brakes.
+    pub(crate) fn release_brakes(&mut self) {
+        self.braking = 0.0;
+    }
+
     /// Keep it in its lane for the next `seconds`: no lane change under way,
     /// none signalled, and no whim for one until then. For the tests that
     /// need a car to stay put.

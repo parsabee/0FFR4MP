@@ -283,6 +283,61 @@ at night lighting the road around it, and the siren is a looped layer whose leve
 first cop closes. When a cop leaves the chase the rest are numbered afresh, nearest first, so the
 next comes up.
 
+### The rival
+
+The rival ([rival.rs](../src/rival.rs) holds the rules, free of the world; [game.rs](../src/game.rs)
+plays them out, with the cops' machinery) is the player's own car turned inside out. Its model is
+the player's, loaded again with two cells of its colour atlas swapped before the texture is
+uploaded (`assets::load_recoloured_model`, `RIVAL_SWAP_CELLS`): the bodywork's yellow and the
+stripes' black. It shares the player's meshes and has a texture of its own, and it is a traffic
+model like any other, at index `RIVAL_CAR` after `TRAFFIC_CAR_ASSETS`, never picked for random
+traffic, so everything that handles a traffic car by its variant (collision, lamps, headlights,
+wrecks) handles it.
+
+**Coming.** A countdown of its own (`rival_due`, `--rival-every` seconds give or take half) runs
+down as the cops' does. Once it has, and no cop is about (on the road or chasing), the next
+traffic car to spawn is the rival, with the `Rival` component, at `RIVAL_SHARE` of the run's
+speed: faster than any traffic, slower than the player. Nor does a cop come while it is about.
+Until it chases, it drives as traffic does, and may even take an exit.
+
+**The chase.** Once the player's car is wholly past it (`spot_rival`), it gets the cops'
+`Chasing` component, so the traffic keeps clear of it and leaves its driving to the game, and a
+`Rage` starts. `drive_rival` runs each step after the cops: the rage's next move
+(`Rage::step`, from what the rival sees: how far behind it is, whether it has an opening, whether
+it is lined up), then its place for that move, eased into along the road and across it as a
+chasing cop's is (`cops::Follow`):
+
+- **Tail:** in the player's wake, round the traffic (`cops::plan`, as the first cop with nothing
+  closed). After `RIVAL_WAIT_SECONDS`, with the player keeping to its line (`RIVAL_STEADY`), it
+  takes the first side with an opening (`rival::opening`): its passing line, a lane over from the
+  player, and the player's own line ahead, where it cuts in, both clear of the traffic. Clear for
+  the whole pass: each car is swept back by how far the player gains on it over
+  `RIVAL_PASS_SECONDS`.
+- **Pass:** to `cut_ahead` in front of the player on its passing line. A car about to come into
+  its way before it is in front sends it back to the tail; once in front, it carries on.
+- **Ahead:** in the player's line, or the nearest line clear for `COP_LOOK_AHEAD` in front of it
+  (`cops::clear_line`), at `cut_ahead`: the cars' half lengths and `RIVAL_HEADWAY` seconds of the
+  speed between them, so the brake check is as fair at any speed. Lined up there (in the line,
+  and at the place) for `RIVAL_SETTLE_SECONDS` (`RIVAL_AGAIN_SECONDS` after a brake check), it
+  brakes; and if the player gets past it, it goes back on the tail.
+- **Brake:** off its `Follow` along the road: its own speed (`rival::brake_speed`) down to
+  `RIVAL_BRAKE_TO` of what it was over `RIVAL_BRAKE_DOWN`, held `RIVAL_BRAKE_HOLD`, back over
+  `RIVAL_BRAKE_UP`, in the line it braked in. Its brake lights are held on (`Driver::hold_brakes`)
+  and its horn sounds once. The figures are chosen so that a player who does nothing drives into
+  it, and one who taps the brakes (most of the `BRAKE_LIMIT` they allow) within about 0.6 s, or
+  moves over, does not (`rival`'s tests run the two speeds against each other at 14, 25 and 45).
+
+Like a cop it keeps off the player's car, from behind or now in front, but not as it brakes: the
+player's crash test (`touches`) leaves out chasing cars, but not the rival, so driving into it is
+an ordinary crash. In view it hits a car it has not got round (`cops::hits`), and a near miss
+with it on the tail squeezes it into one side of the gap, as a cop. Its crash is a cop's
+(`crash_cop`): `Harmless`, played out on the road, as hard as the player's would be, and it ends
+the rage, for `RIVAL_CRASH_POINTS`. Nothing else does: there is no lost count, and holding `Up`
+does nothing to it. Taking an exit dooms it wherever it is: like a cop on the player's tail in
+the exit's lane, it drives on as a `Ghost` into the crash cushion at the gore
+(`crash_into_cushion`), for the same bonus. A replay takes it off the road; `--road-rage` sends a
+new one after the player as each run starts, as `--chase` does a cop (`send_after_the_player`).
+
 ### Crashes
 
 **How hard a hit is.** Every step the player's car touches a car or a guardrail is a hit, and its
@@ -672,7 +727,7 @@ the binary is installed.
 
 | Asset | Role | Provenance |
 |---|---|---|
-| `sports_car.glb` | the player's car | Quaternius, CC0 |
+| `sports_car.glb` | the player's car, and recoloured, the rival's | Quaternius, CC0 |
 | `car.glb`, `car2.glb`, `police_car.glb`, `suv.glb`, `sports_car2.glb`, `taxi.glb` | traffic cars (the police car is every cop) | Quaternius, CC0 |
 | `skyscraper_{a,b}.glb`, `large_{a,b,c}.glb`, `small_{a,b}.glb`, `low_a.glb` | roadside buildings | Kenney City Kit, CC0 |
 | `road.gltf` | the road's asphalt texture: clean asphalt, one tile two units square repeated across the road (the markings are geometry) | baked by `gen_asphalt` from `asphalt_src.jpg` (Poly Haven `asphalt_02`, CC0) |
@@ -930,7 +985,10 @@ a white informational sign that rises and fades: [below](#scoring)), and while c
 player, a yellow POLICE PURSUIT plaque in the top-right corner, as tall as the score plate and lettered
 as it is, with a red and a blue beacon on its top edge that flash with the chasing cop's roof bar
 (`cops::flash`) and glow as they do. It eases in over `HUD_CHASE_IN`, dropping into place, and fades
-over `HUD_CHASE_OUT` once the chase is over (`CarRunner::chase_sign`); on `GameOver`, a yellow GAME OVER
+over `HUD_CHASE_OUT` once the chase is over (`CarRunner::chase_sign`). While the rival chases, a
+ROAD RAGE plaque stands there instead, the same sign turned inside out (black, with a yellow
+border and lettering, and no beacons), coming and going the same way (`CarRunner::rage_sign`);
+both are drawn by `alert_sign`; on `GameOver`, a yellow GAME OVER
 warning plaque over a green board listing the score and the session best, and a replay prompt. When
 the run beat an earlier run's best ([`beats_best`](../src/game.rs#L577): the session's first run
 never counts), a yellow NEW BEST strip runs along the board's foot, like a guide sign's EXIT ONLY

@@ -32,7 +32,8 @@ pub(crate) struct Obstacle;
 /// life.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct TrafficVariant(
-    /// Index into [`crate::config::TRAFFIC_CAR_ASSETS`].
+    /// Index into [`crate::config::TRAFFIC_CAR_ASSETS`], or
+    /// [`crate::config::RIVAL_CAR`] for the rival.
     pub(crate) usize,
 );
 
@@ -47,7 +48,14 @@ pub(crate) struct Cop {
     pub(crate) passed: bool,
 }
 
-/// A game-side ECS component on a cop chasing the player: where it is against
+/// A game-side ECS marker on the rival ([`crate::rival`]): the player's car
+/// turned black with a yellow stripe, which chases the player once it has got
+/// past it, and brake-checks it. It drives as a chasing cop does, carrying
+/// [`Chasing`] while it chases.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct Rival;
+
+/// A game-side ECS component on a cop chasing the player, or on the rival: where it is against
 /// the player's car, along the road and across it, each easing toward its
 /// place in the chase ([`crate::cops::formation`]). While it chases, the game
 /// drives it, not its driver; the traffic keeps clear of it.

@@ -104,10 +104,11 @@ use crate::config::{
     HUD_HINT_ARROW_PT, HUD_HINT_BOTTOM, HUD_HINT_CLEARANCE, HUD_HINT_COLOR, HUD_HINT_GAP,
     HUD_HINT_GROUP_GAP, HUD_HINT_KEY, HUD_HINT_PT, HUD_INK, HUD_KEY_PAD, HUD_KEY_RADIUS,
     HUD_MARGIN, HUD_PLAQUE_FRAME, HUD_PLAQUE_PAD, HUD_PLAQUE_PT, HUD_PROMPT_GAP, HUD_PROMPT_PT,
-    HUD_REPLAY_GAP, HUD_SCALE_RANGE, HUD_SCORE_FRAME, HUD_SCORE_GAP, HUD_SCORE_LABEL_PT,
-    HUD_SCORE_MIN_DIGITS, HUD_SCORE_PAD, HUD_SCORE_PT, HUD_STACK_GAP, HUD_STRIP_PAD, HUD_STRIP_PT,
-    HUD_TITLE_GAP, HUD_TRACK_HINT, HUD_TRACK_KEY, HUD_TRACK_LABEL, HUD_TRACK_PROMPT, HUD_TRACK_ROW,
-    HUD_TRACK_STRIP, HUD_TRACK_WORDMARK, HUD_WHITE, HUD_WORDMARK, HUD_YELLOW,
+    HUD_RAGE_LABEL, HUD_RAGE_LEGEND, HUD_REPLAY_GAP, HUD_SCALE_RANGE, HUD_SCORE_FRAME,
+    HUD_SCORE_GAP, HUD_SCORE_LABEL_PT, HUD_SCORE_MIN_DIGITS, HUD_SCORE_PAD, HUD_SCORE_PT,
+    HUD_STACK_GAP, HUD_STRIP_PAD, HUD_STRIP_PT, HUD_TITLE_GAP, HUD_TRACK_HINT, HUD_TRACK_KEY,
+    HUD_TRACK_LABEL, HUD_TRACK_PROMPT, HUD_TRACK_ROW, HUD_TRACK_STRIP, HUD_TRACK_WORDMARK,
+    HUD_WHITE, HUD_WORDMARK, HUD_YELLOW,
 };
 use crate::cops::Beacon;
 use crate::game::{Bonus, CarRunner, GameState};
@@ -350,6 +351,23 @@ impl Screen {
 }
 
 /// How a line of text is set: its size, letter-spacing, colour and glow.
+/// One of the alert signs that stand in the HUD's top-right corner while a
+/// car chases the player: the POLICE PURSUIT sign and the ROAD RAGE sign
+/// ([`HudAssets::alert_sign`]).
+#[derive(Debug, Clone, Copy)]
+struct AlertSign {
+    /// Its small label...
+    label: &'static str,
+    /// ...and its large legend.
+    legend: &'static str,
+    /// Its plaque's colour...
+    fill: [f32; 4],
+    /// ...and its border's and lettering's.
+    ink: [f32; 4],
+    /// Whether it has beacons on its top edge, and if so which is lit.
+    beacons: Option<Option<Beacon>>,
+}
+
 #[derive(Debug, Clone, Copy)]
 struct Style {
     /// Em size, in pixels.
@@ -704,15 +722,15 @@ impl HudAssets {
         );
     }
 
-    /// The POLICE PURSUIT sign, `shown` of the way up (`0` gone, `1` there), in
-    /// the top-right corner of the safe area: a yellow alert plaque as tall as
-    /// the score plate opposite it, its small label over its large legend in
-    /// black, and on its top edge two beacons, red and blue, the `lit` one
+    /// An alert sign, `shown` of the way up (`0` gone, `1` there), in the
+    /// top-right corner of the safe area: an alert plaque as tall as the score
+    /// plate opposite it, its small label over its large legend, and on its
+    /// top edge, if it has them, two beacons, red and blue, the lit one
     /// glowing. As it comes up it drops into place and fades in.
-    fn chase_sign(
+    fn alert_sign(
         &self,
         shown: f32,
-        lit: Option<Beacon>,
+        sign: AlertSign,
         screen: &Screen,
         emit: &mut impl FnMut(OverlayQuad),
     ) {
@@ -724,8 +742,8 @@ impl HudAssets {
         let screen = &screen.scaled(screen.tuning.score);
         let frame = HUD_CHASE_FRAME.scaled(screen.ui);
         let label =
-            Style::new(screen.pt(HUD_SCORE_LABEL_PT), fade(HUD_INK)).tracked(HUD_TRACK_LABEL);
-        let legend = Style::new(screen.pt(HUD_SCORE_PT), fade(HUD_INK));
+            Style::new(screen.pt(HUD_SCORE_LABEL_PT), fade(sign.ink)).tracked(HUD_TRACK_LABEL);
+        let legend = Style::new(screen.pt(HUD_SCORE_PT), fade(sign.ink));
         let pad_x = screen.pt(HUD_CHASE_PAD);
         let gap = screen.pt(HUD_SCORE_GAP);
         let (label_cap, legend_cap) = (self.cap_px(label.px), self.cap_px(legend.px));
@@ -734,8 +752,8 @@ impl HudAssets {
         let height =
             label_cap + gap + legend_cap + 2.0 * (screen.pt(HUD_SCORE_PAD[1]) + score_edge);
         let (label_w, legend_w) = (
-            self.width(HUD_CHASE_LABEL, label),
-            self.width(HUD_CHASE_LEGEND, legend),
+            self.width(sign.label, label),
+            self.width(sign.legend, legend),
         );
         let width = label_w.max(legend_w) + 2.0 * (pad_x + frame.edge());
         let margin = screen.pt(HUD_MARGIN);
@@ -748,22 +766,25 @@ impl HudAssets {
             height,
         ];
         self.signs
-            .plate(plate, frame, fade(HUD_YELLOW), fade(HUD_INK), NO_GLOW, emit);
+            .plate(plate, frame, fade(sign.fill), fade(sign.ink), NO_GLOW, emit);
         // The lettering, centred in the plaque: the label over the legend.
         let middle = plate[0] + plate[2] * 0.5;
         let top = plate[1] + (plate[3] - label_cap - gap - legend_cap) * 0.5;
         self.text(
-            HUD_CHASE_LABEL,
+            sign.label,
             [middle - label_w * 0.5, top + label_cap],
             label,
             emit,
         );
         self.text(
-            HUD_CHASE_LEGEND,
+            sign.legend,
             [middle - legend_w * 0.5, top + label_cap + gap + legend_cap],
             legend,
             emit,
         );
+        let Some(lit) = sign.beacons else {
+            return;
+        };
         // The beacons, on the plaque's top edge over its left and right
         // quarters.
         let size = screen.pt(HUD_CHASE_BEACON);
@@ -1063,7 +1084,26 @@ impl CarRunner {
                 // beacons flashing as the chasing cop's roof bar does.
                 if self.chase_sign > 0.0 {
                     let lit = self.pursuit.map(|chase| crate::cops::flash(chase.time).0);
-                    hud.chase_sign(self.chase_sign, lit, &screen, &mut emit);
+                    let sign = AlertSign {
+                        label: HUD_CHASE_LABEL,
+                        legend: HUD_CHASE_LEGEND,
+                        fill: HUD_YELLOW,
+                        ink: HUD_INK,
+                        beacons: Some(lit),
+                    };
+                    hud.alert_sign(self.chase_sign, sign, &screen, &mut emit);
+                }
+                // The rival on its tail: the ROAD RAGE sign, the same plaque
+                // turned inside out.
+                if self.rage_sign > 0.0 {
+                    let sign = AlertSign {
+                        label: HUD_RAGE_LABEL,
+                        legend: HUD_RAGE_LEGEND,
+                        fill: HUD_INK,
+                        ink: HUD_YELLOW,
+                        beacons: None,
+                    };
+                    hud.alert_sign(self.rage_sign, sign, &screen, &mut emit);
                 }
                 // Over the car, where it is on the screen.
                 let over = self.player_position() + Vec3::Y * HUD_BONUS_ABOVE;
@@ -1896,6 +1936,73 @@ mod tests {
         for (id, _) in crate::config::HUD_DEVICE_TUNING {
             assert!(stickshift_core::DeviceScreen::find(id).is_some(), "{id}");
         }
+    }
+
+    #[test]
+    fn a_black_road_rage_sign_stands_top_right_while_the_rival_chases() {
+        use crate::config::{
+            HUD_BEACON_LIT, HUD_BEACON_UNLIT, HUD_CHASE_IN, HUD_CHASE_OUT, HUD_RAGE_LABEL,
+            HUD_RAGE_LEGEND,
+        };
+        let (mut game, mut h) = start(boot(
+            CarRunner::new()
+                .with_cops(crate::cops::CopSettings {
+                    most: 0,
+                    every: 60.0,
+                })
+                .with_road_rage(true),
+        ));
+        past_the_fade(&mut game, &mut h);
+        for _ in 0..(HUD_CHASE_IN / stickshift_core::FIXED_DT).ceil() as usize {
+            hud_frame(&mut game, &mut h);
+        }
+        assert!(game.rage.is_some(), "the rival chases");
+        assert!(game.pursuit.is_none());
+        let quads = hud_frame(&mut game, &mut h);
+        // Lettered ROAD over RAGE beside the score, in yellow.
+        let digits = game.score().to_string();
+        assert_eq!(
+            text_quads(&game, &quads).len(),
+            glyphs_in(&game, &["SCORE", &digits, HUD_RAGE_LABEL, HUD_RAGE_LEGEND]),
+        );
+        let yellow_letters = text_quads(&game, &quads)
+            .into_iter()
+            .filter(|q| q.color == HUD_YELLOW)
+            .count();
+        assert_eq!(
+            yellow_letters,
+            glyphs_in(&game, &[HUD_RAGE_LABEL, HUD_RAGE_LEGEND])
+        );
+        // A black plaque, its yellow border inset from its edge, in the
+        // top-right corner, level with the score plate and as tall.
+        let surface = h.renderer().surface_size();
+        let border = bounds(sign_quads(&game, &quads, HUD_YELLOW));
+        let plaque = bounds(sign_quads(&game, &quads, HUD_INK));
+        let green = bounds(sign_quads(&game, &quads, HUD_GREEN));
+        assert!(
+            plaque[0] > surface.0 as f32 * 0.5,
+            "on the right: {plaque:?}"
+        );
+        assert!(plaque[2] <= surface.0 as f32);
+        assert!(
+            border[0] > plaque[0] && border[2] < plaque[2] && border[1] > plaque[1],
+            "the yellow border inside the black: {border:?} in {plaque:?}"
+        );
+        let middle = |b: [f32; 4]| (b[1] + b[3]) * 0.5;
+        let tall = |b: [f32; 4]| b[3] - b[1];
+        assert!((middle(plaque) - middle(green)).abs() < 3.0);
+        assert!((tall(plaque) - tall(green)).abs() < 6.0);
+        // And no beacons.
+        for colour in HUD_BEACON_LIT.iter().chain(&HUD_BEACON_UNLIT) {
+            assert!(sign_quads(&game, &quads, *colour).is_empty(), "no beacons");
+        }
+        // The chase over, it goes.
+        game.rage = None;
+        for _ in 0..(HUD_CHASE_OUT / stickshift_core::FIXED_DT).ceil() as usize + 1 {
+            hud_frame(&mut game, &mut h);
+        }
+        let after = hud_frame(&mut game, &mut h);
+        assert!(sign_quads(&game, &after, HUD_YELLOW).is_empty(), "gone");
     }
 
     #[test]

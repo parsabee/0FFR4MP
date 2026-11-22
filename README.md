@@ -36,6 +36,8 @@ cargo run -p offramp -- --ascent            # begin just short of where a road o
 cargo run -p offramp -- --seed 42           # drive the road seed 42 lays (each launch prints its own)
 cargo run -p offramp -- --cops 2 --cop-every 20  # up to 2 cops at once, one every 20 s or so (--cops 0: none)
 cargo run -p offramp -- --chase             # begin every run with a cop on your tail
+cargo run -p offramp -- --road-rage         # begin every run with the rival on your tail
+cargo run -p offramp -- --rival-every 30    # the rival every 30 s or so (default 120)
 cargo run -p offramp -- --record            # record the run to recordings/offramp-<time>.mp4 (720p)
 cargo run -p offramp -- --device iphone-15-pro  # in an iPhone 15 Pro's window (--landscape on its side)
 ```
@@ -164,7 +166,7 @@ pair of obstacles pays once, and a pass that touches either is a bump, not a nea
 **Cops** pay on the same sign (below), each grown with the run's speed and doubled with
 the ×2 like a near miss: **+1000** for losing them (at least +2000, since holding `Up` is
 how you lose them), **+200** for slipping past one unseen, and **+200** for each one you
-make crash.
+make crash. Making **the rival** crash pays **+300**, the same way.
 
 ### Crashes
 
@@ -246,7 +248,9 @@ OFF-RAMP with an exit arrow, over a "PRESS [SPACE] TO START" prompt. While you d
 the score sits on a small green plate in the top-left corner, like a mile marker.
 While a cop chases you, a yellow POLICE PURSUIT plaque drops into the top-right corner
 opposite it, two beacons on its top edge flashing red and blue with the cop's roof bar,
-and it fades away once you have lost them. After a crash, a yellow GAME OVER plaque
+and it fades away once you have lost them. While the rival chases you, a ROAD RAGE
+plaque stands there instead: the same plaque turned inside out, black with a yellow
+border and yellow lettering, like the rival's car. After a crash, a yellow GAME OVER plaque
 hangs over a green board listing the score and the session best, with a yellow NEW BEST
 strip when the run beat an earlier one. At night the green signs' borders and lettering
 glow, as real signs do in headlights.
@@ -310,6 +314,38 @@ A cop that has given up a chase never chases you again.
 after you, and comes back for each replay. Lose it and the run goes on as usual, with the
 other cops coming on their schedule; it still counts toward `--cops` until it has dropped
 far enough behind to leave the road.
+
+### The rival
+
+Every two minutes or so (one to three), when no cop is about, **the rival** comes: your own
+car turned inside out, black with a yellow stripe. It drives faster than any of the
+traffic, weaving past it, but still slower than you, so you come up on it. No cop comes
+while it is about. `--rival-every SECONDS` sets how often it comes, on average.
+
+Get past it and it gives chase, as a cop would: it slots in behind you and follows your
+line through the traffic, and it crashes, as a cop does, into a car it cannot get round,
+or into one side of a gap you thread with it on your tail. But it doesn't want to run
+you off the road. It wants to **brake-check** you:
+
+- **When the moment is right** it comes past you a lane over: once it has sat on your
+  tail a couple of seconds, you are keeping to your lane, and that lane and the road
+  ahead of you are clear for as long as passing takes. A car coming into its way before
+  it is past you, and it drops back to wait again.
+- **Past you, it cuts in** a short way ahead (a quarter of a second at your speed), and
+  once it has been lined up there for half a second, it stands on its brakes, brake
+  lights blazing and horn blaring: down to 70% of its speed in half a second, held for
+  half a second, then off again.
+- **Do nothing and you drive into it**: an ordinary crash, and the run is over. A tap of
+  the brakes in time (within about 0.6 s of its brake lights coming on) gets you clear,
+  and so does moving over into another lane.
+- **It never gives up.** Two seconds after one brake check it tries another, cutting
+  across in front of you again if you have moved over; and if you got past it, it is
+  back on your tail. Holding `Up` does not lose it. Only a crash ends its chase: make it
+  hit a car (in front of you it goes round the traffic in its way, but boxed in, it
+  hits), or take an exit, which it follows you into, hitting the barrels at the fork.
+  Either way it's **+300**.
+
+`--road-rage` begins every run with the rival right behind you, already after you.
 
 ### Time of day
 
@@ -435,13 +471,14 @@ One line per module in [`src/`](src), and what it owns:
 | [`rng.rs`](src/rng.rs) | Deterministic randomness: the seeded SplitMix64 lane PRNG, and the independent per-lot hash that picks cosmetic variants (each traffic car's model and colour, and which buildings light their windows) without perturbing it. |
 | [`road.rs`](src/road.rs) | The road's centreline: straights and curves that ease in and out (spirals into and out of each arc), laid ahead from the seed as the session goes and growing sharper over its first ten minutes of driving, never tighter than the car can take at top speed. Every position on the road goes through it. It also lays the interchanges (what crosses, on which side), and when the player takes a ramp it re-lays itself along it, onto the other level, two-way or one-way. |
 | [`lanes.rs`](src/lanes.rs) | The lane plan through interchanges: the ramps' shape (a right-angle turn that drops or climbs a level), which lanes are open, exit-only or joinable, the deck's edges, the guardrails and the faces that stop a car, where a ramp's lane carries a car off the road, and taking an exit. |
-| [`assets.rs`](src/assets.rs) | glTF import through `stickshift-assets` (load once, share by handle), the fit transforms that place a model on the road, which parts glow after dark and which are clear-coated (by material name), each painted car's bodywork in each of its colours, the corner lamps a blinker flashes, where a car's headlamps are and how big its footprint is, and the vertex-layout helpers. |
+| [`assets.rs`](src/assets.rs) | glTF import through `stickshift-assets` (load once, share by handle), the fit transforms that place a model on the road, which parts glow after dark and which are clear-coated (by material name), each painted car's bodywork in each of its colours, a model in other colours by swapping two cells of its colour atlas (the rival), the corner lamps a blinker flashes, where a car's headlamps are and how big its footprint is, and the vertex-layout helpers. |
 | [`scenery.rs`](src/scenery.rs) | Procedural geometry: the streetlight, built once in `init`, and per stretch of road as it streams in, bent along the road's curve, the road deck and its painted lines, the guardrails, a two-way road's median and other carriageway, the hill terrain and the flat ground, at each interchange the crossing road (on the ground, or on a deck with piers) and the ramps, and the arrow on an exit sign's panel, packed as raw vertex bytes. |
-| [`components.rs`](src/components.rs) | The game-side ECS components (`Obstacle`, `TrafficVariant`, `CarPaint`, `Cop`, `Chasing`, `BuildingVariant`, `WindowLight`, `StreamSlot`, `RoadTag`, `GuardrailTag`, `LotMesh`, `StreetlightTag`) and the `PlacedModel` enum (a traffic car's placement carries its colour, blinker and brake lights). These name game concepts, which is why they live here and not in `stickshift-ecs`. |
+| [`components.rs`](src/components.rs) | The game-side ECS components (`Obstacle`, `TrafficVariant`, `CarPaint`, `Cop`, `Rival`, `Chasing`, `Harmless`, `BuildingVariant`, `WindowLight`, `StreamSlot`, `RoadTag`, `GuardrailTag`, `LotMesh`, `StreetlightTag`) and the `PlacedModel` enum (a traffic car's placement carries its colour, blinker and brake lights). These name game concepts, which is why they live here and not in `stickshift-ecs`. |
 | [`city.rs`](src/city.rs) | The roadside city: where each lot of road has its buildings, along the road's curve (one pure function the stream and the band share), and the **far city band** that draws the buildings of the lots beyond the streaming edge, real models at their real placements, out to 450 along the road, rising out of the ground at its far end, so a building never pops into view. |
 | [`daytime.rs`](src/daytime.rs) | The time of day: the six phases, the blend between two looks (the sun along its arc, or a fade through darkness between sun and moon), and the driving-time clock. |
 | [`exit_signs.rs`](src/exit_signs.rs) | The exit signs: Kenney's highway gantry over the road where each exit's lane becomes exit-only (and its mirror over a two-way road's other carriageway), read off the road's crossings each frame out to 450 ahead like the far city, one panel over the exit's side (the sign mirrored for an exit on the left) and on it an arrow (built in `scenery.rs`) slanting off toward the exit. |
 | [`forest.rs`](src/forest.rs) | The woods on the interchanges' open ground: Kenney's Nature Kit loaded once and recoloured, a grid of places each with room enough from every road, ramp and crossing road for its layer (tall trees well back, young trees and undergrowth at the edge), baked into the terrain chunk it stands in with a dark forest floor under it. |
+| [`rival.rs`](src/rival.rs) | The rival's rules: when the next is due, a chase's moves (on the tail, coming past, in front, braking) and when each gives way to the next, the openings it comes past in (the traffic's places over the pass), where it cuts in, and its brake check's speed. Free of the world; `game.rs` spawns, drives and plays the chase, as it does a cop's. |
 | [`cops.rs`](src/cops.rs) | The cops' rules: when the next is due, the cone a cop sees in (and its own lane and the next, no further), getting past unseen, a chase's counts (the first cop coming up for the PIT only with an opening and no `Up`, backing off otherwise; ten seconds of `Up` and you lose it, draining twice as fast), the openings, where each chasing cop means to be (in the player's wake, the first moving out and up to its rear quarter), easing there round the traffic, and the roof bar's flash. Free of the world; `game.rs` spawns, drives and plays the chase. |
 | [`traffic.rs`](src/traffic.rs) | Traffic that drives: each car's own cruising speed (a share of the player's), following the car ahead (the intelligent driver model), lane changes to pass and on a whim into safe gaps only, blinkers for three drivers in four, brake lights, and the rule that traffic never moves into the player. |
 | [`vehicle.rs`](src/vehicle.rs) | The car in motion: a kinematic bicycle model in the road's frame, with the road's curvature turning it under the car (wheels that turn at a limited rate, grip that narrows full lock at speed, an assist that straightens the car on a straight), the guardrails, and the car footprints the crash test compares. |
@@ -451,7 +488,7 @@ One line per module in [`src/`](src), and what it owns:
 | [`game.rs`](src/game.rs) | `CarRunner`, the `stickshift_core::Game` implementation: steering input, the state machine, the difficulty ramp, scoring, the day clock and the curves' ramp, streaming the road in lots along it (including where traffic and the cops spawn, and building and freeing each lot's meshes), the chase (cops spotting the player, driving the chasing cops, the PIT and losing them), the rebase bookkeeping, collision with traffic and the guardrails, the traffic step, the chase camera, every sound (the music, traffic and engine beds and what sets off each one-shot), and the wreck's steam, smoke and flames. |
 | [`lighting.rs`](src/lighting.rs) | The night lights a frame adds: the player's headlight beams, a chasing cop's flashing roof bar, the streetlights and every traffic car's beam, in priority order, fading in far ahead and inside the renderer's light budget. |
 | [`render.rs`](src/render.rs) | The render pass: pushes the time of day's sun and sky and adds the night lights, gathers this frame's transforms from the ECS world, and records the draws grouped by pipeline and texture, with glowing parts emissive after dark. Allocates no GPU resources. |
-| [`hud.rs`](src/hud.rs) | The on-screen HUD, laid out as freeway signs: loads the SDF font atlas and draws the title screen, the score plate, the POLICE PURSUIT sign, the game-over plaque and board, their night glow, and the screen washes through the engine's 2D overlay seam. Allocation-free, letter-spaced text via `StackStr` + `FontAtlas::layout`. |
+| [`hud.rs`](src/hud.rs) | The on-screen HUD, laid out as freeway signs: loads the SDF font atlas and draws the title screen, the score plate, the POLICE PURSUIT and ROAD RAGE signs, the game-over plaque and board, their night glow, and the screen washes through the engine's 2D overlay seam. Allocation-free, letter-spaced text via `StackStr` + `FontAtlas::layout`. |
 | [`signs.rs`](src/signs.rs) | The sign kit the HUD is built from: rounded plates (nine-sliced), key-cap outlines and arrows as signed-distance fields generated at startup, and the glow atlas for their night glow. |
 
 ## Asset bakers (`examples/`)
@@ -504,7 +541,7 @@ font's full licence text is committed alongside it as `assets/font-OFL.txt`.
 
 | Asset | Source | Licence |
 | --- | --- | --- |
-| `sports_car.glb` (player), `car.glb`, `car2.glb`, `police_car.glb`, `suv.glb`, `sports_car2.glb`, `taxi.glb` (traffic) | **Quaternius** car models ([Realistic Car Pack](https://quaternius.itch.io/lowpoly-cars)) | CC0 1.0 — public domain, no attribution required |
+| `sports_car.glb` (player, and recoloured, the rival), `car.glb`, `car2.glb`, `police_car.glb`, `suv.glb`, `sports_car2.glb`, `taxi.glb` (traffic) | **Quaternius** car models ([Realistic Car Pack](https://quaternius.itch.io/lowpoly-cars)) | CC0 1.0 — public domain, no attribution required |
 | `skyscraper_a.glb`, `skyscraper_b.glb`, `large_a.glb`, `large_b.glb`, `large_c.glb`, `small_a.glb`, `small_b.glb`, `low_a.glb` | **Kenney** City Kit | CC0 1.0 — public domain, no attribution required |
 | `wall.glb` (the walls along the road on the ground) | **Kenney** City Kit (Suburban) 2.0, its `fence` model, with its colour map turned grey and embedded ([kenney.nl](https://kenney.nl/assets/city-kit-suburban)) | CC0 1.0 — public domain, no attribution required |
 | `sign_highway.glb` (the exit signs over the road) | **Kenney** City Kit (Roads) 2.2, its `sign-highway` model, its left panel taken off and its colour map embedded ([kenney.nl](https://kenney.nl/assets/city-kit-roads)) | CC0 1.0 — public domain, no attribution required |
