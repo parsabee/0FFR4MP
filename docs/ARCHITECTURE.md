@@ -861,9 +861,11 @@ demo the answer moves.
 and a `night` level, `0` by day and `1` at night, that the night lights scale by. Azimuths follow
 the seam's convention (`-Z` north, `+X` east). The car drives north, so the summer sun rises off its
 right flank, passes behind it at noon and sets off its left. The afternoon look is the demo's
-original one: about 4pm, 32° above the horizon at a bearing of 284°, a *gentle* warm white
-(`1.0, 0.96, 0.88`) rather than an orange golden-hour cast, with a sky fill of `0.22` against a sun
-of `1.15`, so a face the sun misses sits at about 19% of a lit one. Every look's horizon colour is
+original one: about 4pm, 32° above the horizon at a bearing of 284°. The day's three looks are a
+warm, golden white, least at noon and most in the afternoon on its way to dusk's orange
+(`1.0, 0.84, 0.62` at 4pm), over a warm haze: a near-white sun under a grey-blue haze read as
+bland. The afternoon's sky fill of `0.19` against a sun of `1.2` leaves a face the sun misses at
+about 16% of a lit one, so the day has some contrast. Every look's horizon colour is
 load-bearing beyond the sky: the ground-hugging distance fog blends toward it, so it is also what
 the streaming spawn edge and the far end of the ground dissolve into, and at night they dissolve
 into the dark. The engine makes the sky that colour at the horizon and below, so the two meet

@@ -6034,12 +6034,12 @@ mod tests {
         // A summer 4pm sun: 30-35 degrees up, from the west (270 +/- ~20).
         assert!((30.0..=35.0).contains(&sun.sun_elevation_deg));
         assert!((250.0..=290.0).contains(&sun.sun_azimuth_deg));
-        // Warm, but only slightly — not an orange golden-hour sun.
+        // Warm, golden, but not an orange sunset sun.
         assert!(
-            sun.sun_color[2] < sun.sun_color[0],
-            "warm: less blue than red"
+            sun.sun_color[2] < 0.75 * sun.sun_color[0],
+            "warm: well less blue than red"
         );
-        assert!(sun.sun_color[2] > 0.8, "still nearly white at 4pm");
+        assert!(sun.sun_color[2] > 0.5, "golden at 4pm, not orange");
         // Sky fill stays fill; the direct sun dominates.
         assert!(sun.sky_fill < sun.sun_intensity * 0.35);
 

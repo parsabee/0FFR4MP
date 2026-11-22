@@ -573,6 +573,26 @@ mod tests {
     }
 
     #[test]
+    fn the_days_light_is_warm_and_dawn_and_dusk_are_warmer() {
+        // How warm a sun is: how much less blue than red it is.
+        let warmth = |look: &Look| 1.0 - look.sky.sun_color[2] / look.sky.sun_color[0];
+        let day = [MORNING, NOON, AFTERNOON];
+        for look in &day {
+            assert!(warmth(look) > 0.2, "{:?} is warm", look.sky.sun_color);
+            assert!(
+                warmth(look) < warmth(&DAWN) && warmth(look) < warmth(&DUSK),
+                "{:?} is less warm than dawn and dusk",
+                look.sky.sun_color
+            );
+            // Its haze warm too: the horizon no bluer than it is red.
+            let [r, _, b] = look.sky.sky_horizon_color;
+            assert!(b < r, "{:?}'s haze is warm", look.sky.sun_color);
+        }
+        // Warmest late in the day, on its way to dusk; least at noon.
+        assert!(warmth(&NOON) < warmth(&MORNING) && warmth(&MORNING) < warmth(&AFTERNOON));
+    }
+
+    #[test]
     fn every_look_is_one_the_renderer_accepts() {
         for phase in Phase::ALL {
             let sky = phase.look().sky;

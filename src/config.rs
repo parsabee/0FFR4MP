@@ -1789,32 +1789,34 @@ pub(crate) const DAWN: Look = Look {
 };
 
 /// **Morning**, about 9am: the sun climbing in the east-southeast, off the car's
-/// right and a little behind. Crisp, nearly white light under a clear sky.
+/// right and a little behind. A warm, golden white light under a clear sky,
+/// over a sunny haze.
 pub(crate) const MORNING: Look = Look {
     sky: SunSky {
         sun_elevation_deg: 34.0,
         sun_azimuth_deg: 105.0,
-        sun_color: [1.0, 0.95, 0.86],
-        sun_intensity: 1.1,
-        sky_fill: 0.22,
+        sun_color: [1.0, 0.87, 0.68],
+        sun_intensity: 1.15,
+        sky_fill: 0.19,
         sky_zenith_color: [0.10, 0.26, 0.55],
-        sky_horizon_color: [0.64, 0.70, 0.78],
+        sky_horizon_color: [0.74, 0.70, 0.64],
     },
     body: Body::Sun,
     night: 0.0,
 };
 
 /// **Noon**: a high summer sun due south, behind the car, so shadows are short
-/// and fall ahead of what casts them. The brightest, whitest look of the day.
+/// and fall ahead of what casts them. The brightest look of the day, and the
+/// least warm, but still a warm, sunny light.
 pub(crate) const NOON: Look = Look {
     sky: SunSky {
         sun_elevation_deg: 66.0,
         sun_azimuth_deg: 180.0,
-        sun_color: [1.0, 0.99, 0.95],
-        sun_intensity: 1.2,
-        sky_fill: 0.24,
+        sun_color: [1.0, 0.91, 0.74],
+        sun_intensity: 1.25,
+        sky_fill: 0.20,
         sky_zenith_color: [0.08, 0.24, 0.58],
-        sky_horizon_color: [0.60, 0.68, 0.80],
+        sky_horizon_color: [0.72, 0.71, 0.66],
     },
     body: Body::Sun,
     night: 0.0,
@@ -1832,24 +1834,25 @@ pub(crate) const NOON: Look = Look {
 ///   their right sides fall into sky fill. The sun disc itself is not in frame: the
 ///   chase camera pitches down, so the visible sky stops a couple of degrees above
 ///   the horizon.
-/// - A **gentle** warm white: 4pm summer light is still close to white, so only the
-///   blue (and a sliver of green) is trimmed.
-/// - Intensity slightly over `1.0`, so the road and the car's upper surfaces sit
-///   near the top of the tonemap's shoulder and the scene reads bright.
-/// - **Sky fill 0.22** against that sun leaves a face the sun misses at ~19% of a
-///   lit one: a deep but not black shadow side, as in open sunlight.
-/// - The horizon is a bright, faintly warm haze close to the engine's own default
-///   (`0.55, 0.62, 0.72`). The chase camera sees only a sliver of sky just above
-///   the horizon, so this is most of the sky it sees.
+/// - A **golden** warm white, the warmest of the day's three looks, on its way to
+///   dusk's orange: a near-white sun read as bland.
+/// - Intensity over `1.0`, so the road and the car's upper surfaces sit near the
+///   top of the tonemap's shoulder and the scene reads bright.
+/// - **Sky fill 0.19** against that sun leaves a face the sun misses at ~16% of a
+///   lit one: a deep but not black shadow side, as in open sunlight, firm enough
+///   that the day has some contrast.
+/// - The horizon is a warm, sunny haze. The chase camera sees only a sliver of sky
+///   just above the horizon, so this is most of the sky it sees, and the fog
+///   fades the distance into it.
 pub(crate) const AFTERNOON: Look = Look {
     sky: SunSky {
         sun_elevation_deg: 32.0,
         sun_azimuth_deg: 284.0,
-        sun_color: [1.0, 0.96, 0.88],
-        sun_intensity: 1.15,
-        sky_fill: 0.22,
+        sun_color: [1.0, 0.84, 0.62],
+        sun_intensity: 1.2,
+        sky_fill: 0.19,
         sky_zenith_color: [0.11, 0.27, 0.56],
-        sky_horizon_color: [0.62, 0.67, 0.74],
+        sky_horizon_color: [0.76, 0.70, 0.60],
     },
     body: Body::Sun,
     night: 0.0,
