@@ -157,16 +157,21 @@ impl Species {
     }
 }
 
-/// The terrain chunk of `lot` ([`terrain_geometry_under`]) with the forest
-/// standing in it baked in: its floor dark under the forest, and every plant,
-/// on the same `[pos,normal,color]` layout, relative to the centreline at the
-/// lot's middle.
-pub(crate) fn forested_terrain(lot: Lot<'_>, flora: &Flora) -> Geometry {
+/// The terrain chunk of `lot` ([`terrain_geometry_under`]), its ground's
+/// colour where the grass is not as `soil` says, with the forest standing in
+/// it baked in: its floor dark under the forest, and every plant, on the same
+/// `[pos,normal,color]` layout, relative to the centreline at the lot's
+/// middle.
+pub(crate) fn forested_terrain(
+    lot: Lot<'_>,
+    flora: &Flora,
+    soil: &dyn Fn(f64, f32, [f32; 3]) -> [f32; 3],
+) -> Geometry {
     let ground = Clearings::near(lot);
     if ground.crossings.is_empty() {
-        return terrain_geometry_under(lot, &|_, _| 0.0);
+        return crate::scenery::terrain_geometry(lot, soil);
     }
-    let mut geometry = terrain_geometry_under(lot, &|s, x| ground.cover(s, f64::from(x)));
+    let mut geometry = terrain_geometry_under(lot, &|s, x| ground.cover(s, f64::from(x)), soil);
     for plant in plants(lot, &ground, flora) {
         push_plant(&mut geometry, lot, &flora.species[plant.species], plant);
     }

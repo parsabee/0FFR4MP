@@ -565,7 +565,11 @@ step before it is called, and once a lot's deck entity has been despawned its me
 through `destroy_mesh`. About one lot in five also gets a worn piece of asphalt laid on its deck
 (below), with a mesh and an entity of its own. The terrain is streamed the same way, render-only: chunks of
 `TERRAIN_CHUNK` (24) along the road, each the valley floor and hills bent along it, from just
-behind the camera to past the far city band.
+behind the camera to past the far city band. A chunk is a sheet of rows every `TERRAIN_ROW` (2)
+along the road, each 192 columns across, with the road asked where it is once a row. Its vertex
+colours carry the ground: each district's green, the forest floor at an interchange, and dirt
+round the city's buildings ([`city::Dirt`](../src/city.rs)), worked out from the same plots
+the buildings stand on, so the dirt is always under them.
 
 **The asphalt.** The deck's texture is one tile of asphalt, two units square, repeated across the
 road and along it, so anything in it repeats every two units down the whole road. `gen_asphalt`
