@@ -77,6 +77,13 @@
 //! (`--list-devices` lists them: the iPhone 13 on, the iPad mini from 2021 on),
 //! upright unless `--landscape`, its safe area given to the HUD.
 //!
+//! The engine's Graphics menu starts and stops a diagnostics capture
+//! (Ctrl-Cmd-D) and marks the moment something goes wrong in one
+//! (Ctrl-Cmd-M): footage, a log of every frame (the engine's figures, then the
+//! run's state, the car's place in the world and on the road, the score, the
+//! chases and the time of day) and a summary, in
+//! `diagnostics/offramp-<time>/`. `--diagnostics` starts one at launch.
+//!
 //! # Controls
 //!
 //! - **Left** — steer left, for as long as it is held.
@@ -340,6 +347,13 @@ struct Cli {
     /// Begin every run with the rival on your tail, chasing you.
     #[arg(long)]
     road_rage: bool,
+
+    /// Begin a diagnostics capture as the game starts: footage, a log of every
+    /// frame and a summary, in `diagnostics/offramp-<time>/`. Or start and stop
+    /// one from the Graphics menu (Ctrl-Cmd-D), and mark the moment something
+    /// goes wrong (Ctrl-Cmd-M).
+    #[arg(long)]
+    diagnostics: bool,
 }
 
 /// A number of seconds for a flag: more than none, and finite.
@@ -469,6 +483,17 @@ impl Cli {
         ))
     }
 
+    /// Where diagnostics captures go (`diagnostics/offramp-<time>/`, 720
+    /// pixels of footage), and whether one starts at launch (`--diagnostics`).
+    fn diagnostics_config(&self) -> stickshift_core::DiagnosticsConfig {
+        stickshift_core::DiagnosticsConfig {
+            dir: std::path::PathBuf::from("diagnostics"),
+            name: String::from("offramp"),
+            footage: Some(720),
+            start_at_launch: self.diagnostics,
+        }
+    }
+
     /// The time of day the flags ask for: a fixed phase, or the cycling day.
     fn time_of_day(&self) -> TimeOfDay {
         self.time_of_day.map_or(TimeOfDay::Cycle, TimeOfDay::Fixed)
@@ -566,6 +591,7 @@ fn main() {
         stickshift_core::RunConfig {
             record: recording,
             device,
+            diagnostics: cli.diagnostics_config(),
             ..stickshift_core::RunConfig::default()
         },
     );
@@ -964,6 +990,21 @@ mod tests {
         }
         // One chase or the other.
         assert!(parse(&["offramp", "--road-rage", "--chase"]).is_err());
+    }
+
+    #[test]
+    fn diagnostics_captures_go_in_their_own_folder_and_the_flag_starts_one_at_launch() {
+        let config = |args: &[&str]| {
+            Cli::try_parse_from(args)
+                .expect("valid flags")
+                .diagnostics_config()
+        };
+        let plain = config(&["offramp"]);
+        assert_eq!(plain.dir, std::path::PathBuf::from("diagnostics"));
+        assert_eq!(plain.name, "offramp");
+        assert_eq!(plain.footage, Some(720));
+        assert!(!plain.start_at_launch);
+        assert!(config(&["offramp", "--diagnostics"]).start_at_launch);
     }
 
     #[test]
