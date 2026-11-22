@@ -654,7 +654,7 @@ transform; the loop rebases between physics steps, never inside one.
 
 The catch, and the single most important thing to copy from this demo: **anything the game holds
 in world space is not in the ECS, so the rebase does not move it. The game must move it.** The
-demo holds two such things.
+demo holds three such things.
 
 1. **The road's world placement.** The road is laid out in its own plane, and world positions
    are the plane plus a running shift; the demo adds the offset to that shift
@@ -673,9 +673,19 @@ demo holds two such things.
 
 The demo's ordering within `update` is: **move the car → rebase → write the player transform →
 follow the camera → stream → collision → traffic**. Everything downstream of the rebase therefore
-sees one consistent coordinate space for the whole step. The engine only ever shifts along its axis,
-so the road's sideways wandering is never rebased; the heading limit keeps it to a slow drift, and
-`f32` is still exact to a millimetre ten thousand units out.
+sees one consistent coordinate space for the whole step.
+
+**Across the axis too.** The road winds up to 60° either side of the streaming axis, so over a
+long session it wanders thousands of units sideways. The engine used to shift only along its axis,
+so the world drifted out that way for as long as the session ran: past 10,000 units in a long
+one. Positions that far out are still exact to about a millimetre, but each draw's
+model-view-projection matrix is built in `f32`, and the error in its depth, magnified by the
+perspective divide with a 0.3 near plane, moved whole objects by tenths of a unit at ordinary
+distances. Close surfaces drew through each other, more and more as the session went on: the
+ground through the road, trees through buildings, cars through the deck. The engine now rebases
+across its axis too, by whole thresholds of the focus's offset from it (StickShiftEngine#120).
+The offset it returns is then sideways as well as along, and the three things above carry any
+offset alike, so the game needed no change.
 
 Two headless tests pin all of this: `a_run_only_ends_on_an_actual_collision`
 ([game.rs:3872](../src/game.rs#L3872)) drives far enough to cross the rebase
@@ -684,7 +694,11 @@ the cars' bodies where they stand, and
 `the_camera_stays_with_the_car_across_a_rebase`
 ([game.rs:3885](../src/game.rs#L3885)) asserts the camera's pose *relative to
 the car* changes no more on a rebase step than on an ordinary one. Both fail if the rebase
-bookkeeping above is dropped.
+bookkeeping above is dropped. A third,
+`a_long_drive_keeps_the_world_near_the_origin_across_the_road_too`, drives a road that wanders
+well over a threshold sideways, at top speed for a minute, and checks the car never gets more
+than a threshold from the origin either way, and the camera comes across with it; it fails on an
+engine that rebases only along its axis.
 
 ---
 

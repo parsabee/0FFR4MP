@@ -7987,6 +7987,59 @@ mod tests {
     }
 
     #[test]
+    fn a_long_drive_keeps_the_world_near_the_origin_across_the_road_too() {
+        // The road winds up to 60 degrees either side of the streaming axis, so
+        // over a long session it can wander thousands of units across it. The
+        // floating-origin rebase must pull the world back that way too: far
+        // out, each draw's f32 matrix loses enough to move objects' depths by
+        // tenths of a unit, and close surfaces draw through each other. Seed 7,
+        // at top speed, wanders well past the threshold across the road within
+        // the minute.
+        let threshold = StreamingConfig::default().rebase_threshold;
+        let fastest = config::START_SPEEDS[config::START_SPEEDS.len() - 1];
+        let (mut game, mut h) = start(CarRunner::new().with_seed(7).with_start_speed(fastest));
+        let mut pilot = Autopilot::new();
+        let (mut wandered, mut across_rebases) = (0.0f64, 0u32);
+        let reach = threshold + config::SPEED_MAX * 2.0 * stickshift_core::FIXED_DT;
+        for frame in 0..60 * 60u32 {
+            if game.state == GameState::GameOver {
+                h.input_mut().press_key(Key::Space);
+                h.run(&mut game, 1);
+                h.input_mut().release_key(Key::Space);
+                continue;
+            }
+            if game.state == GameState::Playing {
+                take_the_wheel(&game, &mut h, &mut pilot);
+                if (frame / 600) % 2 == 0 {
+                    h.input_mut().press_key(Key::Up);
+                } else {
+                    h.input_mut().release_key(Key::Up);
+                }
+            }
+            let was = game.player_position();
+            let before = h.camera().position() - was;
+            h.run(&mut game, 1);
+            let at = game.player_position();
+            if game.rebased_last_step && (at.x - was.x).abs() > threshold * 0.5 {
+                across_rebases += 1;
+                // The camera came across with the world.
+                let after = h.camera().position() - at;
+                assert!((after - before).length() < 2.0, "the camera jolted");
+            }
+            assert!(
+                at.x.abs() <= reach && at.z.abs() <= reach,
+                "the car is at {at} at frame {frame}: the world was not pulled back"
+            );
+            wandered = wandered.max(game.road.pose(game.s).at.x.abs());
+        }
+        assert!(
+            wandered > f64::from(threshold) * 1.5,
+            "the road only wandered {wandered:.0} across, so the drive does not cover it"
+        );
+        assert!(across_rebases > 0, "rebased across the road");
+    }
+
+    #[test]
     fn the_camera_stays_with_the_car_across_a_rebase() {
         // A floating-origin rebase teleports every transform by up to a whole
         // `rebase_threshold`. The smoothed chase camera must move with it: easing
