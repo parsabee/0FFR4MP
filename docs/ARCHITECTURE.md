@@ -191,6 +191,20 @@ which drives them front to back, each against where the others stand by then:
   the crash test runs before traffic moves, every crash is the player driving into traffic. Over a
   20 000-frame drive the hard rule never fires; the gap rules keep everyone clear.
 
+**Long vehicles.** About one traffic car in seven (`LONG_VEHICLE_CHANCE`, by a hash of the lot
+of its own, so the lane sequence is unchanged) is a bus or a truck, one of
+`LONG_VEHICLE_ASSETS`, the traffic's models from `FIRST_LONG_VEHICLE` on. Its driver
+(`Driver::long_vehicle`) cruises at a share of the player's speed below any other car's
+(`LONG_VEHICLE_SHARE`, 30–38%), in the middle of the rightmost lane it may join, which is its
+`home`; and it never takes an exit (`Driver::exits` false). While its lane is exit-only (not
+`joinable`) it moves into the lane beside it (`decide`), signalling as it would, and once that
+lane is bending onto the ramp, at once, if the player is not in the way; `take_exits` and
+`oncoming_take_exits` pass over any driver that does not exit. The ambulance's driver does not exit
+either. The other carriageway of a two-way road draws its long vehicles the same way, from its own
+key, on its own right. They are built at their world size (`LONG_VEHICLE_WIDTH` wide, front
+`+Z`) and drawn as they are (`as_built_fit`), so their footprints are their own lengths, and a
+lot spawns one only with as much room bumper to bumper (`spawn_gap`) as two cars get.
+
 ### Cops
 
 Every police car is a cop ([cops.rs](../src/cops.rs) holds the rules, free of the world;
@@ -439,7 +453,8 @@ it. Meanwhile the render pass draws it only on alternate `REVIVE_FLICKER`s
 **Ambulances.** Every `AMBULANCE_EVERY` seconds of driving (`CarRunner::ambulance_due`, counted
 across runs and regardless of cops, the rival or a chase) the next traffic car to spawn is an
 ambulance (`Ambulance`, drawn as `AMBULANCE_CAR`), unless a cop or the rival takes that car, in
-which case the next one. It drives as traffic does. The near-miss pass that makes a car honk
+which case the next one. It drives as traffic does, except that it never takes an exit
+(`Driver::exits`), as the long vehicles do not. The near-miss pass that makes a car honk
 (`NEAR_MISS_GAP`) makes it hand over its spare life instead (`pick_up_life`), once
 (`Ambulance::given`), and only if the player holds none: the player carries one at most. A heart
 sign rises over the car, as a bonus does (`Bonus::life`).
@@ -778,6 +793,7 @@ the binary is installed.
 |---|---|---|
 | `sports_car.glb` | the player's car, and recoloured, the rival's | Quaternius, CC0 |
 | `car.glb`, `car2.glb`, `police_car.glb`, `suv.glb`, `sports_car2.glb`, `taxi.glb` | traffic cars (the police car is every cop) | Quaternius, CC0 |
+| `long/bus.glb`, `long/school_bus.glb`, `long/box_truck.glb`, `long/truck_trailer.glb`, `long/semi.glb` | the long vehicles, after the ambulance among the traffic's models (`FIRST_LONG_VEHICLE`): a city bus, a school bus, a box truck, the truck towing a box trailer, and its cab as a semi's tractor; built `LONG_VEHICLE_WIDTH` wide at their own lengths, front `+Z`, drawn as built (`as_built_fit`) | Quaternius Truck (Poly Pizza), CC0: the trailers built in its colours, and the buses built from its cab and box in the colours of his LowPoly Public Transport buses |
 | `ambulance.glb` | the ambulances that carry spare lives, after the rival among the traffic's models (`AMBULANCE_CAR`), fitted to `AMBULANCE_LEN`; its roof lamps `RedLights` and `WhiteLights`, flashing always | Quaternius LowPoly Public Transport, CC0, converted from OBJ |
 | `city/commercial/*.glb` | downtown's and the city's buildings: 14 blocks, 5 skyscrapers, and the kit's colour map and 2 colourways | Kenney City Kit (Commercial) 2.1, CC0 |
 | `city/suburban/*.glb` | the suburbs' 21 houses and 2 street trees, and the kit's colour map and 3 colourways | Kenney City Kit (Suburban) 2.0, CC0 |

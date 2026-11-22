@@ -34,9 +34,9 @@ use stickshift_scene::{Scene, StreamingConfig};
 
 use crate::asset_root::asset_path;
 use crate::assets::{
-    ambulance_fit, color_layout, fit_transform, load_city_model, load_colour_map, load_model,
-    load_painted_model, load_recoloured_model, load_textured_mesh, pick_model, sign_fit,
-    street_tree_leaf, wall_fit, CellSwap, ColourMap, Model,
+    ambulance_fit, as_built_fit, color_layout, fit_transform, load_city_model, load_colour_map,
+    load_model, load_painted_model, load_recoloured_model, load_textured_mesh, pick_model,
+    sign_fit, street_tree_leaf, wall_fit, CellSwap, ColourMap, Model,
 };
 use crate::city::{roadside, CityModel, CityModels};
 use crate::components::{
@@ -946,6 +946,41 @@ fn wear_seed(lot: i64) -> u64 {
     hash_u64(lot as u64 ^ 0x0A5F_A17E_4EA2_0000)
 }
 
+/// A hash's top bits as a share, `0` to `1`.
+fn unit_of(hash: u64) -> f32 {
+    (hash >> 40) as f32 / (1u64 << 24) as f32
+}
+
+/// Whether the traffic car drawn from `key` (a lot's, or its other
+/// carriageway's) is a long vehicle, and if so which, and the share of the
+/// player's speed it drives at: by a hash of the key, so nothing else drawn
+/// from it changes.
+fn long_vehicle_for(key: i64) -> Option<(usize, f32)> {
+    let roll = hash_u64(key as u64 ^ 0x1046_C1E5_7A11_0B05);
+    (unit_of(roll) < config::LONG_VEHICLE_CHANCE).then(|| {
+        let which = (roll >> 8) as usize % config::LONG_VEHICLE_ASSETS.len();
+        let (least, most) = config::LONG_VEHICLE_SHARE;
+        (
+            config::FIRST_LONG_VEHICLE + which,
+            least + (most - least) * unit_of(hash_u64(roll)),
+        )
+    })
+}
+
+/// The rightmost lane at `s` that traffic may join, if any is: where a long
+/// vehicle drives.
+fn rightmost_joinable(road: &Road, s: f64) -> Option<usize> {
+    let joinable = lanes::joinable(road, s);
+    (0..config::LANES).rev().find(|&lane| joinable[lane])
+}
+
+/// How far apart, centre to centre, two cars half `a` and half `b` long spawn
+/// in one lane: [`config::TRAFFIC_SPAWN_GAP`] between two cars, and as much
+/// further as they are longer, bumper to bumper.
+fn spawn_gap(a: f32, b: f32) -> f64 {
+    f64::from(config::TRAFFIC_SPAWN_GAP + a + b - config::CAR_LEN)
+}
+
 fn lot_slot(road: &Road, lot: i64, interval: f64) -> i64 {
     let d = road.pose(lot as f64 * interval).at.y;
     (d / interval + 0.5).floor() as i64
@@ -1667,6 +1702,7 @@ impl CarRunner {
             .without::<&Cop>()
             .without::<&Chasing>()
             .iter()
+            .filter(|(_, driver)| driver.exits)
             .filter_map(|(entity, driver)| {
                 let (crossing, lane) = lanes::taking(road, driver.s)?;
                 (driver.lane == lane && !driver.wrecked).then(|| (entity, crossing, driver.clone()))
@@ -2003,7 +2039,7 @@ impl CarRunner {
             .filter_map(|(entity, oncoming)| {
                 let driver = &oncoming.driver;
                 let (c, lane) = lanes::oncoming_taking(road, driver.s)?;
-                (driver.lane == lane).then(|| (entity, c, driver.clone()))
+                (driver.lane == lane && driver.exits).then(|| (entity, c, driver.clone()))
             })
             .collect();
         for (entity, crossing, driver) in taking {
@@ -3108,6 +3144,7 @@ impl CarRunner {
         road: &Road,
         city: &CityModels,
         halves: &[f32],
+        lengths: &[f32],
         meshes: &LotMeshes,
         rng: &mut Rng,
         interval: f32,
@@ -3176,6 +3213,13 @@ impl CarRunner {
         // primed in `init` gets a car at every traffic lot instead: that is
         // about as busy as the road settles to, so a session starts busy rather
         // than taking half a minute to fill up.
+        // Half a traffic model's length, by its variant; half a car's for
+        // a car that has none.
+        let length_of = |variant: Option<usize>| {
+            variant
+                .and_then(|v| lengths.get(v).copied())
+                .unwrap_or(config::CAR_LEN * 0.5)
+        };
         if lot != 0 && lot.rem_euclid(config::OBSTACLE_EVERY) == 0 {
             let lane = rng.next_below(config::LANES as u32) as usize;
             // A cop that is due keeps to an edge lane, the left or the right,
@@ -3202,17 +3246,32 @@ impl CarRunner {
             // The ambulance that is due comes as this car, if no cop or rival
             // does.
             let ambulance_here = *ambulance && !cop_here && !rival_here;
+            // Now and then, if none of them does, a long vehicle comes, in the
+            // rightmost lane it may join: by a hash of the lot, so the lane
+            // sequence is unchanged by it.
+            let long = long_vehicle_for(lot)
+                .zip(rightmost_joinable(road, s))
+                .filter(|_| !cop_here && !rival_here && !ambulance_here);
+            let lane = long.map_or(lane, |(_, right)| right);
             let variant = if cop_here {
                 config::POLICE_CAR
             } else if rival_here {
                 config::RIVAL_CAR
             } else if ambulance_here {
                 config::AMBULANCE_CAR
+            } else if let Some(((long, _), _)) = long {
+                long
             } else {
                 civilian_for_slot(lot)
             };
             let half_width = halves.get(variant).copied().unwrap_or(0.0);
             let mut driver = Driver::for_lot(lot, s, lane, half_width, player_speed);
+            if let Some(((_, share), _)) = long {
+                driver = driver.long_vehicle(share, player_speed);
+            }
+            if ambulance_here {
+                driver.exits = false;
+            }
             if cop_here {
                 // A cop cruises steadily at its own pace, in the middle of its
                 // edge lane, keeping to it.
@@ -3227,11 +3286,19 @@ impl CarRunner {
                 driver.share = config::RIVAL_SHARE;
                 driver.speed = config::RIVAL_SHARE * player_speed;
             }
+            // Room in its lane: as far from the next car as two cars spawn
+            // apart, bumper to bumper.
             let offset = driver.car.offset;
-            let room = cx.world.query::<&Driver>().iter().all(|(_, other)| {
-                (other.car.offset - offset).abs() > config::LANE_WIDTH * 0.75
-                    || (other.s - s).abs() > f64::from(config::TRAFFIC_SPAWN_GAP)
-            });
+            let half_length = length_of(Some(variant));
+            let room = cx
+                .world
+                .query::<(&Driver, Option<&TrafficVariant>)>()
+                .iter()
+                .all(|(_, (other, kind))| {
+                    (other.car.offset - offset).abs() > config::LANE_WIDTH * 0.75
+                        || (other.s - s).abs()
+                            > spawn_gap(half_length, length_of(kind.map(|k| k.0)))
+                });
             // None on a ramp taken: a car on its one lane, slower than the
             // player as traffic is, could never be got by.
             let ramp = road.taken().is_some_and(|t| s >= t.s && s < t.s + t.length);
@@ -3289,15 +3356,26 @@ impl CarRunner {
             if lot != 0 && pick.next_unit() < config::ONCOMING_CHANCE {
                 let lane = pick.next_below(config::LANES as u32) as usize;
                 // Its carriageway mirrors the road's own: only in a lane open
-                // there.
+                // there, and a long vehicle in the rightmost it may join,
+                // on its own right.
+                let long = long_vehicle_for(key).zip(rightmost_joinable(road, s));
+                let lane = long.map_or(lane, |(_, right)| right);
                 let open = lanes::open(road, s)[lane];
-                let variant = civilian_for_slot(key);
+                let variant = long.map_or_else(|| civilian_for_slot(key), |((long, _), _)| long);
                 let half_width = halves.get(variant).copied().unwrap_or(0.0);
-                let driver = Driver::for_lot(key, s, lane, half_width, player_speed);
-                let room = cx.world.query::<&Oncoming>().iter().all(|(_, other)| {
-                    (other.driver.car.offset - driver.car.offset).abs() > config::LANE_WIDTH * 0.75
-                        || (other.driver.s - s).abs() > f64::from(config::TRAFFIC_SPAWN_GAP)
-                });
+                let mut driver = Driver::for_lot(key, s, lane, half_width, player_speed);
+                if let Some(((_, share), _)) = long {
+                    driver = driver.long_vehicle(share, player_speed);
+                }
+                let half_length = length_of(Some(variant));
+                let room = cx.world.query::<(&Oncoming, &TrafficVariant)>().iter().all(
+                    |(_, (other, kind))| {
+                        (other.driver.car.offset - driver.car.offset).abs()
+                            > config::LANE_WIDTH * 0.75
+                            || (other.driver.s - s).abs()
+                                > spawn_gap(half_length, length_of(Some(kind.0)))
+                    },
+                );
                 if room && open {
                     let oncoming = Oncoming { driver };
                     let (position, rotation) = oncoming.pose(road, median);
@@ -3683,6 +3761,8 @@ impl CarRunner {
         let speed = self.run_speed();
         // Each traffic model's half width, for where its drivers keep in a lane.
         let halves: Vec<f32> = self.traffic_cars.iter().map(|m| m.footprint.x).collect();
+        // ...and half its length, for the room it needs to spawn.
+        let lengths: Vec<f32> = self.traffic_cars.iter().map(|m| m.footprint.y).collect();
         // A cop, if one is due and there is room on the road for it, or the
         // rival, if it is due and no cop is about: it comes as the next traffic
         // car to spawn. The two are never about at once.
@@ -3722,6 +3802,7 @@ impl CarRunner {
                     road,
                     city,
                     &halves,
+                    &lengths,
                     &meshes,
                     rng,
                     interval,
@@ -5618,7 +5699,7 @@ impl Game for CarRunner {
                 size: config::RIVAL_ATLAS_CELL,
             },
         ));
-        // And the ambulance, after it.
+        // And the ambulance, after it, and the long vehicles after that.
         debug_assert_eq!(self.traffic_cars.len(), config::AMBULANCE_CAR);
         self.traffic_cars.push(load_model(
             &mut cache,
@@ -5626,6 +5707,15 @@ impl Game for CarRunner {
             &asset_path(config::AMBULANCE_ASSET),
             ambulance_fit,
         ));
+        debug_assert_eq!(self.traffic_cars.len(), config::FIRST_LONG_VEHICLE);
+        for name in config::LONG_VEHICLE_ASSETS {
+            self.traffic_cars.push(load_model(
+                &mut cache,
+                renderer,
+                &asset_path(name),
+                as_built_fit,
+            ));
+        }
 
         // The city: every model of every kit, at the kits' one scale, base at
         // the model origin so the spawn transform drops it onto the ground,
@@ -7487,7 +7577,9 @@ mod tests {
         while game.road.taken().is_none() && steps < 60_000 {
             steps += 1;
             let next = game.road.crossings().next().copied();
-            if let Some(c) = next.filter(|_| game.state == GameState::Playing) {
+            // An exit down: from the freeway, before it comes down itself.
+            let down = |c: &Crossing| game.road.rise(c.s).abs() < 1e-6;
+            if let Some(c) = next.filter(|c| game.state == GameState::Playing && down(c)) {
                 let gap = c.s + diverge - game.s;
                 if placed != Some(c.index) && (2.0..6.0).contains(&gap) {
                     placed = Some(c.index);
@@ -7857,8 +7949,10 @@ mod tests {
                 "{speed}: replayed at {}",
                 game.run_speed()
             );
-            // And it drives on.
+            // And it drives on, the traffic kept out of its way: what this
+            // tests is where the replay begins, not the cars on the road.
             for _ in 0..240 {
+                clear_traffic(&game, &h);
                 h.run(&mut game, 1);
             }
             assert_eq!(game.state, GameState::Playing, "{speed}: crashed again");
@@ -8144,8 +8238,15 @@ mod tests {
         let mut pilot = Autopilot::new();
         for frame in 1..=1800 {
             take_the_wheel(&game, &mut h, &mut pilot);
+            let was = game.state;
             h.run(&mut game, 1);
             let now = beams(&game, &h);
+            // A replay puts the car back on the road and the camera straight
+            // behind it at a stroke, and every light's fade with them.
+            if was == GameState::GameOver {
+                last = now;
+                continue;
+            }
             for (car, &intensity) in &now {
                 // A car that has just streamed in starts out dark.
                 let before = last.get(car).copied().unwrap_or(0.0);
@@ -8440,6 +8541,37 @@ mod tests {
     }
 
     #[test]
+    fn every_long_vehicle_has_its_headlamps_at_the_front_and_its_lamps_at_its_corners() {
+        // Built at their own lengths, the buses and trucks have two headlamps
+        // at the front (`-Z`) and tail lights at the back, split by side so
+        // their blinkers flash.
+        let (game, _h) = started();
+        let long = &game.traffic_cars[config::FIRST_LONG_VEHICLE..];
+        assert_eq!(long.len(), config::LONG_VEHICLE_ASSETS.len());
+        for (name, car) in config::LONG_VEHICLE_ASSETS.iter().zip(long) {
+            let half = car.footprint.y;
+            let [left, right] = car.headlamps[..] else {
+                panic!("{name} has {} headlamps, not two", car.headlamps.len());
+            };
+            assert!(left.x < 0.0 && right.x > 0.0, "{name}: {left} and {right}");
+            for lamp in [left, right] {
+                assert!(lamp.z < -half * 0.8, "{name}: lamp {lamp} is at the front");
+            }
+            for side in [Side::Left, Side::Right] {
+                let corner = |glow: Glow| {
+                    car.parts
+                        .iter()
+                        .any(|p| p.corner == Some(side) && p.glow == glow)
+                };
+                assert!(
+                    corner(Glow::Headlamp) && corner(Glow::TailLight),
+                    "{name} has a front and a rear lamp on its {side:?} side"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn a_painted_car_comes_in_each_of_its_colours_and_the_police_car_and_taxi_in_their_own() {
         let (game, _h) = started();
         for ((name, car), paint) in config::TRAFFIC_CAR_ASSETS
@@ -8512,7 +8644,9 @@ mod tests {
             let mut cars = h.world().query::<(&TrafficVariant, &CarPaint)>();
             for (_, (variant, paint)) in cars.iter() {
                 assert!(paint.0 < config::PAINTS, "paint {}", paint.0);
-                if config::TRAFFIC_CAR_PAINTS[variant.0].is_none() {
+                // Only the painted cars: not the police car or the taxi, nor
+                // the rival, the ambulance or a long vehicle.
+                if !matches!(config::TRAFFIC_CAR_PAINTS.get(variant.0), Some(Some(_))) {
                     continue;
                 }
                 colours.insert((variant.0, paint.0));
@@ -9023,6 +9157,9 @@ mod tests {
                 continue;
             }
             if game.state == GameState::Playing {
+                // The traffic kept out of the way, so the drive gets on: what
+                // this tests is how far the road takes it across.
+                clear_traffic(&game, &h);
                 take_the_wheel(&game, &mut h, &mut pilot);
                 if (frame / 600) % 2 == 0 {
                     h.input_mut().press_key(Key::Up);
@@ -9140,12 +9277,27 @@ mod tests {
         let (mut game, _h) = started();
 
         // Every car is fitted to the same length (the ambulance, a van, to
-        // its own), and is narrower than it is long.
+        // its own), and is narrower than it is long. The long vehicles are
+        // built at their own lengths, all one width, longer than the
+        // ambulance.
         for (i, model) in std::iter::once(&game.player_car)
             .chain(&game.traffic_cars)
             .enumerate()
         {
             let half = model.footprint;
+            if i > config::FIRST_LONG_VEHICLE {
+                assert!(
+                    (half.x - config::LONG_VEHICLE_WIDTH / 2.0).abs() < 1e-3,
+                    "half width {}",
+                    half.x
+                );
+                assert!(
+                    half.y > config::AMBULANCE_LEN / 2.0,
+                    "half length {}",
+                    half.y
+                );
+                continue;
+            }
             let length = if i == config::AMBULANCE_CAR + 1 {
                 config::AMBULANCE_LEN
             } else {
@@ -11403,6 +11555,140 @@ mod tests {
     }
 
     #[test]
+    fn long_vehicles_drive_in_the_traffic_slower_than_the_rest_keeping_to_the_right() {
+        let long = config::FIRST_LONG_VEHICLE
+            ..config::FIRST_LONG_VEHICLE + config::LONG_VEHICLE_ASSETS.len();
+        let (mut seen, mut kinds, mut traffic) = (HashSet::new(), HashSet::new(), HashSet::new());
+        let mut shares: Vec<f32> = Vec::new();
+        drive_with(60 * 120, |game, h| {
+            for (entity, (driver, variant)) in
+                h.world().query::<(&Driver, &TrafficVariant)>().iter()
+            {
+                if variant.0 <= config::RIVAL_CAR {
+                    traffic.insert(entity);
+                }
+                if !long.contains(&variant.0) || !seen.insert(entity) {
+                    continue;
+                }
+                traffic.insert(entity);
+                kinds.insert(variant.0);
+                shares.push(driver.share);
+                // Slower than any of the rest, keeping right, never taking an
+                // exit; come in the rightmost lane it may join.
+                let (least, most) = config::LONG_VEHICLE_SHARE;
+                assert!(
+                    (least..=most).contains(&driver.share),
+                    "share {}",
+                    driver.share
+                );
+                assert!(driver.share < config::TRAFFIC_SHARE_MIN);
+                assert_eq!(driver.home, Some(config::LANES - 1), "keeps to the right");
+                assert!(!driver.exits, "never takes an exit");
+                let joinable = lanes::joinable(&game.road, driver.s);
+                let rightmost = (0..config::LANES).rev().find(|&l| joinable[l]);
+                assert_eq!(Some(driver.lane), rightmost, "come on the right");
+            }
+        });
+        let share = seen.len() as f32 / traffic.len() as f32;
+        assert!(kinds.len() >= 3, "buses and trucks: {kinds:?}");
+        // Each at its own speed, across the range.
+        let (least, most) = config::LONG_VEHICLE_SHARE;
+        let spread = shares.iter().fold(f32::NEG_INFINITY, |a, &b| a.max(b))
+            - shares.iter().fold(f32::INFINITY, |a, &b| a.min(b));
+        assert!(spread > (most - least) * 0.5, "shares {shares:?}");
+        assert!(
+            (0.07..0.3).contains(&share),
+            "{} of {} cars long",
+            seen.len(),
+            traffic.len()
+        );
+    }
+
+    #[test]
+    fn long_vehicles_drive_the_other_carriageway_too_on_its_right_and_never_off_it() {
+        // On a two-way road, the other carriageway's traffic has its buses and
+        // trucks too: on its own right, in the rightmost lane it may join, and
+        // they never take its exits, which the rest of its traffic does.
+        let (mut game, mut h) = start(CarRunner::new().with_level(1, true));
+        let long = config::FIRST_LONG_VEHICLE
+            ..config::FIRST_LONG_VEHICLE + config::LONG_VEHICLE_ASSETS.len();
+        let mut pilot = Autopilot::new();
+        let mut seen = HashSet::new();
+        let mut exiting = 0;
+        for _ in 0..60 * 120 {
+            take_the_wheel(&game, &mut h, &mut pilot);
+            h.run(&mut game, 1);
+            for (_, (rider, variant)) in h.world().query::<(&RampRider, &TrafficVariant)>().iter() {
+                if rider.mirrored {
+                    assert!(!long.contains(&variant.0), "model {} off it", variant.0);
+                    exiting += 1;
+                }
+            }
+            for (entity, (oncoming, variant)) in
+                h.world().query::<(&Oncoming, &TrafficVariant)>().iter()
+            {
+                if !long.contains(&variant.0) || !seen.insert(entity) {
+                    continue;
+                }
+                let driver = &oncoming.driver;
+                assert!(driver.share < config::TRAFFIC_SHARE_MIN);
+                assert_eq!(driver.home, Some(config::LANES - 1));
+                assert!(!driver.exits);
+                let rightmost = (0..config::LANES)
+                    .rev()
+                    .find(|&l| lanes::joinable(&game.road, driver.s)[l]);
+                assert_eq!(Some(driver.lane), rightmost, "on its right");
+            }
+        }
+        assert!(
+            seen.len() >= 2,
+            "{} long vehicles came the other way",
+            seen.len()
+        );
+        assert!(exiting > 0, "the rest of its traffic takes its exits");
+    }
+
+    #[test]
+    fn neither_a_long_vehicle_nor_an_ambulance_ever_takes_an_exit() {
+        // A long drive past many exits, an ambulance every few seconds: none of
+        // them ever goes down a ramp, and some of them meet an exit-only lane
+        // on the way and leave it.
+        let (mut game, mut h) = start(CarRunner::new().with_ambulance_every(5.0));
+        let mut pilot = Autopilot::new();
+        let mut met = 0;
+        let mut exiting_traffic = 0;
+        for _ in 0..60 * 150 {
+            take_the_wheel(&game, &mut h, &mut pilot);
+            h.run(&mut game, 1);
+            for (_, (_, variant)) in h.world().query::<(&RampRider, &TrafficVariant)>().iter() {
+                assert!(
+                    variant.0 < config::AMBULANCE_CAR,
+                    "model {} down a ramp",
+                    variant.0
+                );
+                exiting_traffic += 1;
+            }
+            for (_, (driver, variant)) in h.world().query::<(&Driver, &TrafficVariant)>().iter() {
+                if variant.0 < config::AMBULANCE_CAR || !game.road.holds(driver.s) {
+                    continue;
+                }
+                if !lanes::joinable(&game.road, driver.s)[driver.lane] {
+                    met += 1;
+                }
+                // Out of the exit's lane before it leaves.
+                assert!(
+                    lanes::open(&game.road, driver.s)[driver.lane] || driver.wrecked,
+                    "model {} in lane {} where it is gone",
+                    variant.0,
+                    driver.lane
+                );
+            }
+        }
+        assert!(exiting_traffic > 0, "the rest of the traffic takes exits");
+        assert!(met > 0, "some met an exit-only lane");
+    }
+
+    #[test]
     fn a_bump_thuds_and_does_not_crash() {
         let (game, h, _, _) = swipe(10.0, 0.0);
         assert_eq!(game.state, GameState::Playing);
@@ -12140,12 +12426,30 @@ mod tests {
         // Begun in the exit's lane, hands off the wheel: it takes the exit.
         let (mut game, mut h, cop) = a_cop_behind_steering(ramp, 0.0, 600, false);
         assert!(game.road.taken().is_none(), "the cop came before the exit");
+        // The chase begins a few seconds short of the gore, the cop kept well
+        // ahead, out of sight, until then: held on Up all the way, the player
+        // gets there before ten seconds of it shake the cop off.
+        let nose = game
+            .road
+            .crossings()
+            .filter(|c| c.kind.has_exit() && c.s > game.s)
+            .map(|c| c.s + lanes::shape().nose_u())
+            .fold(f64::INFINITY, f64::min);
+        while nose - game.s > f64::from(game.current_speed() * 5.0) {
+            place_cop(&game, &h, 300.0, game.car.offset);
+            clear_all_but_cops(&game, &h);
+            h.run(&mut game, 1);
+        }
+        place_cop(&game, &h, -5.0, game.car.offset);
         // Up held, so the cop does not catch it first.
         h.input_mut().press_key(Key::Up);
         h.run(&mut game, 1);
         assert!(game.pursuit.is_some());
+        // The rest of the traffic kept out of the way: the cop and the player
+        // are what this tests.
         let mut frames = 0;
         while game.road.taken().is_none() && frames < 60 * 20 {
+            clear_all_but_cops(&game, &h);
             h.run(&mut game, 1);
             frames += 1;
         }
@@ -12792,24 +13096,40 @@ mod tests {
 
     #[test]
     fn the_rival_comes_on_its_own_schedule_faster_than_the_traffic_and_never_with_a_cop_about() {
+        // Cops and rivals both due within seconds of a run beginning, as often
+        // as each other: whichever comes first in a run keeps the other off the
+        // road while it is about. A fresh run every ten seconds, so both come.
         let (mut game, mut h) = start(
             CarRunner::new()
                 .with_cops(CopSettings {
                     most: 1,
-                    every: 20.0,
+                    every: 4.0,
                 })
                 .with_rival_every(4.0),
         );
         let mut pilot = Autopilot::new();
         let (mut rivals, mut cops) = (HashSet::new(), HashSet::new());
-        for _ in 0..60 * 90 {
+        let mut runs = 0;
+        for frame in 0..60 * 90 {
+            if frame % (60 * 10) == 0 && game.state == GameState::Playing {
+                game.state = GameState::GameOver;
+            }
             if game.state == GameState::GameOver {
                 h.input_mut().press_key(Key::Space);
             } else {
                 h.input_mut().release_key(Key::Space);
                 take_the_wheel(&game, &mut h, &mut pilot);
             }
+            let was = game.state;
             h.run(&mut game, 1);
+            // A cop due first takes the road; every other run it is held off
+            // a few seconds, so the rival, on its own schedule, comes first.
+            if was != GameState::Playing && game.state == GameState::Playing {
+                runs += 1;
+                if runs % 2 == 0 {
+                    game.cop_due += 6.0;
+                }
+            }
             let rival: Vec<(Entity, Driver)> = h
                 .world()
                 .query::<(&Rival, &Driver)>()

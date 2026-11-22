@@ -24,6 +24,8 @@
 //! despawns. Traffic streams in ahead in deterministic (seeded) lanes and drives
 //! on at speeds of its own, slower than the player, changing lanes as it goes;
 //! driving into it ends the run, or early on, for a glancing hit, only slows it.
+//! Buses and trucks among it drive slower still, keeping to the right, and never
+//! take an exit.
 //! The score counts the run's speed, double while Up is held, and threading
 //! between two obstacles side by side pays a near-miss bonus.
 //!
@@ -54,8 +56,9 @@
 //! A spare life saves a run from its crash: the crash plays out, and then the
 //! car is back on the road where it came to rest, flickering, the traffic
 //! passing through it for a few seconds. A blue sign with a white heart stands
-//! beside the score while the player holds one. An ambulance comes every three
-//! minutes of driving (`--ambulance-every <SECONDS>`), its roof lamps flashing:
+//! beside the score while the player holds one. An ambulance comes every five
+//! minutes of driving (`--ambulance-every <SECONDS>`), its roof lamps flashing,
+//! and keeps to the road, never taking an exit:
 //! pass it as close as a car would honk at and it hands over a spare life, if
 //! the player holds none. `--extra-life` begins every run holding one.
 //!

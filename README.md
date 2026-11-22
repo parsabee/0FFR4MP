@@ -39,7 +39,7 @@ cargo run -p offramp -- --cops 2 --cop-every 20  # up to 2 cops at once, one eve
 cargo run -p offramp -- --chase             # begin every run with a cop on your tail
 cargo run -p offramp -- --road-rage         # begin every run with the rival on your tail
 cargo run -p offramp -- --extra-life        # begin every run holding a spare life
-cargo run -p offramp -- --ambulance-every 30 # an ambulance every 30 s instead of 3 minutes
+cargo run -p offramp -- --ambulance-every 30 # an ambulance every 30 s instead of 5 minutes
 cargo run -p offramp -- --rival-every 30    # the rival every 30 s or so (default 120)
 cargo run -p offramp -- --record            # record the run to recordings/offramp-<time>.mp4 (720p)
 cargo run -p offramp -- --diagnostics       # capture diagnostics from launch (or Graphics ▸ ⌃⌘D any time)
@@ -238,9 +238,10 @@ once. A crash with no spare life left ends the run.
 While you hold one, a blue sign with a white heart, a motorist-services sign, stands
 beside the score, and the "×2" sign stands beyond it; it goes once the life is spent.
 
-**Ambulances** carry them. Every three minutes of driving, whatever else is on the road
+**Ambulances** carry them. Every five minutes of driving, whatever else is on the road
 (chases and all, and counting across runs), an ambulance comes as the next car in the
-traffic, its red and white roof lamps flashing. Pass it as close as a car would honk at (it
+traffic, its red and white roof lamps flashing. It keeps to the road: it never takes an
+exit, moving out of an exit's lane before the ramp leaves. Pass it as close as a car would honk at (it
 doesn't honk) and it hands you its spare life: a blue heart sign rises over your car, and
 the one beside the score comes up. You can carry only one, so holding one already, nothing
 happens; and each ambulance has only one to give. `--ambulance-every <SECONDS>` sets how
@@ -266,6 +267,14 @@ and a police car, which is always a cop (below). The first four come in five col
 (no yellow or orange, so the taxi and your car stand out), and every car gets one at
 random. Their paint and glass have a clear coat that mirrors the sky, so even a black car
 keeps its shape in a building's shadow.
+
+**Buses and trucks** come too, about one vehicle in seven: a city bus, a school bus, a box
+truck, a truck towing a box trailer, and a semi. They are slower than the rest of the traffic
+(30–38% of your speed, where the cars are 40–80%), so the cars behind pull out round them, and
+they keep to the right: each comes in the rightmost lane it may join, in the middle of it,
+and keeps to it. They never take an exit: where the right lane becomes an exit's, a bus or
+truck moves over into the lane beside it and back once the ramp has gone. On a two-way road
+they come the other way too, on their own right.
 
 Every traffic car cruises at its own speed, somewhere between 40% and 80% of yours, so
 it speeds up as your run does but you always gain on it. It keeps its distance from the
@@ -571,7 +580,7 @@ One line per module in [`src/`](src), and what it owns:
 | [`forest.rs`](src/forest.rs) | The woods on the interchanges' open ground: Kenney's Nature Kit loaded once and recoloured, a grid of places each with room enough from every road, ramp and crossing road for its layer (tall trees well back, young trees and undergrowth at the edge), baked into the terrain chunk it stands in with a dark forest floor under it. |
 | [`rival.rs`](src/rival.rs) | The rival's rules: when the next is due, a chase's moves (on the tail, coming past, in front, braking) and when each gives way to the next, the openings it comes past in (the traffic's places over the pass), where it cuts in, and its brake check's speed. Free of the world; `game.rs` spawns, drives and plays the chase, as it does a cop's. |
 | [`cops.rs`](src/cops.rs) | The cops' rules: when the next is due, the cone a cop sees in (and its own lane and the next, no further), getting past unseen, a chase's counts (the first cop coming up for the PIT only with an opening and no `Up`, backing off otherwise; ten seconds of `Up` and you lose it, draining twice as fast), the openings, where each chasing cop means to be (in the player's wake, the first moving out and up to its rear quarter), easing there round the traffic, and the roof bar's flash. Free of the world; `game.rs` spawns, drives and plays the chase. |
-| [`traffic.rs`](src/traffic.rs) | Traffic that drives: each car's own cruising speed (a share of the player's), following the car ahead (the intelligent driver model), lane changes to pass and on a whim into safe gaps only, blinkers for three drivers in four, brake lights, and the rule that traffic never moves into the player. |
+| [`traffic.rs`](src/traffic.rs) | Traffic that drives: each car's own cruising speed (a share of the player's), following the car ahead (the intelligent driver model), lane changes to pass and on a whim into safe gaps only, blinkers for three drivers in four, brake lights, the long vehicles' and the ambulances' driving (slower, keeping right, out of an exit-only lane), and the rule that traffic never moves into the player. |
 | [`vehicle.rs`](src/vehicle.rs) | The car in motion: a kinematic bicycle model in the road's frame, with the road's curvature turning it under the car (wheels that turn at a limited rate, grip that narrows full lock at speed, an assist that straightens the car on a straight), the guardrails, and the car footprints the crash test compares. |
 | [`autopilot.rs`](src/autopilot.rs) | Built only for the tests and the demo recorder: a driver that plans a lane clear of the traffic ahead and steers there by holding the arrow keys, through the game's own input. |
 | [`crack.rs`](src/crack.rs) | The chase camera's cracked lens, braked too long: a spider web of cracks drawn once into an image (jagged cracks from a frosted core, branches off them, rings across them, each a bright edge with a faint shadow) and laid over the screen from where the car is, with a white flash as it cracks. |
@@ -633,6 +642,7 @@ font's full licence text is committed alongside it as `assets/font-OFL.txt`.
 | Asset | Source | Licence |
 | --- | --- | --- |
 | `sports_car.glb` (player, and recoloured, the rival), `car.glb`, `car2.glb`, `police_car.glb`, `suv.glb`, `sports_car2.glb`, `taxi.glb` (traffic) | **Quaternius** car models ([Realistic Car Pack](https://quaternius.itch.io/lowpoly-cars)) | CC0 1.0 — public domain, no attribution required |
+| `long/box_truck.glb`, `long/truck_trailer.glb`, `long/semi.glb`, `long/school_bus.glb`, `long/bus.glb` (the trucks and buses) | **Quaternius** Truck ([Poly Pizza](https://poly.pizza/m/cXw6oiFtZ8)): the box truck as it is; as the tractor of a box trailer on a drawbar, and (its cab) of a semi-trailer, both trailers built for the game in its colours; and built into the two buses, in the colours of the buses of his LowPoly Public Transport ([OpenGameArt](https://opengameart.org/content/lowpoly-public-transport)): its cab and its box drawn out long (the school bus), and its box alone drawn out long with a flat front (the city bus) | CC0 1.0 — public domain, no attribution required |
 | `ambulance.glb` (the ambulances that carry spare lives) | **Quaternius** LowPoly Public Transport's Ambulance ([OpenGameArt](https://opengameart.org/content/lowpoly-public-transport)), converted from its OBJ to glTF, its colours given and its lamps named for the game's glowing materials | CC0 1.0 — public domain, no attribution required |
 | `city/commercial/*.glb` (downtown and the city: `building-a`–`n`, `building-skyscraper-a`–`e`, and the colour maps `colormap`, `colourway-a` and `-b`) | **Kenney** City Kit (Commercial) 2.1 ([kenney.nl](https://kenney.nl/assets/city-kit-commercial)), its colour maps on quads, each model with a 1-pixel placeholder in their place | CC0 1.0 — public domain, no attribution required |
 | `city/suburban/*.glb` (the suburbs: `building-type-a`–`u`, `tree-large`, `tree-small`, and the colour maps `colormap`, `colourway-a`–`c`) | **Kenney** City Kit (Suburban) 2.0 ([kenney.nl](https://kenney.nl/assets/city-kit-suburban)), the same | CC0 1.0 — public domain, no attribution required |
