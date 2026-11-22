@@ -2129,9 +2129,48 @@ pub(crate) const AMBULANCE_CAR: usize = RIVAL_CAR + 1;
 /// cars ([`CAR_LEN`]).
 pub(crate) const AMBULANCE_LEN: f32 = 3.4;
 /// The seconds of driving between one ambulance and the next, unless
-/// `--ambulance-every` says otherwise: three minutes, whatever else is on the
+/// `--ambulance-every` says otherwise: five minutes, whatever else is on the
 /// road, chases and all, and across runs.
-pub(crate) const AMBULANCE_EVERY: f32 = 180.0;
+pub(crate) const AMBULANCE_EVERY: f32 = 300.0;
+
+// ---------------------------------------------------------------------------
+// Long vehicles
+// ---------------------------------------------------------------------------
+//
+// Buses, a box truck and two rigs with trailers drive in the traffic, slower
+// than the rest of it, keeping to the right, never taking an exit.
+
+/// The committed long vehicles, built at their size in world units, their
+/// fronts toward +Z, so they are drawn as they are
+/// ([`crate::assets::as_built_fit`]), all from Quaternius's Truck (CC0, Poly
+/// Pizza): a city bus (its box drawn out long, with a flat front) and a
+/// school bus (its cab and box drawn out long), in the colours of his
+/// LowPoly Public Transport buses; the truck as it is; and the truck as the
+/// tractor of a box trailer on a drawbar and of a long semi-trailer, the
+/// trailers built in its colours. All of them are [`LONG_VEHICLE_WIDTH`]
+/// wide.
+pub(crate) const LONG_VEHICLE_ASSETS: [&str; 5] = [
+    "long/bus.glb",
+    "long/school_bus.glb",
+    "long/box_truck.glb",
+    "long/truck_trailer.glb",
+    "long/semi.glb",
+];
+/// How wide every long vehicle is built: about half as wide again as a car,
+/// as a lorry is. (The models are built at it; the tests hold them to it.)
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) const LONG_VEHICLE_WIDTH: f32 = 1.9;
+/// The first long vehicle's index among the traffic's models, after the
+/// ambulance's; the rest follow it. `rng::civilian_for_slot` never picks
+/// one: a lot's own roll makes its car one ([`LONG_VEHICLE_CHANCE`]).
+pub(crate) const FIRST_LONG_VEHICLE: usize = AMBULANCE_CAR + 1;
+/// The share of the traffic cars that spawn that are long vehicles, on
+/// either carriageway (a cop, the rival or an ambulance that is due aside).
+pub(crate) const LONG_VEHICLE_CHANCE: f32 = 0.15;
+/// A long vehicle's cruising speed, as a share of the player's, at least and
+/// at most: slower than any of the rest of the traffic
+/// ([`TRAFFIC_SHARE_MIN`]).
+pub(crate) const LONG_VEHICLE_SHARE: (f32, f32) = (0.3, 0.38);
 
 /// The two cells of the player's car's colour atlas whose colours the rival
 /// swaps, as (column, row) of [`RIVAL_ATLAS_CELL`]-pixel cells: its

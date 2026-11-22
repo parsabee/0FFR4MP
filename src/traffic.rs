@@ -136,10 +136,16 @@ pub(crate) struct Driver {
     pub(crate) wrecked: bool,
     /// Whether it signals before changing lanes (three drivers in four).
     pub(crate) signals: bool,
-    /// A lane it keeps to, if it has one (a cop's: [`crate::cops`]): it never
-    /// changes lanes to pass or on a whim, moves out of it only while it is
-    /// exit-only (never taking an exit), and moves back once it can.
+    /// A lane it keeps to, if it has one (a cop's: [`crate::cops`], a long
+    /// vehicle's, the right): it never changes lanes to pass or on a whim,
+    /// moves out of it only while it is exit-only (never taking an exit), and
+    /// moves back once it can.
     pub(crate) home: Option<usize>,
+    /// Whether it takes an exit its lane becomes, as traffic does. One that
+    /// does not (an ambulance, a long vehicle) leaves an exit-only lane for
+    /// the nearest it may join: at the first safe gap, and once the lane has
+    /// begun to bend away along the ramp, at any.
+    pub(crate) exits: bool,
     /// A lane change it is signalling for: the lane, and the seconds until it
     /// moves (negative while it waits for a gap).
     pending: Option<(usize, f32)>,
@@ -266,12 +272,30 @@ impl Driver {
             wrecked: false,
             signals,
             home: None,
+            exits: true,
             pending: None,
             blinking: 0.0,
             whim,
             braking: 0.0,
             rng,
         }
+    }
+
+    /// The same driver at the wheel of a long vehicle, a bus or a truck: at
+    /// `share` of the player's `player_speed`, slower than any of the rest of
+    /// the traffic, in the middle of its lane, keeping to the right and
+    /// never taking an exit.
+    pub(crate) fn long_vehicle(self, share: f32, player_speed: f32) -> Self {
+        let mut driver = Self {
+            share,
+            speed: share * player_speed,
+            bias: 0.0,
+            home: Some(LANES - 1),
+            exits: false,
+            ..self
+        };
+        driver.car.offset = driver.line(driver.lane);
+        driver
     }
 
     /// Put it in `lane`, settled: not moving over, nor waiting to.
@@ -528,10 +552,12 @@ pub(crate) fn drive(cars: &mut [Car], player: &Body, obstacles: &[Body], pace: f
             .chain(obstacles.iter().copied())
             .collect();
         let car = &mut cars[i];
+        let bending = car.shift[car.driver.lane].by != 0.0;
         decide(
             &mut car.driver,
             &car.body,
             car.joinable,
+            bending,
             &others,
             player,
             pace,
@@ -543,11 +569,14 @@ pub(crate) fn drive(cars: &mut [Car], player: &Body, obstacles: &[Body], pace: f
 
 /// Decide whether `driver`, driving `me`, starts, waits on, goes on with or
 /// gives up a lane change this step, on a run going at `pace`, into only the
-/// lanes that are `joinable` there.
+/// lanes that are `joinable` there, its own lane `bending` away along a ramp
+/// or not.
+#[allow(clippy::too_many_arguments)]
 fn decide(
     driver: &mut Driver,
     me: &Body,
     joinable: [bool; LANES],
+    bending: bool,
     others: &[Body],
     player: &Body,
     pace: f32,
@@ -587,6 +616,33 @@ fn decide(
         return;
     }
     if driver.moving() {
+        return;
+    }
+
+    // Never taking an exit: out of an exit-only lane for the nearest lane it
+    // may join, at the first safe gap, and with the lane bending away along
+    // the ramp, at any gap the traffic leaves (never into a lane the player is
+    // coming up on, and a step that would touch a car is still not taken).
+    if !driver.exits && !joinable[driver.lane] {
+        let lane = beside(driver.lane)
+            .find(|&lane| joinable[lane])
+            .filter(|&lane| {
+                let line = driver.line(lane);
+                if bending {
+                    player_leaves(me, line, player)
+                } else {
+                    safe(me, cruise, lane, line, others, player)
+                }
+            });
+        if let Some(lane) = lane {
+            if driver.signals && !bending {
+                driver.pending = Some((lane, TRAFFIC_SIGNAL_LEAD));
+                driver.blinking = 0.0;
+            } else {
+                driver.from = driver.lane;
+                driver.lane = lane;
+            }
+        }
         return;
     }
 
@@ -831,6 +887,60 @@ mod tests {
             drive(&mut cars, &player, &[], 20.0, FIXED_DT);
         }
         assert_eq!(lane(&cars), 2, "back in its own lane");
+    }
+
+    #[test]
+    fn a_driver_that_never_takes_an_exit_leaves_its_lane_for_the_next() {
+        // Its lane exit-only: a driver that takes exits stays in it, one that
+        // does not moves out of it, at the first safe gap.
+        let player = player_far_behind(20.0);
+        for exits in [true, false] {
+            let mut cars = vec![car(2, -20.0, 0.5, false, 10.0)];
+            cars[0].driver.exits = exits;
+            cars[0].driver.whim = 100.0;
+            cars[0].joinable = [true, true, false];
+            for _ in 0..300 {
+                drive(&mut cars, &player, &[], 20.0, FIXED_DT);
+            }
+            let want = if exits { 2 } else { 1 };
+            assert_eq!(cars[0].driver.lane, want, "taking exits {exits}");
+        }
+
+        // A gap too tight to be comfortable for the car behind it there: it
+        // waits for a better one, but with its lane bending away along the
+        // ramp, it moves over into it.
+        let tight = |bending: bool| {
+            let mut cars = vec![
+                car(2, -20.0, 0.5, false, 10.0),
+                car(1, -15.5, 0.5, false, 10.0),
+            ];
+            cars[0].driver.exits = false;
+            cars[0].driver.whim = 100.0;
+            cars[1].driver.whim = 100.0;
+            cars[0].joinable = [true, true, false];
+            if bending {
+                cars[0].shift[2] = Shift {
+                    by: 0.4,
+                    slope: 0.1,
+                };
+            }
+            drive(&mut cars, &player, &[], 20.0, FIXED_DT);
+            cars.iter().any(|c| !c.driver.exits && c.driver.lane == 1)
+        };
+        assert!(!tight(false), "it waits for a safe gap");
+        assert!(tight(true), "out of the exit's lane at once");
+        // ...but never into a lane the player is coming up on.
+        let player_coming = body(CarRunner::lane_x(1), -10.0, 30.0);
+        let mut cars = vec![car(2, -20.0, 0.5, false, 10.0)];
+        cars[0].driver.exits = false;
+        cars[0].driver.whim = 100.0;
+        cars[0].joinable = [true, true, false];
+        cars[0].shift[2] = Shift {
+            by: 0.4,
+            slope: 0.1,
+        };
+        drive(&mut cars, &player_coming, &[], 20.0, FIXED_DT);
+        assert_eq!(cars[0].driver.lane, 2, "not across the player");
     }
 
     #[test]

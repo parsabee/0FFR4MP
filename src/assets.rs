@@ -750,6 +750,20 @@ pub(crate) fn ambulance_fit(scene: &stickshift_assets::SceneAsset) -> Transform 
     fit_to_length(scene, AMBULANCE_LEN)
 }
 
+/// [`fit_transform`] for a model built at its size in world units, its front
+/// toward +Z (a long vehicle): drawn as it is, turned to face down the road,
+/// centred, its underside on the road.
+pub(crate) fn as_built_fit(scene: &stickshift_assets::SceneAsset) -> Transform {
+    let (min, max) = scene_bounds(scene);
+    let rotation = Quat::from_rotation_y(CAR_YAW);
+    let pivot = Vec3::new((min.x + max.x) * 0.5, min.y, (min.z + max.z) * 0.5);
+    Transform {
+        position: -(rotation * pivot) + Vec3::new(0.0, CAR_BOTTOM, 0.0),
+        rotation,
+        scale: Vec3::ONE,
+    }
+}
+
 /// [`fit_transform`], the longer horizontal extent `length`.
 fn fit_to_length(scene: &stickshift_assets::SceneAsset, length: f32) -> Transform {
     let (min, max) = scene_bounds(scene);
