@@ -35,8 +35,8 @@ use stickshift_scene::{Scene, StreamingConfig};
 use crate::asset_root::asset_path;
 use crate::assets::{
     color_layout, fit_transform, load_city_model, load_colour_map, load_model, load_painted_model,
-    load_recoloured_model, load_textured_mesh, pick_model, sign_fit, wall_fit, CellSwap, ColourMap,
-    Model,
+    load_recoloured_model, load_textured_mesh, pick_model, sign_fit, street_tree_leaf, wall_fit,
+    CellSwap, ColourMap, Model,
 };
 use crate::city::{roadside, CityModel, CityModels};
 use crate::components::{
@@ -3383,7 +3383,10 @@ impl CarRunner {
         // twice as far along the road as along the axis it streams on), the far
         // city band's and the terrain's.
         let band = f64::from(config::FAR_CITY_AHEAD * streaming.spawn_ahead / config::SPAWN_AHEAD);
-        let terrain = f64::from(config::TERRAIN_AHEAD + config::TERRAIN_CHUNK);
+        // The terrain's, and the plots whose dirt reaches onto it.
+        let terrain = f64::from(config::TERRAIN_AHEAD + config::TERRAIN_CHUNK)
+            + crate::city::DIRT_REACH
+            + 3.0 * interval;
         let reach = (2.0 * ahead + 2.0 * interval)
             .max(band + interval)
             .max(terrain);
@@ -3506,9 +3509,18 @@ impl CarRunner {
                 centre: 0.5 * (back + front),
                 length: front - back,
             };
+            // The dirt the city's plots wear into it.
+            let dirt = crate::city::Dirt::near(
+                &self.road,
+                back,
+                front,
+                streaming.spawn_interval,
+                &self.city,
+            );
+            let soil = |s: f64, x: f32, grass: [f32; 3]| dirt.ground(s, x, grass);
             let geometry = match &self.flora {
-                Some(flora) => crate::forest::forested_terrain(piece, flora),
-                None => terrain_geometry(piece),
+                Some(flora) => crate::forest::forested_terrain(piece, flora, &soil),
+                None => terrain_geometry(piece, &soil),
             };
             let anchor = self.road.pose(piece.centre).at;
             let mesh = upload(ctx.renderer(), geometry, color_layout());
@@ -5440,12 +5452,19 @@ impl Game for CarRunner {
                     .collect()
             })
             .collect();
+        // Each kit's colour map with its greens the street trees' leaves:
+        // the trees' one colourway.
+        let leaves: Vec<TextureHandle> = colour_maps
+            .iter()
+            .map(|colours| colours.recoloured(renderer, street_tree_leaf))
+            .collect();
         self.buildings.clear();
         self.city = CityModels::default();
         for (kit, file, role) in config::CITY_MODELS {
-            let (scale, windows) = match role {
-                config::CityRole::Building => (1.0, true),
-                config::CityRole::Prop(scale) => (*scale, false),
+            let (scale, windows, tree) = match role {
+                config::CityRole::Building => (1.0, true, false),
+                config::CityRole::Prop(scale) => (*scale, false, false),
+                config::CityRole::Tree(scale) => (*scale, false, true),
             };
             let path = asset_path(&format!("{}/{file}", kit.dir));
             let kit_index = kits.iter().position(|k| k.dir == kit.dir).unwrap_or(0);
@@ -5457,7 +5476,11 @@ impl Game for CarRunner {
                 windows,
                 &colour_maps[kit_index],
             );
-            let textures = colourways[kit_index].as_slice();
+            let (model, textures) = if tree {
+                (model.in_colourway(leaves[kit_index]), &[][..])
+            } else {
+                (model, colourways[kit_index].as_slice())
+            };
             self.city.models.push(CityModel {
                 kit,
                 file,
@@ -6194,6 +6217,33 @@ mod tests {
     }
 
     #[test]
+    fn the_street_trees_have_leaves_of_their_own_and_the_houses_keep_the_kits_greens() {
+        let mut game = CarRunner::new();
+        let _h = stickshift_core::headless::run(&mut game, 0);
+        let texture = |city: &CityModel| {
+            game.buildings[city.first]
+                .parts
+                .iter()
+                .find_map(|part| part.texture)
+                .expect("textured")
+        };
+        let suburban = |file: &str| {
+            *game
+                .city
+                .models
+                .iter()
+                .find(|m| m.kit.dir == config::SUBURBAN.dir && m.file == file)
+                .expect(file)
+        };
+        let house = texture(&suburban("building-type-a.glb"));
+        for file in ["tree-large.glb", "tree-small.glb"] {
+            let tree = suburban(file);
+            assert_eq!(tree.colourways, 1, "{file} comes in its leaves alone");
+            assert_ne!(texture(&tree), house, "{file} has leaves of its own");
+        }
+    }
+
+    #[test]
     fn nothing_is_despawned_while_its_light_or_shadow_can_still_reach_the_view() {
         // Where the bottom edge of the view meets a plane at height `y`, measured
         // behind the player: anything lit or shaded on that plane ahead of there
@@ -6309,57 +6359,306 @@ mod tests {
         for side in 0..2u64 {
             let placed = city_along(&game, 0..4000, side);
             assert!(placed.len() > 1000, "{} placed", placed.len());
-            // Each as a box on the ground in the road's frame: along it, and
-            // out from it.
-            let boxes: Vec<(f64, f64, f64, f64)> = placed
+            // Each as a rectangle on the ground, in the road's plane: where it
+            // is along the road, and its corners.
+            let boxes: Vec<(f64, [DVec2; 4])> = placed
                 .iter()
                 .filter(|(_, _, b, _)| b.transform.position.y < config::GROUND_Y + 0.01)
                 .map(|(lot, _, b, model)| {
-                    let (s, across) = game.road.locate(
-                        game.road.plane(b.transform.position),
-                        *lot as f64 * interval,
-                    );
-                    let fit = f64::from(b.transform.scale.x);
-                    let (along, out) =
-                        (f64::from(model.half.x) * fit, f64::from(model.half.y) * fit);
-                    let across = across.abs();
-                    (s - along, s + along, across - out, across + out)
+                    let centre = game.road.plane(b.transform.position);
+                    let (s, _) = game.road.locate(centre, *lot as f64 * interval);
+                    (s, corners(&game, b, model))
                 })
                 .collect();
-            for (i, a) in boxes.iter().enumerate() {
+            let road_side = if side == 0 {
+                crate::road::Side::Left
+            } else {
+                crate::road::Side::Right
+            };
+            for (i, (s, a)) in boxes.iter().enumerate() {
                 // Off the road: beyond the deck's edge where it stands (in by
                 // the lane gone along two lanes, out beyond a two-way road's
-                // other carriageway on its median's side).
-                let s = 0.5 * (a.0 + a.1);
-                let road_side = if side == 0 {
-                    crate::road::Side::Left
-                } else {
-                    crate::road::Side::Right
-                };
+                // other carriageway on its median's side), all round.
                 let mut edge = f64::from(config::WALL_X);
-                if lanes::narrowed_on(&game.road, s, road_side) {
+                if lanes::narrowed_on(&game.road, *s, road_side) {
                     edge -= f64::from(config::LANE_WIDTH);
                 }
-                if lanes::two_way(&game.road, s) == Some(road_side) {
+                if lanes::two_way(&game.road, *s) == Some(road_side) {
                     edge += f64::from(lanes::far_centre());
                 }
-                assert!(
-                    a.2 > edge + 0.4,
-                    "something stands {:.2} from the road at {s:.0}",
-                    a.2
-                );
-                for b in &boxes[i + 1..] {
-                    if b.0 > a.1 + 40.0 {
+                for k in 0..4 {
+                    for t in 0..8 {
+                        let point = a[k].lerp(a[(k + 1) % 4], f64::from(t) / 8.0);
+                        let (_, across) = game.road.locate(point, *s);
+                        assert!(
+                            across.abs() > edge + 0.4,
+                            "something stands {:.2} from the road at {s:.0}",
+                            across.abs()
+                        );
+                    }
+                }
+                // Clear of everything else: some edge of one of the two has
+                // them on either side of it.
+                for (t, b) in &boxes[i + 1..] {
+                    if *t > s + 60.0 {
                         break;
                     }
-                    let apart = b.0 >= a.1 - 1e-3
-                        || a.0 >= b.1 - 1e-3
-                        || b.2 >= a.3 - 1e-3
-                        || a.2 >= b.3 - 1e-3;
-                    assert!(apart, "two stand in each other: {a:?} and {b:?}");
+                    let apart = [a, b].iter().any(|r| {
+                        (0..4).any(|k| {
+                            let edge = r[(k + 1) % 4] - r[k];
+                            let normal = DVec2::new(-edge.y, edge.x);
+                            let span = |q: &[DVec2; 4]| {
+                                q.iter()
+                                    .map(|p| p.dot(normal))
+                                    .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), d| {
+                                        (lo.min(d), hi.max(d))
+                                    })
+                            };
+                            let ((a0, a1), (b0, b1)) = (span(a), span(b));
+                            let tolerance = 1e-3 * normal.length();
+                            b0 >= a1 - tolerance || a0 >= b1 - tolerance
+                        })
+                    });
+                    assert!(apart, "two stand in each other at {s:.1}: {a:?} and {b:?}");
                 }
             }
         }
+    }
+
+    /// The corners of `building` (a `model`) on the ground, in the road's
+    /// plane, in turn round it.
+    fn corners(
+        game: &CarRunner,
+        building: &crate::city::RoadsideBuilding,
+        model: &CityModel,
+    ) -> [DVec2; 4] {
+        let centre = game.road.plane(building.transform.position);
+        let fit = building.transform.scale.x;
+        // Its own axes in the plane (the plane's `y` is the world's `-z`),
+        // as far as it reaches along each.
+        let axis = |v: Vec3, half: f32| {
+            let v = building.transform.rotation * v * half * fit;
+            DVec2::new(f64::from(v.x), -f64::from(v.z))
+        };
+        let (x, z) = (axis(Vec3::X, model.half.x), axis(Vec3::Z, model.half.y));
+        [
+            centre - x - z,
+            centre + x - z,
+            centre + x + z,
+            centre - x + z,
+        ]
+    }
+
+    #[test]
+    fn every_building_stands_on_dirt_and_the_factories_field_is_grass() {
+        use crate::city::{Dirt, District};
+        let (mut game, _h) = started();
+        game.road.extend_to(4100.0 * 6.0, 1.0);
+        let interval = StreamingConfig::default().spawn_interval;
+        let step = f64::from(interval);
+        let (mut buildings, mut fields) = (0, 0);
+        // A window of road at a time, with the dirt on its ground.
+        for window in (0..4000i64).step_by(40) {
+            let lots = window..window + 40;
+            let dirt = Dirt::near(
+                &game.road,
+                lots.start as f64 * step - 30.0,
+                lots.end as f64 * step + 30.0,
+                interval,
+                &game.city,
+            );
+            for side in 0..2u64 {
+                for (lot, kind, b, model) in city_along(&game, lots.clone(), side) {
+                    // Not a street tree, which stands on the grass, nor a
+                    // container stacked on another.
+                    if model.file.starts_with("tree-")
+                        || b.transform.position.y > config::GROUND_Y + 0.01
+                    {
+                        continue;
+                    }
+                    buildings += 1;
+                    // Dirt all round it.
+                    let near = lot as f64 * step;
+                    let r = corners(&game, &b, &model);
+                    for k in 0..4 {
+                        for t in 0..4 {
+                            let point = r[k].lerp(r[(k + 1) % 4], f64::from(t) / 4.0);
+                            let (s, x) = game.road.locate(point, near);
+                            let cover = dirt.cover(s, x as f32);
+                            assert!(
+                                cover > 0.999,
+                                "{kind:?}: {} has grass under it at {s:.1}, {x:.1} ({cover})",
+                                model.file
+                            );
+                        }
+                    }
+                    // In front of a factory, from the road to its yard, a
+                    // field of grass.
+                    if kind == District::Industrial {
+                        fields += 1;
+                        let (s, x) = game.road.locate(r[0].lerp(r[2], 0.5), near);
+                        let sign = x.signum() as f32;
+                        let clear = config::INDUSTRY_FRONT_NEAR
+                            - config::LANE_WIDTH
+                            - 4.0
+                            - config::DIRT_RAGGED
+                            - config::DIRT_FADE;
+                        let mut out = config::WALL_X + 1.0;
+                        while out < clear {
+                            assert_eq!(
+                                dirt.cover(s, sign * out),
+                                0.0,
+                                "dirt {out:.1} out at {s:.0}"
+                            );
+                            out += 1.0;
+                        }
+                    }
+                }
+            }
+        }
+        assert!(
+            buildings > 2000 && fields > 200,
+            "{buildings} buildings, {fields} fields"
+        );
+
+        // And the ground's own mesh carries it: brown under a factory, green
+        // in its field.
+        let (lot, _, b, model) = city_along(&game, 0..4000, 1)
+            .into_iter()
+            .find(|(_, kind, b, m)| {
+                *kind == District::Industrial
+                    && !m.file.starts_with("tree-")
+                    && b.transform.position.y < config::GROUND_Y + 0.01
+            })
+            .expect("a factory");
+        let r = corners(&game, &b, &model);
+        let (s, across) = game.road.locate(r[0].lerp(r[2], 0.5), lot as f64 * step);
+        let chunk = config::TERRAIN_CHUNK;
+        let piece = crate::scenery::Lot {
+            road: &game.road,
+            centre: s,
+            length: f64::from(chunk),
+        };
+        let dirt = Dirt::near(&game.road, s - 12.0, s + 12.0, interval, &game.city);
+        let (bytes, _) = terrain_geometry(piece, &|s, x, grass| dirt.ground(s, x, grass));
+        let columns = config::TERRAIN_COLUMNS as usize + 1;
+        let middle_row = (chunk / config::TERRAIN_ROW / 2.0) as usize;
+        let colour_at = |x: f32| {
+            let column = ((x / config::TERRAIN_W + 0.5) * config::TERRAIN_COLUMNS as f32).round();
+            let v = &bytes[(middle_row * columns + column as usize) * 36..][24..36];
+            let f = |i: usize| f32::from_ne_bytes(v[4 * i..4 * i + 4].try_into().expect("f32"));
+            [f(0), f(1), f(2)]
+        };
+        let under = colour_at(across as f32);
+        let field = colour_at(across.signum() as f32 * 15.0);
+        assert!(
+            under[0] > under[1] && under[1] > under[2],
+            "dirt is brown: {under:?}"
+        );
+        assert!(
+            field[1] > field[0] && field[1] > field[2],
+            "the field is green: {field:?}"
+        );
+    }
+
+    #[test]
+    fn the_factories_stand_well_back_and_well_away_from_the_rest_of_the_city() {
+        use crate::city::District;
+        let (mut game, _h) = started();
+        game.road.extend_to(6100.0 * 6.0, 1.0);
+        let step = f64::from(StreamingConfig::default().spawn_interval);
+        let (mut factories, mut others) = (Vec::new(), Vec::new());
+        for side in 0..2u64 {
+            for (lot, kind, b, _) in city_along(&game, 0..6000, side) {
+                let near = lot as f64 * step;
+                let (s, _) = game
+                    .road
+                    .locate(game.road.plane(b.transform.position), near);
+                if kind == District::Industrial {
+                    // Back from the road, across a field: as far as the front
+                    // row stands, less a lane where the road is down to two.
+                    let face = near_face(&game, &b, s);
+                    assert!(
+                        face > f64::from(config::INDUSTRY_FRONT_NEAR - config::LANE_WIDTH) - 1e-3,
+                        "a factory stands {face:.1} from the road at {s:.0}"
+                    );
+                    factories.push(s);
+                } else {
+                    others.push(s);
+                }
+            }
+        }
+        assert!(factories.len() > 300, "{} factories", factories.len());
+        // Nowhere near any other district's buildings along the road: as far
+        // as the district keeps its factories from its ends, less a plot's
+        // length and a street tree's place at the end of one.
+        others.sort_by(f64::total_cmp);
+        let apart = config::INDUSTRY_KEEP_OFF - 12.0;
+        for s in factories {
+            let i = others.partition_point(|o| *o < s);
+            for o in others[i.saturating_sub(1)..(i + 1).min(others.len())].iter() {
+                assert!(
+                    (o - s).abs() >= apart,
+                    "a factory at {s:.0} stands by another district's building at {o:.0}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_building_beside_a_curve_is_out_of_sight_before_it_despawns() {
+        // The engine despawns an entity by how far behind the player it is
+        // along the forward axis, from its own position. Beside a road heading
+        // off that axis, a building on the side the road turns away from is
+        // further behind along the axis than the road beside it, by its
+        // distance out times the heading's sine, so it goes sooner than the
+        // road. At the heading limit, every building the city stands must be
+        // out of the camera's sight by then: behind it, or off to the side of
+        // even the widest view (an ultrawide window's, wider than any
+        // iPhone's held sideways).
+        let (mut game, mut h) = started();
+        h.run(&mut game, 60);
+        game.road.extend_to(4100.0 * 6.0, 1.0);
+        let camera = h.camera();
+        let widest = 2.4f32;
+        let half_wide = f64::from(((camera.fov_y() / 2.0).tan() * widest).atan());
+        let eye = camera.position();
+        let player = game.player_position();
+        let trailing = f64::from(Vec2::new(player.x - eye.x, player.z - eye.z).length());
+        let pitch = f64::from((-camera.forward().y).asin());
+        let height = f64::from(eye.y - config::GROUND_Y);
+        let theta = f64::from(config::CURVE_HEADING_LIMIT_DEG.to_radians());
+        let despawn = f64::from(config::DESPAWN_BEHIND);
+        let mut checked = 0;
+        for side in 0..2u64 {
+            for (lot, _, b, model) in city_along(&game, 0..4000, side) {
+                let near = lot as f64 * StreamingConfig::default().spawn_interval as f64;
+                let (_, across) = game
+                    .road
+                    .locate(game.road.plane(b.transform.position), near);
+                let fit = f64::from(b.transform.scale.x);
+                let (half_along, half_out) =
+                    (f64::from(model.half.x) * fit, f64::from(model.half.y) * fit);
+                // Where along the road from the player it is as it despawns...
+                let at = (across.abs() * theta.sin() - despawn) / theta.cos();
+                // ...and the nearest of it to being in sight: its corner
+                // nearest the road and furthest ahead, on the ground.
+                let ahead = at + half_along + trailing;
+                if ahead <= 0.0 {
+                    checked += 1;
+                    continue;
+                }
+                let depth = ahead * pitch.cos() + height * pitch.sin();
+                let out = across.abs() - half_out;
+                assert!(
+                    out > depth * half_wide.tan(),
+                    "{} {out:.1} out goes {at:.1} along the road from the player, in sight",
+                    model.file
+                );
+                checked += 1;
+            }
+        }
+        assert!(checked > 2000, "{checked} checked");
     }
 
     #[test]

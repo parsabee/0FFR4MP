@@ -10,8 +10,9 @@
 //! or so ([`Districts`]): **downtown**, its towers packed close; **the city**,
 //! its shops, offices and flats; **the suburbs**, houses on their lawns two
 //! rows deep under the elevated road, with street trees between them; and
-//! **the industrial district**, factories and warehouses on concrete, and in
-//! their yards chimneys, tanks, water towers and stacks of containers. They
+//! **the industrial district**, factories and warehouses set well back across
+//! a field, and in their yards chimneys, tanks, water towers and stacks of
+//! containers, kept well along the road from the other districts. They
 //! come in shuffled rounds of all four, so every run passes through most of
 //! them, all drawn from the road's seed.
 //!
@@ -25,11 +26,21 @@
 //! A district lays its side of the road out in plots, each a few lots long
 //! ([`Layout::plot_lots`]), counted from where the district begins: the first
 //! lot of each plot has the plot's buildings, the rest none. A plot has a front
-//! row, its near face [`CITY_FRONT_NEAR`] from the centreline (give or take
+//! row, its near face [`Layout::front_near`] from the centreline (give or take
 //! [`CITY_JITTER`]), and may have a back row behind it. A building wider than
-//! its plot is drawn smaller to fit. Every building faces the road. A plot is
-//! left empty where an interchange keeps the ground clear on its side, or if
-//! it would run on into the next district.
+//! its plot is drawn smaller to fit: as long as the plot is where it stands,
+//! which on the inside of a curve is shorter than along the road. Every
+//! building faces the road. A plot is left empty where an interchange keeps
+//! the ground clear on its side, if it would run on into the next district,
+//! or within [`Layout::keep_off`] of either end of its own.
+//!
+//! # Dirt
+//!
+//! Where buildings stand, the grass is worn away ([`Dirt`]): a patch round
+//! each plot's buildings, or each building's in a district of lawns, a little
+//! past them, its edge ragged and soft. The patches come from the same plots
+//! as the buildings, so the ground under every building is dirt, and they are
+//! coloured into the terrain's own vertices, so they cost no draws.
 //!
 //! # Why a far band
 //!
@@ -64,9 +75,11 @@ use stickshift_math::Transform;
 use stickshift_scene::StreamingConfig;
 
 use crate::config::{
-    CityKit, CityPicks, CITY_BLOCKS, CITY_FRONT_NEAR, CITY_JITTER, CITY_PLOT_GAP, DISTRICT_BLEND,
-    DISTRICT_LENGTH, DOWNTOWN_BACK, DOWNTOWN_FRONT, FAR_CITY_AHEAD, FAR_CITY_RISE, GROUND_Y,
-    INDUSTRIAL, INDUSTRY_BACK, INDUSTRY_FRONT, SPAWN_AHEAD, SUBURB_HOUSES, SUBURB_TREES,
+    CityKit, CityPicks, CITY_BLOCKS, CITY_FRONT_NEAR, CITY_JITTER, CITY_PLOT_GAP, DIRT_COLOR,
+    DIRT_CORNER, DIRT_FADE, DIRT_GRAIN, DIRT_RAGGED, DISTRICT_BLEND, DISTRICT_LENGTH,
+    DOWNTOWN_BACK, DOWNTOWN_FRONT, FAR_CITY_AHEAD, FAR_CITY_RISE, GROUND_Y, INDUSTRIAL,
+    INDUSTRY_BACK, INDUSTRY_BACK_NEAR, INDUSTRY_FRONT, INDUSTRY_FRONT_NEAR, INDUSTRY_KEEP_OFF,
+    SPAWN_AHEAD, SUBURB_HOUSES, SUBURB_TREES,
 };
 use crate::game::CarRunner;
 use crate::rng::{hash_u64, window_light_for_slot};
@@ -81,7 +94,7 @@ pub(crate) enum District {
     City,
     /// Houses on their lawns, with street trees.
     Suburbs,
-    /// Factories and warehouses on concrete, and their yards.
+    /// Factories and warehouses, set well back, and their yards.
     Industrial,
 }
 
@@ -121,8 +134,10 @@ impl District {
 struct Layout {
     /// How many lots a plot runs along the road.
     plot_lots: i64,
-    /// The front row's buildings.
+    /// The front row's buildings...
     front: CityPicks,
+    /// ...and how far their near faces stand from the centreline, at least.
+    front_near: f32,
     /// The back row, if it has one: its buildings, how far its near face
     /// stands from the centreline, and in what share of plots, in percent.
     back: Option<(CityPicks, f32, u64)>,
@@ -131,28 +146,50 @@ struct Layout {
     yards: u64,
     /// Whether a street tree stands between each plot and the next.
     trees: bool,
+    /// How far along the road its plots keep from where it meets the next
+    /// district either end: its factories from the rest of the city.
+    keep_off: f64,
+    /// Its dirt: a patch around each plot's buildings, or each building's,
+    /// reaching this far past them.
+    dirt: (DirtPatches, f32),
     /// How far the valley floor stays flat either side.
     flat_half: f32,
     /// The colour of its ground.
     ground: [f32; 3],
 }
 
+/// Where a district's ground is dirt ([`Dirt`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DirtPatches {
+    /// Around each plot's buildings together: built-up ground.
+    Plot,
+    /// Around each building on its own, with grass between: houses on their
+    /// lawns.
+    Each,
+}
+
 const DOWNTOWN: Layout = Layout {
     plot_lots: 2,
     front: DOWNTOWN_FRONT,
+    front_near: CITY_FRONT_NEAR,
     back: Some((DOWNTOWN_BACK, 24.0, 85)),
     yards: 0,
     trees: false,
+    keep_off: 0.0,
+    dirt: (DirtPatches::Plot, 3.0),
     flat_half: 36.0,
-    ground: [0.31, 0.30, 0.28],
+    ground: [0.21, 0.27, 0.17],
 };
 
 const CITY: Layout = Layout {
     plot_lots: 2,
     front: CITY_BLOCKS,
+    front_near: CITY_FRONT_NEAR,
     back: Some((CITY_BLOCKS, 23.0, 55)),
     yards: 0,
     trees: false,
+    keep_off: 0.0,
+    dirt: (DirtPatches::Plot, 3.0),
     flat_half: 36.0,
     ground: [0.20, 0.28, 0.17],
 };
@@ -160,9 +197,12 @@ const CITY: Layout = Layout {
 const SUBURBS: Layout = Layout {
     plot_lots: 2,
     front: SUBURB_HOUSES,
+    front_near: CITY_FRONT_NEAR,
     back: Some((SUBURB_HOUSES, 22.0, 80)),
     yards: 0,
     trees: true,
+    keep_off: 0.0,
+    dirt: (DirtPatches::Each, 1.5),
     flat_half: 35.0,
     ground: [0.23, 0.33, 0.17],
 };
@@ -170,11 +210,14 @@ const SUBURBS: Layout = Layout {
 const INDUSTRY: Layout = Layout {
     plot_lots: 3,
     front: INDUSTRY_FRONT,
-    back: Some((INDUSTRY_BACK, 27.0, 75)),
+    front_near: INDUSTRY_FRONT_NEAR,
+    back: Some((INDUSTRY_BACK, INDUSTRY_BACK_NEAR, 75)),
     yards: 30,
     trees: false,
-    flat_half: 44.0,
-    ground: [0.29, 0.29, 0.28],
+    keep_off: INDUSTRY_KEEP_OFF,
+    dirt: (DirtPatches::Plot, 4.0),
+    flat_half: 70.0,
+    ground: [0.24, 0.27, 0.16],
 };
 
 /// How many districts a road lays out from its start: enough for thousands of
@@ -374,36 +417,73 @@ fn roll(seed: u64, lot: i64, side: u64, salt: u64) -> u64 {
     )
 }
 
-/// What stands on `side` (`0` left, `1` right) of the road's `lot`, lots
-/// being `interval` apart along the road, the city's models as `city` has
-/// them: the buildings of the plot that begins at this lot, if one does (see
-/// the [module docs](self)), and none on the plot's other lots, nor where the
-/// ground is kept clear around an interchange ([`Road::kept_clear`]).
-///
-/// A pure function of its arguments and the road, independent of the lane
-/// PRNG: the same lot and side give the same buildings whenever they are asked
-/// for, which is what lets the far band draw them before they stream in.
-pub(crate) fn roadside(
-    lot: i64,
-    side: u64,
-    road: &Road,
-    interval: f32,
-    city: &CityModels,
-) -> Vec<RoadsideBuilding> {
+/// One thing a plot stands beside the road, in the road's own terms.
+#[derive(Debug, Clone, Copy)]
+struct Placed {
+    /// Its model.
+    model: CityModel,
+    /// Which of its colourways, before wrapping to how many it comes in.
+    colourway: u64,
+    /// Where its middle is along the road.
+    at: f64,
+    /// How far its middle is from the centreline, negative on the left.
+    across: f32,
+    /// How far along the road it reaches either side of its middle, in the
+    /// road's own length (`at`'s), which is shorter than its width on the
+    /// outside of a curve and longer on its inside.
+    reach: f64,
+    /// How much smaller than its kit it is drawn, to fit its plot.
+    fit: f32,
+    /// How far above the ground it stands.
+    up: f32,
+    /// Which of the plot's rows it is in: `0` the front, `1` the back, `2`
+    /// the street tree where the plot gives way to the next.
+    row: u64,
+}
+
+/// What a plot stands beside the road: the district's kind, and each thing.
+#[derive(Debug)]
+struct Plot {
+    /// The kind of district it is in.
+    kind: District,
+    /// What stands on it.
+    placed: Vec<Placed>,
+}
+
+/// How much longer the road is `across` from its centreline than along it,
+/// about `s`: more on the outside of a curve, less on its inside.
+fn stretch(road: &Road, s: f64, across: f32) -> f64 {
+    let across = f64::from(across);
+    road.pose(s - 0.5)
+        .beside(across)
+        .distance(road.pose(s + 0.5).beside(across))
+}
+
+/// The plot that begins at the road's `lot` on `side` (`0` left, `1` right),
+/// lots being `interval` apart along the road, the city's models as `city`
+/// has them, if one begins there: the district's lots in plots of
+/// [`Layout::plot_lots`] from its first, none where an interchange keeps the
+/// ground clear ([`Road::kept_clear`]) or where the plot would run into the
+/// next district, nor within [`Layout::keep_off`] of either end of its own.
+fn plot(lot: i64, side: u64, road: &Road, interval: f32, city: &CityModels) -> Option<Plot> {
     let interval = f64::from(interval);
     let s = lot as f64 * interval;
-    let stretch = road.districts().at(s);
-    let layout = stretch.kind.layout();
+    let stretch_of = road.districts().at(s);
+    let layout = stretch_of.kind.layout();
     let plot = layout.plot_lots;
     // The district's lots: its first is the first at or past its start.
-    let first = (stretch.start / interval).ceil().max(-1.0e12) as i64;
-    let past = (stretch.end / interval).ceil().min(1.0e12) as i64;
+    let first = (stretch_of.start / interval).ceil().max(-1.0e12) as i64;
+    let past = (stretch_of.end / interval).ceil().min(1.0e12) as i64;
     if (lot - first).rem_euclid(plot) != 0 || lot + plot > past {
-        return Vec::new();
+        return None;
+    }
+    let ends = (lot + plot) as f64 * interval;
+    if s < stretch_of.start + layout.keep_off || ends > stretch_of.end - layout.keep_off {
+        return None;
     }
     let road_side = if side == 0 { Side::Left } else { Side::Right };
     if (lot..lot + plot).any(|l| road.kept_clear(l as f64 * interval, road_side)) {
-        return Vec::new();
+        return None;
     }
     let centre = (lot as f64 + 0.5 * (plot - 1) as f64) * interval;
     let sign: f32 = if side == 0 { -1.0 } else { 1.0 };
@@ -420,48 +500,61 @@ pub(crate) fn roadside(
     };
     let room = plot as f32 * interval as f32 - CITY_PLOT_GAP;
     let seed = road.seed();
-    let mut out = Vec::new();
-    // Stand `model` in colourway `roll` with its near face `near` from the
-    // centreline, `along` from the plot's middle, `up` off the ground, drawn
-    // smaller to fit the plot if it must.
-    let mut place =
-        |model: &CityModel, colourway: u64, near: f32, along: f32, up: f32, row: u64| {
-            let fit = (room / (2.0 * model.half.x)).min(1.0);
-            let across = sign * (near + beyond - nearer + model.half.y * fit);
-            let at = centre + f64::from(along);
-            let pose = road.pose(at);
-            let facing = Road::rotation(pose.theta)
-                * Quat::from_rotation_y(-sign * std::f32::consts::FRAC_PI_2);
-            let mut position = road.world(pose.beside(f64::from(across)), GROUND_Y);
-            position.y += up;
-            out.push(RoadsideBuilding {
-                transform: Transform {
-                    position,
-                    rotation: facing,
-                    scale: Vec3::splat(fit),
-                },
-                prefab: model.first + (colourway % model.colourways as u64) as usize,
-                windows: if model.windows {
-                    window_light_for_slot(lot, side * 8 + row)
-                } else {
-                    0.0
-                },
-            });
-        };
+    let mut placed = Vec::new();
+    // Stand `model` in colourway `colourway` with its near face `near` from
+    // the centreline, `along` from the plot's middle (in the road's length),
+    // `up` off the ground, in `share` of the plot's room: drawn smaller to
+    // fit it if it must, as long as the plot is where the model stands,
+    // which on the inside of a curve is shorter than along the road.
+    let mut place = |model: &CityModel,
+                     colourway: u64,
+                     near: f32,
+                     along: f64,
+                     up: f32,
+                     row: u64,
+                     share: f32| {
+        let near = near + beyond - nearer;
+        let far = near + 2.0 * model.half.y;
+        let squeeze =
+            stretch(road, centre, sign * near).min(stretch(road, centre, sign * far)) as f32;
+        let fit = (share * room * squeeze / (2.0 * model.half.x)).min(1.0);
+        let across = sign * (near + model.half.y * fit);
+        placed.push(Placed {
+            model: *model,
+            colourway,
+            at: centre + along,
+            across,
+            reach: f64::from(model.half.x * fit) / stretch(road, centre, across),
+            fit,
+            up,
+            row,
+        });
+    };
     let jitter = |salt: u64| (roll(seed, lot, side, salt) % 1000) as f32 / 1000.0 * CITY_JITTER;
 
     // The front row: a building, or a yard.
     let yard = roll(seed, lot, side, 1) % 100 < layout.yards;
     if yard {
-        yard_props(city, roll(seed, lot, side, 2), room, &mut place);
+        let near = layout.front_near + 1.0;
+        let out = |a: f32| stretch(road, centre, sign * (near + beyond - nearer + a)) as f32;
+        let squeeze = out(0.0).min(out(YARD_DEPTH));
+        yard_props(
+            city,
+            roll(seed, lot, side, 2),
+            near,
+            room,
+            squeeze,
+            &mut place,
+        );
     } else if let Some(model) = city.pick(layout.front, roll(seed, lot, side, 3)) {
         place(
             model,
             roll(seed, lot, side, 4),
-            CITY_FRONT_NEAR + jitter(5),
+            layout.front_near + jitter(5),
             0.0,
             0.0,
             0,
+            1.0,
         );
     }
     // The back row.
@@ -475,6 +568,7 @@ pub(crate) fn roadside(
                     0.0,
                     0.0,
                     1,
+                    1.0,
                 );
             }
         }
@@ -483,59 +577,104 @@ pub(crate) fn roadside(
     // the row.
     if layout.trees {
         if let Some(model) = city.pick(SUBURB_TREES, roll(seed, lot, side, 10)) {
-            let along = 0.5 * plot as f32 * interval as f32;
             place(
                 model,
                 0,
-                CITY_FRONT_NEAR - 0.1 - 2.0 * model.half.y,
-                along,
+                layout.front_near - 0.1 - 2.0 * model.half.y,
+                0.5 * plot as f64 * interval,
                 0.0,
                 2,
+                1.0,
             );
         }
     }
-    out
+    Some(Plot {
+        kind: stretch_of.kind,
+        placed,
+    })
 }
 
-/// A factory's yard in the front row of a plot `room` long, its props picked
-/// by `roll` and stood with `place` (as [`roadside`]'s): tanks, chimneys, a
-/// water tower, or a stack of containers.
+/// What stands on `side` (`0` left, `1` right) of the road's `lot`, lots
+/// being `interval` apart along the road, the city's models as `city` has
+/// them: the buildings of the plot that begins at this lot, if one does (see
+/// the [module docs](self)), and none on the plot's other lots, nor where the
+/// ground is kept clear around an interchange ([`Road::kept_clear`]).
+///
+/// A pure function of its arguments and the road, independent of the lane
+/// PRNG: the same lot and side give the same buildings whenever they are asked
+/// for, which is what lets the far band draw them before they stream in.
+pub(crate) fn roadside(
+    lot: i64,
+    side: u64,
+    road: &Road,
+    interval: f32,
+    city: &CityModels,
+) -> Vec<RoadsideBuilding> {
+    let Some(plot) = plot(lot, side, road, interval, city) else {
+        return Vec::new();
+    };
+    let sign: f32 = if side == 0 { -1.0 } else { 1.0 };
+    plot.placed
+        .iter()
+        .map(|p| {
+            let pose = road.pose(p.at);
+            let facing = Road::rotation(pose.theta)
+                * Quat::from_rotation_y(-sign * std::f32::consts::FRAC_PI_2);
+            let mut position = road.world(pose.beside(f64::from(p.across)), GROUND_Y);
+            position.y += p.up;
+            RoadsideBuilding {
+                transform: Transform {
+                    position,
+                    rotation: facing,
+                    scale: Vec3::splat(p.fit),
+                },
+                prefab: p.model.first + (p.colourway % p.model.colourways as u64) as usize,
+                windows: if p.model.windows {
+                    window_light_for_slot(lot, side * 8 + p.row)
+                } else {
+                    0.0
+                },
+            }
+        })
+        .collect()
+}
+
+/// How deep a factory's yard is, out from its near edge, at most: its deepest
+/// prop's depth.
+const YARD_DEPTH: f32 = 11.0;
+
+/// A factory's yard in the front row of a plot `room` long, its near edge
+/// `near` from the centreline, the plot `squeeze` times as long out there as
+/// along the road: its props picked by `roll` and stood with `place` (as
+/// [`plot`]'s): tanks, chimneys, a water tower, or a stack of containers.
 fn yard_props(
     city: &CityModels,
     roll: u64,
+    near: f32,
     room: f32,
-    place: &mut impl FnMut(&CityModel, u64, f32, f32, f32, u64),
+    squeeze: f32,
+    place: &mut impl FnMut(&CityModel, u64, f32, f64, f32, u64, f32),
 ) {
     let model = |file: &str| city.find(&INDUSTRIAL, file);
-    let near = CITY_FRONT_NEAR + 1.0;
-    let quarter = 0.25 * room;
+    // Two props, each in its half of the plot...
+    let quarter = f64::from(0.25 * room);
     let colourway = roll >> 8;
-    match roll % 4 {
-        0 => {
-            if let Some(tank) = model("detail-tank-large.glb") {
-                place(tank, colourway, near, -quarter, 0.0, 0);
-            }
-            if let Some(tank) = model("detail-tank.glb") {
-                place(tank, colourway, near, quarter, 0.0, 0);
-            }
-        }
-        1 => {
-            if let Some(tower) = model("chimney-large.glb") {
-                place(tower, colourway, near, -quarter, 0.0, 0);
-            }
-            if let Some(stack) = model("chimney-medium.glb") {
-                place(stack, colourway, near, quarter, 0.0, 0);
+    let pair = match roll % 4 {
+        0 => Some(("detail-tank-large.glb", "detail-tank.glb")),
+        1 => Some(("chimney-large.glb", "chimney-medium.glb")),
+        2 => Some(("water-tower.glb", "detail-tank.glb")),
+        _ => None,
+    };
+    match pair {
+        Some((first, second)) => {
+            for (file, along) in [(first, -quarter), (second, quarter)] {
+                if let Some(prop) = model(file) {
+                    place(prop, colourway, near, along, 0.0, 0, 0.5);
+                }
             }
         }
-        2 => {
-            if let Some(tower) = model("water-tower.glb") {
-                place(tower, colourway, near, -quarter, 0.0, 0);
-            }
-            if let Some(tank) = model("detail-tank.glb") {
-                place(tank, colourway, near, quarter, 0.0, 0);
-            }
-        }
-        _ => {
+        // ...or a stack of containers.
+        None => {
             // Three containers side by side, and two on top.
             let files = [
                 "shipping-container-a.glb",
@@ -548,12 +687,172 @@ fn yard_props(
                     let file = files[(roll as usize >> (4 + 2 * (n + 3 * i))) % 3];
                     if let Some(box_) = model(file) {
                         let along = (n as f32 - 1.0 + 0.5 * height) * 2.0 * box_.half.x * 1.15;
-                        place(box_, 0, near, along, height * box_.height, 0);
+                        let along = f64::from(along / squeeze.max(0.1));
+                        place(box_, 0, near, along, height * box_.height, 0, 1.0 / 3.0);
                     }
                 }
             }
         }
     }
+}
+
+/// A patch of bare dirt on the ground, in the road's own terms: under and
+/// around a plot's buildings, or one building's.
+#[derive(Debug, Clone, Copy)]
+struct Patch {
+    /// Its middle along the road...
+    s: f64,
+    /// ...and how far it reaches either way, in the road's length.
+    half_s: f64,
+    /// Its middle across the road, negative on the left...
+    x: f32,
+    /// ...and how far it reaches either way.
+    half_x: f32,
+}
+
+/// How far along the road a plot's dirt reaches from the lot it begins at,
+/// at most: its plot, and its margin and ragged edge beyond.
+pub(crate) const DIRT_REACH: f64 = 30.0;
+
+/// The dirt on the ground near a stretch of road, where the city's plots have
+/// worn the grass away: one patch around each plot's buildings, or around
+/// each building on its own in a district of lawns ([`DirtPatches::Each`]),
+/// its edge ragged and soft. A pure function of the road and the city's
+/// models, like [`roadside`], so a stretch of ground gets the same dirt
+/// whenever it is built.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Dirt {
+    /// Each patch.
+    patches: Vec<Patch>,
+    /// The road's seed, for the patches' ragged edges.
+    seed: u64,
+}
+
+impl Dirt {
+    /// The dirt on the ground from `from` to `to` along `road`, its lots
+    /// `interval` apart, the city's models as `city` has them.
+    pub(crate) fn near(road: &Road, from: f64, to: f64, interval: f32, city: &CityModels) -> Self {
+        let step = f64::from(interval);
+        let first = ((from - DIRT_REACH) / step).floor() as i64;
+        let last = ((to + DIRT_REACH) / step).ceil() as i64;
+        let mut patches = Vec::new();
+        for lot in first..=last {
+            for side in 0..2u64 {
+                let Some(plot) = plot(lot, side, road, interval, city) else {
+                    continue;
+                };
+                let layout = plot.kind.layout();
+                let (kind, margin) = layout.dirt;
+                // What stands on the ground (not a street tree, nor a
+                // container stacked on another), each as a patch of its own.
+                let each = plot
+                    .placed
+                    .iter()
+                    .filter(|p| p.row < 2 && p.up == 0.0)
+                    .map(|p| {
+                        let out = stretch(road, p.at, p.across);
+                        Patch {
+                            s: p.at,
+                            half_s: p.reach + f64::from(margin) / out,
+                            x: p.across,
+                            half_x: p.model.half.y * p.fit + margin,
+                        }
+                    });
+                match kind {
+                    DirtPatches::Each => patches.extend(each),
+                    DirtPatches::Plot => {
+                        // One around them all.
+                        let mut bounds: Option<(f64, f64, f32, f32)> = None;
+                        for p in each {
+                            let (back, front) = (p.s - p.half_s, p.s + p.half_s);
+                            let (near, far) = (p.x - p.half_x, p.x + p.half_x);
+                            bounds = Some(match bounds {
+                                None => (back, front, near, far),
+                                Some((b, f, n, r)) => {
+                                    (b.min(back), f.max(front), n.min(near), r.max(far))
+                                }
+                            });
+                        }
+                        if let Some((back, front, near, far)) = bounds {
+                            patches.push(Patch {
+                                s: 0.5 * (back + front),
+                                half_s: 0.5 * (front - back),
+                                x: 0.5 * (near + far),
+                                half_x: 0.5 * (far - near),
+                            });
+                        }
+                    }
+                }
+            }
+        }
+        Self {
+            patches,
+            seed: road.seed(),
+        }
+    }
+
+    /// How much of the ground at `s` along the road and `x` across it is
+    /// dirt: `1` well inside a patch, `0` clear of every one, between at a
+    /// patch's soft edge.
+    pub(crate) fn cover(&self, s: f64, x: f32) -> f32 {
+        let edge = DIRT_FADE + DIRT_RAGGED;
+        let mut cover = 0.0f32;
+        for patch in &self.patches {
+            let along = ((s - patch.s).abs() - patch.half_s) as f32;
+            let out = (x - patch.x).abs() - patch.half_x;
+            if along > edge || out > edge {
+                continue;
+            }
+            // How far outside the patch's rounded rectangle, its edge made
+            // ragged by wandering out past it (never in, so whatever the
+            // patch is around stays on dirt).
+            let r = DIRT_CORNER.min(patch.half_x).min(patch.half_s as f32);
+            let (a, o) = (along + r, out + r);
+            let outside = a.max(0.0).hypot(o.max(0.0)) + a.max(o).min(0.0) - r;
+            let wander = 0.5 + 0.5 * grain(self.seed, s, x, DIRT_GRAIN);
+            let outside = outside - DIRT_RAGGED * wander;
+            let t = (1.0 - outside / DIRT_FADE).clamp(0.0, 1.0);
+            cover = cover.max(t * t * (3.0 - 2.0 * t));
+        }
+        cover
+    }
+
+    /// The ground's colour at `s` along the road and `x` across it, where
+    /// the grass there would be `grass`: the dirt's, mottled, where there is
+    /// dirt.
+    pub(crate) fn ground(&self, s: f64, x: f32, grass: [f32; 3]) -> [f32; 3] {
+        let cover = self.cover(s, x);
+        if cover <= 0.0 {
+            return grass;
+        }
+        // Thinner in places, where a little grass shows through, and lighter
+        // and darker here and there.
+        let seed = self.seed ^ 0xD127;
+        let cover = cover * (0.88 + 0.12 * grain(seed, s, x, 5.0));
+        let shade = 1.0 + 0.12 * grain(seed ^ 1, s, x, 2.5);
+        [0, 1, 2].map(|c| grass[c] + (DIRT_COLOR[c] * shade - grass[c]) * cover)
+    }
+}
+
+/// Smooth noise over the ground, `-1` to `1`, varying over about `size`:
+/// a hash of the corners of the `size` square `s` and `x` fall in, eased
+/// between them. The same `seed`, `s` and `x` always give the same value.
+fn grain(seed: u64, s: f64, x: f32, size: f32) -> f32 {
+    let (u, v) = (s / f64::from(size), f64::from(x / size));
+    let (i, j) = (u.floor(), v.floor());
+    let corner = |di: i64, dj: i64| {
+        let h = hash_u64(
+            seed.wrapping_mul(0x9E37_79B9_7F4A_7C15)
+                ^ ((i as i64 + di) as u64).wrapping_mul(0xC2B2_AE3D_27D4_EB4F)
+                ^ ((j as i64 + dj) as u64).wrapping_mul(0x1656_67B1_9E37_79F9),
+        );
+        ((h >> 11) as f64 / (1u64 << 53) as f64) as f32 * 2.0 - 1.0
+    };
+    let ease = |t: f64| (t * t * (3.0 - 2.0 * t)) as f32;
+    let (a, b) = (ease(u - i), ease(v - j));
+    let near = corner(0, 0) + (corner(1, 0) - corner(0, 0)) * a;
+    let far = corner(0, 1) + (corner(1, 1) - corner(0, 1)) * a;
+    near + (far - near) * b
 }
 
 /// A building of the far city band, as drawn this frame.
@@ -689,9 +988,43 @@ mod tests {
         for kind in District::ALL {
             let layout = kind.layout();
             if let Some((_, near, _)) = layout.back {
-                assert!(near > CITY_FRONT_NEAR + CITY_JITTER, "{kind:?}");
+                assert!(near > layout.front_near + CITY_JITTER, "{kind:?}");
                 assert!(layout.flat_half > near + CITY_JITTER, "{kind:?}");
             }
+            // Its factories kept from its ends past where its ground blends
+            // into the next district's, so they stand on its own.
+            assert!(
+                layout.keep_off == 0.0 || layout.keep_off > f64::from(DISTRICT_BLEND),
+                "{kind:?}"
+            );
         }
+    }
+
+    #[test]
+    fn every_districts_ground_is_grass_and_its_dirt_is_brown() {
+        for kind in District::ALL {
+            let [r, g, b] = kind.ground();
+            assert!(
+                g > r && g > b,
+                "{kind:?}'s ground is green: {:?}",
+                kind.ground()
+            );
+        }
+        let [r, g, b] = DIRT_COLOR;
+        assert!(r > g && g > b, "dirt is brown");
+    }
+
+    #[test]
+    fn grain_is_smooth_and_the_same_every_time() {
+        let mut last = grain(7, 0.0, 3.0, 4.0);
+        for i in 1..400 {
+            let s = f64::from(i) * 0.05;
+            let here = grain(7, s, 3.0, 4.0);
+            assert!((-1.0..=1.0).contains(&here));
+            assert!((here - last).abs() < 0.1, "smooth at {s}");
+            assert_eq!(here, grain(7, s, 3.0, 4.0));
+            last = here;
+        }
+        assert_ne!(grain(7, 1.3, 3.0, 4.0), grain(8, 1.3, 3.0, 4.0));
     }
 }

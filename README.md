@@ -487,19 +487,27 @@ the same family as the walls and the exit signs:
 
 | District | Its buildings | Its ground |
 | --- | --- | --- |
-| **Downtown** | Tall offices and glass towers along the road, a row of skyscrapers behind them | grey concrete |
-| **City** | Shops, offices and flats of every height, now and then a tower, a row behind | dark green |
-| **Suburbs** | Houses and their gardens, two rows deep, street trees along the road | lawn green |
-| **Industrial** | Factories and warehouses, their yards between them (gas tanks, chimneys, a water tower, a stack of shipping containers), the biggest works behind | grey yard |
+| **Downtown** | Tall offices and glass towers along the road, a row of skyscrapers behind them | dirt all through the blocks |
+| **City** | Shops, offices and flats of every height, now and then a tower, a row behind | dirt all through the blocks |
+| **Suburbs** | Houses two rows deep, street trees along the road | dirt round each house, lawns between |
+| **Industrial** | Factories and warehouses set well back across a field, their yards between them (gas tanks, chimneys, a water tower, a stack of shipping containers), the biggest works behind | a dirt yard round the works |
 
 - **Colourways.** Each building comes in its kit's colourways as well as its own colours
   (the commercial kit's two, the suburban and industrial kits' three), so a street seldom
-  repeats.
+  repeats. The suburbs' street trees have dark northwest greens for leaves in place of the
+  kit's bright ones, to sit with the woods' firs.
 - **Plots.** Buildings stand on plots of two lots along the road (three in the industrial
   district), each set back by its own amount, so a row is never a wall. A building too
-  wide for its plot is drawn smaller to fit.
+  wide for its plot is drawn smaller to fit, and on the inside of a curve, where a plot is
+  shorter the further it is from the road, smaller still.
+- **Dirt.** Wherever buildings stand, they have worn the grass away: a patch of dirt round
+  each plot's buildings, or each house on its own, its edge ragged and fading into the
+  grass. Elsewhere the valley floor is grass, a shade of green for each district.
+- **Factories** stand 34 or more from the middle of the road, across a field from it, and
+  start 150 along the road from where the industrial district begins and stop 150 before it
+  ends, so they never stand by the suburbs or the rest of the city.
 - **Overpasses.** On the freeway you look down from the deck over the rooftops, the
-  suburbs' gardens and the factories' yards; on the ground the walls stand between the road
+  suburbs' lawns and the factories' yards; on the ground the walls stand between the road
   and the plots.
 - **Between districts** the ground's colour and the width of the level valley floor blend
   from one to the next over 60 either side, and an interchange's open ground is a wood

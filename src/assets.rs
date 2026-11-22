@@ -24,8 +24,8 @@ use stickshift_render_api::{
 
 use crate::config::{
     Paint, CAR_BOTTOM, CAR_LEN, CAR_YAW, CITY_KIT_SCALE, CLEARCOAT_MATERIALS, CORNER_LAMP_SHARE,
-    GLASS_BLUE_MIN, GLASS_BLUE_OVER_RED, GLOW_MATERIALS, PAINTS, SIGN_SCALE, TAIL_LENS_COLOR,
-    WALL_LENGTH,
+    GLASS_BLUE_MIN, GLASS_BLUE_OVER_RED, GLOW_MATERIALS, PAINTS, SIGN_SCALE, STREET_TREE_LEAVES,
+    TAIL_LENS_COLOR, WALL_LENGTH,
 };
 use crate::cops::Beacon;
 use crate::vehicle::Side;
@@ -237,6 +237,46 @@ pub(crate) struct ColourMap {
     pub(crate) rgba8: Vec<u8>,
     /// Its texture.
     pub(crate) texture: TextureHandle,
+}
+
+impl ColourMap {
+    /// A copy of it uploaded as a texture of its own, each texel that
+    /// `recolour` gives a colour for (from its colour) that colour instead.
+    pub(crate) fn recoloured(
+        &self,
+        renderer: &mut dyn Renderer,
+        recolour: impl Fn([u8; 3]) -> Option<[u8; 3]>,
+    ) -> TextureHandle {
+        let mut rgba8 = self.rgba8.clone();
+        for texel in rgba8.chunks_exact_mut(4) {
+            if let Some(colour) = recolour([texel[0], texel[1], texel[2]]) {
+                texel[..3].copy_from_slice(&colour);
+            }
+        }
+        renderer.create_texture(&TextureData {
+            width: self.size.0,
+            height: self.size.1,
+            rgba8: &rgba8,
+            color_space: ColorSpace::Srgb,
+        })
+    }
+}
+
+/// A street tree's leaf in place of a texel of the City Kit's colour map, if
+/// the texel is one of its greens: [`STREET_TREE_LEAVES`]'s dark green, as
+/// light within them as the texel is among the kit's greens, so the leaves
+/// keep their shading. Anything else (a trunk's brown) stays as it is.
+pub(crate) fn street_tree_leaf(rgb: [u8; 3]) -> Option<[u8; 3]> {
+    let [r, g, b] = rgb.map(i32::from);
+    if g < r + 40 || g < b {
+        return None;
+    }
+    let t = ((g - 130) as f32 / 70.0).clamp(0.0, 1.0);
+    let [dark, light] = STREET_TREE_LEAVES;
+    Some([0, 1, 2].map(|c| {
+        let (d, l) = (f32::from(dark[c]), f32::from(light[c]));
+        (d + (l - d) * t).round() as u8
+    }))
 }
 
 /// Load a colour map carried on a quad ([`load_textured_mesh`]'s assets),
@@ -860,6 +900,34 @@ mod tests {
         }
         for wheel in [[2, 23], [3, 23]] {
             assert_eq!(colour(&rival, wheel), colour(&atlas.rgba8, wheel));
+        }
+    }
+
+    #[test]
+    fn a_street_trees_leaves_are_a_darker_green_shaded_as_the_kits_and_its_trunk_stays() {
+        // The greens the suburban kit's trees take from its colour map, darkest
+        // to lightest, and their trunks' browns.
+        let greens = [
+            [34, 140, 108],
+            [42, 147, 112],
+            [57, 162, 119],
+            [76, 181, 129],
+            [91, 197, 136],
+        ];
+        let mut last = 0u32;
+        for green in greens {
+            let leaf = street_tree_leaf(green).expect("a leaf");
+            let [r, g, b] = leaf.map(u32::from);
+            assert!(g > r && g > b, "{leaf:?} is green");
+            assert!(
+                g * 10 < u32::from(green[1]) * 7,
+                "{leaf:?} is darker than {green:?}"
+            );
+            assert!(r + g + b >= last, "lighter as the kit's is");
+            last = r + g + b;
+        }
+        for brown in [[220, 133, 94], [200, 116, 81], [232, 144, 102]] {
+            assert_eq!(street_tree_leaf(brown), None);
         }
     }
 }

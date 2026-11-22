@@ -1818,13 +1818,18 @@ pub(crate) fn interchange_floor(x: f32) -> f32 {
 /// along the road centred `lot.centre`, bent along it in rows every
 /// [`TERRAIN_ROW`], each row [`TERRAIN_W`] across with every column's height from
 /// [`terrain_height`] (so the valley floor follows the road through every curve).
-/// Colored green, lighter toward the hilltops. Packed on the `[pos,normal,color]`
-/// layout (untextured pipeline), relative to the centreline at the chunk's middle.
+/// Colored green, lighter toward the hilltops, and as `soil` says where the
+/// grass gives way (given where along the road and across it, and the grass's
+/// colour there). Packed on the `[pos,normal,color]` layout (untextured
+/// pipeline), relative to the centreline at the chunk's middle.
 ///
 /// The sheet is [`TERRAIN_W`] / 2 = 130 to each side, inside the road's tightest
 /// radius, so its rows never cross on the inside of a curve.
-pub(crate) fn terrain_geometry(lot: Lot<'_>) -> (Vec<u8>, Vec<u32>) {
-    terrain_geometry_under(lot, &|_, _| 0.0)
+pub(crate) fn terrain_geometry(
+    lot: Lot<'_>,
+    soil: &dyn Fn(f64, f32, [f32; 3]) -> [f32; 3],
+) -> (Vec<u8>, Vec<u32>) {
+    terrain_geometry_under(lot, &|_, _| 0.0, soil)
 }
 
 /// [`terrain_geometry`], its ground the forest's floor ([`FOREST_FLOOR`])
@@ -1833,6 +1838,7 @@ pub(crate) fn terrain_geometry(lot: Lot<'_>) -> (Vec<u8>, Vec<u32>) {
 pub(crate) fn terrain_geometry_under(
     lot: Lot<'_>,
     cover: &dyn Fn(f64, f32) -> f32,
+    soil: &dyn Fn(f64, f32, [f32; 3]) -> [f32; 3],
 ) -> (Vec<u8>, Vec<u32>) {
     let hill_color = [0.36, 0.42, 0.33];
 
@@ -1852,44 +1858,59 @@ pub(crate) fn terrain_geometry_under(
     };
 
     let rows = (lot.length / f64::from(TERRAIN_ROW)).round().max(1.0) as u32;
+    let columns = TERRAIN_COLUMNS as usize + 1;
+    bytes.reserve((rows as usize + 1) * columns * 36);
+    indices.reserve(rows as usize * TERRAIN_COLUMNS as usize * 6);
     let back = lot.centre - 0.5 * lot.length;
+    // Where the chunk is drawn from, and each row's place on the road: the
+    // road asked once a row, not once a vertex.
+    let anchor = lot.road.pose(lot.centre).at;
     for r in 0..=rows {
         let s = back + lot.length * f64::from(r) / f64::from(rows);
+        let pose = lot.road.pose(s);
         // The district's ground: its colour, and how far it stays level.
         let districts = lot.road.districts();
         let (valley_color, flat) = (districts.ground(s), districts.flat_half(s));
-        for i in 0..=TERRAIN_COLUMNS {
-            let u = i as f32 / TERRAIN_COLUMNS as f32;
-            let x = (u - 0.5) * TERRAIN_W;
-            let side = if x < 0.0 { Side::Left } else { Side::Right };
-            let open = lot.road.openness(s, side);
-            // On a two-way road's median side the valley floor reaches on past
-            // its other carriageway.
-            let shift = if lanes::two_way(lot.road, s) == Some(side) {
+        // What holds all along the row, either side of the road: how open an
+        // interchange leaves the ground, and on a two-way road's median side,
+        // how far the valley floor reaches on past its other carriageway.
+        let two_way = lanes::two_way(lot.road, s);
+        let [left, right] = [Side::Left, Side::Right].map(|side| {
+            let shift = if two_way == Some(side) {
                 lanes::far_centre()
             } else {
                 0.0
             };
+            (lot.road.openness(s, side), shift)
+        });
+        let corridor = lot.road.corridor(s);
+        for i in 0..=TERRAIN_COLUMNS {
+            let u = i as f32 / TERRAIN_COLUMNS as f32;
+            let x = (u - 0.5) * TERRAIN_W;
+            let (open, shift) = if x < 0.0 { left } else { right };
             let from_valley = x.signum() * (x.abs() - shift).max(0.0);
             let hills = terrain_height_beyond(from_valley, flat);
             let y = hills + open * (interchange_floor(from_valley) - hills);
             // Along a crossing road, level right out to the edge.
-            let y = y + lot.road.corridor(s) * (GROUND_Y - y);
+            let y = y + corridor * (GROUND_Y - y);
             // Blend the color with how high this column climbed. An
             // interchange's open ground is grass whatever the district.
             let t = ((y - GROUND_Y) / (HILL_CREST - GROUND_Y)).clamp(0.0, 1.0);
             let floor =
                 [0, 1, 2].map(|c| valley_color[c] + (VALLEY_COLOR[c] - valley_color[c]) * open);
             let grass = [0, 1, 2].map(|c| floor[c] + (hill_color[c] - floor[c]) * t);
-            // And under the forest, its floor.
+            // Dirt where the city has worn the grass away, and under the
+            // forest, its floor.
+            let ground = soil(s, x, grass);
             let under = cover(s, x);
-            let color = [0, 1, 2].map(|c| grass[c] + (FOREST_FLOOR[c] - grass[c]) * under);
-            push_vertex(&mut bytes, lot.local(s, x, y), color);
+            let color = [0, 1, 2].map(|c| ground[c] + (FOREST_FLOOR[c] - ground[c]) * under);
+            let at = pose.beside(f64::from(x)) - anchor;
+            push_vertex(&mut bytes, [at.x as f32, y, -at.y as f32], color);
         }
     }
 
     // Each quad: this row and the next one forward, this column and the next.
-    let columns = TERRAIN_COLUMNS + 1;
+    let columns = columns as u32;
     for r in 0..rows {
         for i in 0..TERRAIN_COLUMNS {
             let n = r * columns + i; // this row, this column
@@ -2350,7 +2371,7 @@ mod tests {
                 centre,
                 length: f64::from(TERRAIN_ROW) * 4.0,
             };
-            let (bytes, _) = terrain_geometry(lot);
+            let (bytes, _) = terrain_geometry(lot, &|_, _, grass| grass);
             let anchor = road.pose(centre).at;
             let floats: Vec<f32> = bytes
                 .chunks_exact(4)

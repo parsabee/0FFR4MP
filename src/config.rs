@@ -585,10 +585,15 @@ pub(crate) const FAR_CITY_RISE: f32 = 70.0;
 ///
 /// The engine measures "behind" along [`FORWARD`], from each entity's own
 /// position. Where the road runs at an angle, a building beside it is that much
-/// nearer or further along the axis than the road beside it: up to its distance
-/// from the centreline (about 19 for the furthest building's far corner) times
-/// the sine of the road's heading limit. So this carries that much over the
-/// 40 a straight road needs.
+/// nearer or further along the axis than the road beside it: its distance from
+/// the centreline times the sine of the road's heading. So on the side a curve
+/// turns away from, a building goes sooner than the road beside it, and the
+/// further out it stands the sooner: at the heading limit, a factory 60 out
+/// goes once the road beside it is 10 behind the player. It is off to the side of
+/// even the widest view, which
+/// `a_building_beside_a_curve_is_out_of_sight_before_it_despawns` checks for
+/// everything the city stands. This carries 17 over the 40 a straight road
+/// needs, as a margin for that.
 pub(crate) const DESPAWN_BEHIND: f32 = 57.0;
 
 // The draw-distance layering, checked at compile time: the far city band reaches
@@ -855,6 +860,10 @@ pub(crate) enum CityRole {
     Building,
     /// A prop, scaled by this against [`CITY_KIT_SCALE`].
     Prop(f32),
+    /// A street tree, scaled by this against [`CITY_KIT_SCALE`]: a prop, its
+    /// leaves the dark greens of [`STREET_TREE_LEAVES`] in place of the kit's
+    /// bright ones, in that one colourway.
+    Tree(f32),
 }
 
 /// Every model the city loads: its kit, its file in the kit's folder, and
@@ -900,8 +909,8 @@ pub(crate) const CITY_MODELS: &[(&CityKit, &str, CityRole)] = &[
     (&SUBURBAN, "building-type-s.glb", CityRole::Building),
     (&SUBURBAN, "building-type-t.glb", CityRole::Building),
     (&SUBURBAN, "building-type-u.glb", CityRole::Building),
-    (&SUBURBAN, "tree-large.glb", CityRole::Prop(1.6)),
-    (&SUBURBAN, "tree-small.glb", CityRole::Prop(1.6)),
+    (&SUBURBAN, "tree-large.glb", CityRole::Tree(1.6)),
+    (&SUBURBAN, "tree-small.glb", CityRole::Tree(1.6)),
     (&INDUSTRIAL, "building-a.glb", CityRole::Building),
     (&INDUSTRIAL, "building-b.glb", CityRole::Building),
     (&INDUSTRIAL, "building-c.glb", CityRole::Building),
@@ -1054,6 +1063,30 @@ pub(crate) const CITY_JITTER: f32 = 2.0;
 /// Room left between neighbouring buildings along the road, at least: a
 /// building wider than its plot less this is drawn smaller to fit.
 pub(crate) const CITY_PLOT_GAP: f32 = 1.5;
+/// How far the industrial district's front row stands from the centreline, at
+/// least: well back from the road, across a field...
+pub(crate) const INDUSTRY_FRONT_NEAR: f32 = 34.0;
+/// ...and its back row, behind its deepest factory (13.5 deep).
+pub(crate) const INDUSTRY_BACK_NEAR: f32 = 52.0;
+/// How far along the road the industrial district's factories keep from
+/// either end of it, so they never stand by another district's buildings,
+/// the suburbs' houses least of all.
+pub(crate) const INDUSTRY_KEEP_OFF: f64 = 150.0;
+/// The street trees' leaves, as the colour map's 8-bit sRGB: their darkest
+/// shade and their lightest, a northwest green to sit with the woods' firs,
+/// for the kit's bright teal greens (the darkest of those to the lightest).
+pub(crate) const STREET_TREE_LEAVES: [[u8; 3]; 2] = [[28, 60, 34], [58, 100, 50]];
+/// The colour of bare dirt, where the city's buildings have worn the grass
+/// away around them.
+pub(crate) const DIRT_COLOR: [f32; 3] = [0.25, 0.18, 0.11];
+/// Over how far past its edge a patch of dirt fades into the grass...
+pub(crate) const DIRT_FADE: f32 = 1.8;
+/// ...its edge wandering out past it by up to this much...
+pub(crate) const DIRT_RAGGED: f32 = 1.2;
+/// ...over about this far along it...
+pub(crate) const DIRT_GRAIN: f32 = 4.0;
+/// ...and its corners rounded this much.
+pub(crate) const DIRT_CORNER: f32 = 3.0;
 /// The light-blue texels of a City Kit colour map are glass: blue over red by
 /// more than this...
 pub(crate) const GLASS_BLUE_OVER_RED: i32 = 45;
@@ -1296,18 +1329,21 @@ pub(crate) const TERRAIN_AHEAD: f32 = 480.0;
 /// Length of road one terrain mesh covers. The terrain streams with the road in
 /// chunks this long, each bent along it.
 pub(crate) const TERRAIN_CHUNK: f32 = 24.0;
-/// Spacing of the rows a terrain chunk bends at, along the road. The terrain
-/// reaches 130 from the road, where on the road's tightest curve a row this far
-/// apart on the centreline is under 11 apart and strays 5 cm from the arc.
-pub(crate) const TERRAIN_ROW: f32 = 6.0;
+/// Spacing of the rows a terrain chunk bends at, along the road: close enough
+/// for the dirt around the city's buildings to have a shape
+/// ([`crate::city::Dirt`]). The terrain reaches 130 from the road, where on the
+/// road's tightest curve a row this far apart on the centreline is under 4
+/// apart.
+pub(crate) const TERRAIN_ROW: f32 = 2.0;
 /// Half-width of the flat valley floor the road and buildings sit on — the terrain
 /// stays level at [`GROUND_Y`] out to here, so buildings rest flush, then rises.
 pub(crate) const TERRAIN_FLAT_HALF: f32 = 13.0;
 /// World `Y` the flanking hills crest at. Comfortably above the apparent horizon so
 /// the hills fully eclipse the sky behind the buildings.
 pub(crate) const HILL_CREST: f32 = 13.0;
-/// Number of columns across the terrain sheet (smoothness of the hill profile).
-pub(crate) const TERRAIN_COLUMNS: u32 = 96;
+/// Number of columns across the terrain sheet: the smoothness of the hill
+/// profile, and of the dirt's edges (1.35 apart).
+pub(crate) const TERRAIN_COLUMNS: u32 = 192;
 
 // ---------------------------------------------------------------------------
 // HUD
