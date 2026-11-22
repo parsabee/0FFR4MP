@@ -78,6 +78,20 @@ pub(crate) fn variant_for_slot(slot: i64, n: usize) -> usize {
     (hash_u64(slot as u64) % n as u64) as usize
 }
 
+/// Pick a car for random traffic (an index into
+/// [`crate::config::TRAFFIC_CAR_ASSETS`]) for a streaming `slot`, as
+/// [`variant_for_slot`] does, but never the police car
+/// ([`crate::config::POLICE_CAR`]): every police car is a cop, which comes on
+/// its own schedule ([`crate::cops`]).
+pub(crate) fn civilian_for_slot(slot: i64) -> usize {
+    let pick = variant_for_slot(slot, crate::config::TRAFFIC_CAR_ASSETS.len() - 1);
+    if pick >= crate::config::POLICE_CAR {
+        pick + 1
+    } else {
+        pick
+    }
+}
+
 /// Pick a traffic car's paint (index into its
 /// [`Paint::colors`](crate::config::Paint::colors)) for a streaming `slot`.
 /// Deterministic, independent of the lane PRNG, and hashed apart from
@@ -125,6 +139,16 @@ pub(crate) fn window_light_for_slot(slot: i64, side: u64) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn random_traffic_is_never_a_police_car_and_is_every_other_model() {
+        let picked: std::collections::HashSet<usize> =
+            (0..5000i64).map(civilian_for_slot).collect();
+        let models = crate::config::TRAFFIC_CAR_ASSETS.len();
+        assert!(!picked.contains(&crate::config::POLICE_CAR));
+        assert_eq!(picked.len(), models - 1, "{picked:?}");
+        assert!(picked.iter().all(|i| *i < models));
+    }
 
     #[test]
     fn every_traffic_model_comes_in_every_colour_about_as_often() {

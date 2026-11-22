@@ -34,6 +34,7 @@ cargo run -p offramp -- --speed 3           # begin each run faster: 1 (the usua
 cargo run -p offramp -- --descent           # begin just short of where the freeway comes down
 cargo run -p offramp -- --ascent            # begin just short of where a road on the ground rises
 cargo run -p offramp -- --seed 42           # drive the road seed 42 lays (each launch prints its own)
+cargo run -p offramp -- --cops 2 --cop-every 20  # up to 2 cops at once, one every 20 s or so (--cops 0: none)
 cargo run -p offramp -- --record            # record the run to recordings/offramp-<time>.mp4 (720p)
 cargo run -p offramp -- --device iphone-15-pro  # in an iPhone 15 Pro's window (--landscape on its side)
 ```
@@ -159,6 +160,11 @@ on each side, and you get **+100**, shown on a white sign that rises over your c
 bonus grows as the run speeds up (about +320 at top speed) and doubles with the ×2. Each
 pair of obstacles pays once, and a pass that touches either is a bump, not a near miss.
 
+**Cops** pay on the same sign (below), each grown with the run's speed and doubled with
+the ×2 like a near miss: **+1000** for losing them (at least +2000, since holding `Up` is
+how you lose them), **+200** for slipping past one unseen, and **+200** for each one you
+make crash.
+
 ### Crashes
 
 How hard a hit is depends on how fast you are going and what you hit. Driving square
@@ -210,7 +216,7 @@ original heading.
 ### Traffic
 
 There are six kinds of car on the road: a hatchback, a saloon, an SUV, a coupé, a taxi
-and a police car. The first four come in five colours each, the model's own and four more
+and a police car, which is always a cop (below). The first four come in five colours each, the model's own and four more
 (no yellow or orange, so the taxi and your car stand out), and every car gets one at
 random. Their paint and glass have a clear coat that mirrors the sky, so even a black car
 keeps its shape in a building's shadow.
@@ -246,9 +252,55 @@ Sound: the music starts when you do — the title screen is silent — and then
 loops for the rest of the session, across crashes and replays alike, over a soft bed of
 freeway traffic. Under them the car's engine hums, and roars while `Up` is held, its tyres
 chirping as you press it; the tyres skid as they start to leave marks, a car you pass
-close enough to count as a near miss honks at you, and a bump thuds. A crash crunches
+close enough to count as a near miss honks at you, and a bump thuds. A cop chasing you
+wails its siren, louder as it comes up to run you off the road. A crash crunches
 once as a run ends, a bigger crash for a harder hit, and the engine dies. The `--smoke` path and every test are **silent and open no
 audio device**, so neither needs sound hardware.
+
+### Cops
+
+Every police car on the road is a cop, and they come on a schedule of their own: one every
+minute or so (30 to 90 seconds), at most one at a time. `--cops N` sets how many there can be
+at once (`--cops 0` for none) and `--cop-every SECONDS` how often one comes, on average.
+A cop cruises in the traffic at a steady pace, slower than most of it, so you come up on it
+from behind. It keeps to an edge lane, the left or the right, never the middle; it moves over
+only while its lane is an exit's (a cop never takes an exit), and moves back after.
+
+A cop sees ahead of it, in an invisible cone 25° either side of straight ahead and 40 units
+long, but only as far across as the lane beside its own. Pass it in its sight and its roof
+bar starts flashing red, blue and white (lighting up the road at night), its siren wails,
+and it gives chase. On a road of two lanes it sees both, but on a road of three you can
+**slip past** in the far lane: once you are clear of where it can see, unseen, that is
+**+200**.
+
+A chasing cop slots in right behind you and follows the line you drove, threading the
+traffic where you did. But it can only steer and brake as hard as a car can: a car it
+cannot get round, it hits, and **crashes**, for **+200**. Thread a gap you only just fit
+through (a near miss) with it on your tail, and it cannot follow: it clips one side of the
+gap and crashes. Its crash is as wild as yours would be at its speed: thrown up and over,
+sparks, the same crunch or smash, and steam, black smoke or flames by how hard it hit. The
+wreck plays out on the road as you drive on (don't hit it), and with the last cop out, the
+chase is over. A cop's wreck, and the car it hit, can't hurt you: you drive straight
+through them.
+
+Then it is all about `Up`:
+
+- **Let go, and it comes for you, when the moment is right.** It waits for an opening: a
+  clear lane beside you, from where it is to well ahead of you, with no car in it or right
+  beside it. Then, while you are off `Up`, it moves out and comes up level with your back
+  corner, in about a second and a half, taps your car there (the PIT maneuver), spins you
+  round, and the run ends in a crash. It never forces it: hold `Up`, or let traffic close
+  the opening, and it backs off the way it came. Keeping cars around you keeps it off.
+- **Keep it up for ten seconds, and you lose it.** Every second of `Up` counts toward
+  losing it; every second without counts back down twice as fast, so 8 seconds of it and a
+  second off leaves you at 6. At 10 the cop gives up: its lights go dark, the siren dies
+  away, it drops back into the traffic, and you get the bonus.
+- **Or take an exit.** A cop never follows you off the road: take any ramp and you have lost
+  it, for the same bonus. One right on your tail into the exit's lane can't turn off with
+  you: it hits the yellow barrels where the road forks, head on, thrown off them as hard as
+  any crash, for the crash bonus too.
+
+A cop that has given up a chase never chases you again.
 
 ### Time of day
 
@@ -376,18 +428,19 @@ One line per module in [`src/`](src), and what it owns:
 | [`lanes.rs`](src/lanes.rs) | The lane plan through interchanges: the ramps' shape (a right-angle turn that drops or climbs a level), which lanes are open, exit-only or joinable, the deck's edges, the guardrails and the faces that stop a car, where a ramp's lane carries a car off the road, and taking an exit. |
 | [`assets.rs`](src/assets.rs) | glTF import through `stickshift-assets` (load once, share by handle), the fit transforms that place a model on the road, which parts glow after dark and which are clear-coated (by material name), each painted car's bodywork in each of its colours, the corner lamps a blinker flashes, where a car's headlamps are and how big its footprint is, and the vertex-layout helpers. |
 | [`scenery.rs`](src/scenery.rs) | Procedural geometry: the streetlight, built once in `init`, and per stretch of road as it streams in, bent along the road's curve, the road deck and its painted lines, the guardrails, a two-way road's median and other carriageway, the hill terrain and the flat ground, at each interchange the crossing road (on the ground, or on a deck with piers) and the ramps, and the arrow on an exit sign's panel, packed as raw vertex bytes. |
-| [`components.rs`](src/components.rs) | The game-side ECS components (`Obstacle`, `TrafficVariant`, `CarPaint`, `BuildingVariant`, `WindowLight`, `StreamSlot`, `RoadTag`, `GuardrailTag`, `LotMesh`, `StreetlightTag`) and the `PlacedModel` enum (a traffic car's placement carries its colour, blinker and brake lights). These name game concepts, which is why they live here and not in `stickshift-ecs`. |
+| [`components.rs`](src/components.rs) | The game-side ECS components (`Obstacle`, `TrafficVariant`, `CarPaint`, `Cop`, `Chasing`, `BuildingVariant`, `WindowLight`, `StreamSlot`, `RoadTag`, `GuardrailTag`, `LotMesh`, `StreetlightTag`) and the `PlacedModel` enum (a traffic car's placement carries its colour, blinker and brake lights). These name game concepts, which is why they live here and not in `stickshift-ecs`. |
 | [`city.rs`](src/city.rs) | The roadside city: where each lot of road has its buildings, along the road's curve (one pure function the stream and the band share), and the **far city band** that draws the buildings of the lots beyond the streaming edge, real models at their real placements, out to 450 along the road, rising out of the ground at its far end, so a building never pops into view. |
 | [`daytime.rs`](src/daytime.rs) | The time of day: the six phases, the blend between two looks (the sun along its arc, or a fade through darkness between sun and moon), and the driving-time clock. |
 | [`exit_signs.rs`](src/exit_signs.rs) | The exit signs: Kenney's highway gantry over the road where each exit's lane becomes exit-only (and its mirror over a two-way road's other carriageway), read off the road's crossings each frame out to 450 ahead like the far city, one panel over the exit's side (the sign mirrored for an exit on the left) and on it an arrow (built in `scenery.rs`) slanting off toward the exit. |
 | [`forest.rs`](src/forest.rs) | The woods on the interchanges' open ground: Kenney's Nature Kit loaded once and recoloured, a grid of places each with room enough from every road, ramp and crossing road for its layer (tall trees well back, young trees and undergrowth at the edge), baked into the terrain chunk it stands in with a dark forest floor under it. |
+| [`cops.rs`](src/cops.rs) | The cops' rules: when the next is due, the cone a cop sees in (and its own lane and the next, no further), getting past unseen, a chase's counts (the first cop coming up for the PIT only with an opening and no `Up`, backing off otherwise; ten seconds of `Up` and you lose it, draining twice as fast), the openings, where each chasing cop means to be (in the player's wake, the first moving out and up to its rear quarter), easing there round the traffic, and the roof bar's flash. Free of the world; `game.rs` spawns, drives and plays the chase. |
 | [`traffic.rs`](src/traffic.rs) | Traffic that drives: each car's own cruising speed (a share of the player's), following the car ahead (the intelligent driver model), lane changes to pass and on a whim into safe gaps only, blinkers for three drivers in four, brake lights, and the rule that traffic never moves into the player. |
 | [`vehicle.rs`](src/vehicle.rs) | The car in motion: a kinematic bicycle model in the road's frame, with the road's curvature turning it under the car (wheels that turn at a limited rate, grip that narrows full lock at speed, an assist that straightens the car on a straight), the guardrails, and the car footprints the crash test compares. |
 | [`autopilot.rs`](src/autopilot.rs) | Built only for the tests and the demo recorder: a driver that plans a lane clear of the traffic ahead and steers there by holding the arrow keys, through the game's own input. |
 | [`crack.rs`](src/crack.rs) | The chase camera's cracked lens, braked too long: a spider web of cracks drawn once into an image (jagged cracks from a frosted core, branches off them, rings across them, each a bright edge with a faint shadow) and laid over the screen from where the car is, with a white flash as it cracks. |
 | [`crash.rs`](src/crash.rs) | Crashes: how hard a hit is (the speed, weighted by what was hit and how squarely), and the cars in a crash as boxes with mass, spin, height and tilt: impacts that keep momentum (and spin a car hit off its centre), a punch that grows with the hit and throws the cars up and over, landing and lying flat, the guardrails as walls along the curve, played out on the fixed timestep. |
-| [`game.rs`](src/game.rs) | `CarRunner`, the `stickshift_core::Game` implementation: steering input, the state machine, the difficulty ramp, scoring, the day clock and the curves' ramp, streaming the road in lots along it (including where traffic spawns, and building and freeing each lot's meshes), the rebase bookkeeping, collision with traffic and the guardrails, the traffic step, the chase camera, every sound (the music, traffic and engine beds and what sets off each one-shot), and the wreck's steam, smoke and flames. |
-| [`lighting.rs`](src/lighting.rs) | The night lights a frame adds: the player's headlight beams, the streetlights and every traffic car's beam, in priority order, fading in far ahead and inside the renderer's light budget. |
+| [`game.rs`](src/game.rs) | `CarRunner`, the `stickshift_core::Game` implementation: steering input, the state machine, the difficulty ramp, scoring, the day clock and the curves' ramp, streaming the road in lots along it (including where traffic and the cops spawn, and building and freeing each lot's meshes), the chase (cops spotting the player, driving the chasing cops, the PIT and losing them), the rebase bookkeeping, collision with traffic and the guardrails, the traffic step, the chase camera, every sound (the music, traffic and engine beds and what sets off each one-shot), and the wreck's steam, smoke and flames. |
+| [`lighting.rs`](src/lighting.rs) | The night lights a frame adds: the player's headlight beams, a chasing cop's flashing roof bar, the streetlights and every traffic car's beam, in priority order, fading in far ahead and inside the renderer's light budget. |
 | [`render.rs`](src/render.rs) | The render pass: pushes the time of day's sun and sky and adds the night lights, gathers this frame's transforms from the ECS world, and records the draws grouped by pipeline and texture, with glowing parts emissive after dark. Allocates no GPU resources. |
 | [`hud.rs`](src/hud.rs) | The on-screen HUD, laid out as freeway signs: loads the SDF font atlas and draws the title screen, the score plate, the game-over plaque and board, their night glow, and the screen washes through the engine's 2D overlay seam. Allocation-free, letter-spaced text via `StackStr` + `FontAtlas::layout`. |
 | [`signs.rs`](src/signs.rs) | The sign kit the HUD is built from: rounded plates (nine-sliced), key-cap outlines and arrows as signed-distance fields generated at startup, and the glow atlas for their night glow. |
@@ -463,6 +516,7 @@ font's full licence text is committed alongside it as `assets/font-OFL.txt`.
 | `bump.wav` | "Car_Door_Hit.wav" by **mickyman5000** ([Freesound 340539](https://freesound.org/s/340539/)) | CC0 1.0 — public domain, no attribution required |
 | `crash_low.wav` | "Crash.wav" by **CogFireStudios** ([Freesound 420356](https://freesound.org/s/420356/)) | CC0 1.0 — public domain, no attribution required |
 | `crash_high.wav` | "Car Crash" by **squareal** ([Freesound 237375](https://freesound.org/s/237375/)) | CC0 1.0 — public domain, no attribution required |
+| `siren.wav` | "Whelen Wail.wav" by **Jefflix** ([Freesound 157867](https://freesound.org/s/157867/)), three cycles cut into a seamless loop | CC0 1.0 — public domain, no attribution required |
 
 The credits above are given as courtesy; the CC0 assets impose no attribution
 requirement. Only the OFL font ships with a licence file, because only the OFL

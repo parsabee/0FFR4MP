@@ -32,7 +32,9 @@
 //! the same way, against a wall that does not move, with
 //! [`CRASH_RAIL_RESTITUTION`].
 //!
-//! The harder the crash, the harder its first impact: a crash's *punch* is how
+//! The harder the crash, the harder its first impact (the first impact of the
+//! car whose crash it is: the player's, or a cop's that hit a traffic car,
+//! [`Wreck::struck_by`]): a crash's *punch* is how
 //! far its magnitude went over [`CRASH_MAGNITUDE`](crate::config::CRASH_MAGNITUDE), and the first impact adds
 //! [`CRASH_PUNCH`] of shove and [`CRASH_LIFT`] of lift for each unit of it, at
 //! the point of impact. So a crash at speed throws the cars apart faster than
@@ -294,6 +296,26 @@ impl Wrecked {
         }
     }
 
+    /// Hit something that does not move at `point` (in the road's plane),
+    /// whose face there points along `normal`: bounced off it as off a
+    /// guardrail ([`CRASH_RAIL_RESTITUTION`]), and thrown by a crash `punch`
+    /// harder than one only just hard enough to be one, as the first impact
+    /// of a crash is (see the module docs). An exit's crash cushion, hit by a
+    /// cop that will not take the ramp.
+    pub(crate) fn crash_into(&mut self, normal: DVec2, point: DVec2, punch: f64) {
+        let n = normal.normalize_or_zero();
+        let r = point - self.at;
+        let closing = self.velocity_at(r).dot(n);
+        if closing < 0.0 {
+            let j = -(1.0 + f64::from(CRASH_RAIL_RESTITUTION)) * closing / self.give(r, n);
+            self.push(n * j, r);
+        }
+        if punch > 0.0 {
+            self.push(n * f64::from(CRASH_PUNCH) * punch, r);
+            self.lift(f64::from(CRASH_LIFT) * punch, r);
+        }
+    }
+
     /// Its direction.
     pub(crate) fn forward(&self) -> DVec2 {
         DVec2::new(self.heading.sin(), self.heading.cos())
@@ -502,9 +524,9 @@ impl Wrecked {
     }
 
     /// Bounce it off a guardrail any of its corners has reached, and put it
-    /// back on the road's side of it. The player's car's first impact takes
-    /// the crash's `punch` too.
-    fn rails(&mut self, road: &Road, punch: &mut f64, sparks: &mut Vec<Spark>) {
+    /// back on the road's side of it. The `striker`'s first impact (the car
+    /// whose crash it is) takes the crash's `punch` too.
+    fn rails(&mut self, road: &Road, punch: &mut f64, striker: Who, sparks: &mut Vec<Spark>) {
         // No corner reaches further from the centre than the half diagonal:
         // a car that far clear of both rails touches neither.
         let reach = self.half.length();
@@ -540,7 +562,7 @@ impl Wrecked {
                 let j = -(1.0 + f64::from(CRASH_RAIL_RESTITUTION)) * closing / self.give(r, n);
                 self.push(n * j, r);
                 self.scrape(r, n, j);
-                if self.who == Who::Player && *punch > 0.0 {
+                if self.who == striker && *punch > 0.0 {
                     self.push(n * f64::from(CRASH_PUNCH) * *punch, r);
                     self.lift(f64::from(CRASH_LIFT) * *punch, r);
                     *punch = 0.0;
@@ -664,8 +686,15 @@ fn contact(a: &Wrecked, b: &Wrecked) -> Option<Contact> {
 }
 
 /// Push `a` and `b` apart if they touch (see the module docs). An impact
-/// involving the player's car takes the crash's `punch`, the first time.
-fn collide(a: &mut Wrecked, b: &mut Wrecked, punch: &mut f64, sparks: &mut Vec<Spark>) {
+/// involving the `striker` (the car whose crash it is) takes the crash's
+/// `punch`, the first time.
+fn collide(
+    a: &mut Wrecked,
+    b: &mut Wrecked,
+    punch: &mut f64,
+    striker: Who,
+    sparks: &mut Vec<Spark>,
+) {
     // One clear above the other passes over it.
     if a.low() > b.top() || b.low() > a.top() {
         return;
@@ -678,7 +707,7 @@ fn collide(a: &mut Wrecked, b: &mut Wrecked, punch: &mut f64, sparks: &mut Vec<S
     let closing = (b.velocity_at(rb) - a.velocity_at(ra)).dot(n);
     if closing < 0.0 {
         // The punch flies with the first impact's sparks too.
-        let punched = if a.who == Who::Player || b.who == Who::Player {
+        let punched = if a.who == striker || b.who == striker {
             *punch
         } else {
             0.0
@@ -707,7 +736,7 @@ fn collide(a: &mut Wrecked, b: &mut Wrecked, punch: &mut f64, sparks: &mut Vec<S
         }
 
         // The crash's punch, on its first impact.
-        if *punch > 0.0 && (a.who == Who::Player || b.who == Who::Player) {
+        if *punch > 0.0 && (a.who == striker || b.who == striker) {
             let shove = f64::from(CRASH_PUNCH) * *punch;
             a.push(-n * shove, ra);
             b.push(n * shove, rb);
@@ -734,6 +763,9 @@ pub(crate) struct Wreck {
     pub(crate) still: f32,
     /// The punch its first impact has still to take (see the module docs).
     punch: f64,
+    /// The car whose crash it is, whose first impact takes the punch: the
+    /// player's, unless it is a crash among the traffic ([`Self::struck_by`]).
+    striker: Who,
     /// The sparks thrown since the game last took them.
     pub(crate) sparks: Vec<Spark>,
 }
@@ -748,8 +780,17 @@ impl Wreck {
             time: 0.0,
             still: 0.0,
             punch: f64::from(punch.max(0.0)),
+            striker: Who::Player,
             sparks: Vec::new(),
         }
+    }
+
+    /// The same crash, but `who`'s: its first impact, not the player's car's,
+    /// takes the punch. A crash among the traffic (a cop that hits a car) is
+    /// thrown about as hard as the player's would be.
+    pub(crate) fn struck_by(mut self, who: Who) -> Self {
+        self.striker = who;
+        self
     }
 
     /// Bring another car into the crash: one the wreck has reached.
@@ -785,12 +826,13 @@ impl Wreck {
                             &mut head[i],
                             &mut tail[0],
                             &mut self.punch,
+                            self.striker,
                             &mut self.sparks,
                         );
                     }
                 }
                 for car in &mut self.cars {
-                    car.rails(road, &mut self.punch, &mut self.sparks);
+                    car.rails(road, &mut self.punch, self.striker, &mut self.sparks);
                 }
             }
             for car in &mut self.cars {
@@ -870,6 +912,49 @@ mod tests {
     }
 
     #[test]
+    fn a_crash_among_the_traffic_is_thrown_about_as_hard_as_the_players() {
+        // A fast car into the back of a slow one, as a cop into a car: struck
+        // by the fast one, its first impact takes the punch, and throws them
+        // up as the player's crash would; with no striker in it, none does.
+        let road = road();
+        let mut world = stickshift_ecs::hecs::World::new();
+        let (fast, slow) = (world.spawn(()), world.spawn(()));
+        let speed = SPEED_MAX;
+        let ahead = f64::from(2.0 * HALF.y) + 0.05;
+        let highest = |striker: Option<Who>| {
+            let mut a = car(&road, 100.0, 0.0, speed);
+            a.who = Who::Traffic(fast);
+            let mut b = car(&road, 100.0 + ahead, 0.2, speed * 0.3);
+            b.who = Who::Traffic(slow);
+            let mut wreck = Wreck::new(vec![a, b], speed - CRASH_MAGNITUDE);
+            if let Some(who) = striker {
+                wreck = wreck.struck_by(who);
+            }
+            let mut top: f64 = 0.0;
+            for _ in 0..120 {
+                wreck.step(&road, FIXED_DT);
+                top = wreck.cars.iter().map(|car| car.height).fold(top, f64::max);
+            }
+            top
+        };
+        let struck = highest(Some(Who::Traffic(fast)));
+        assert!(struck > 0.5, "thrown up {struck}");
+        assert!(highest(None) < 0.05, "no punch without the striker in it");
+    }
+
+    #[test]
+    fn hitting_something_that_does_not_move_bounces_off_it_and_throws_the_car() {
+        let road = road();
+        let mut cushion = car(&road, 100.0, 0.0, SPEED_MAX);
+        let forward = cushion.forward();
+        let nose = cushion.at + forward * f64::from(HALF.y);
+        cushion.crash_into(-forward, nose, f64::from(SPEED_MAX - CRASH_MAGNITUDE));
+        assert!(cushion.velocity.dot(forward) < 0.0, "bounced back");
+        assert!(cushion.rise > 0.0, "thrown up");
+        assert!(cushion.tumble.x.abs() > 0.0, "tipped over its nose");
+    }
+
+    #[test]
     fn an_impact_keeps_momentum_and_never_makes_energy() {
         // A fast car runs into the back of a slow one, square and off-centre.
         let road = road();
@@ -877,7 +962,7 @@ mod tests {
             let mut a = car(&road, 100.0, 0.0, 40.0);
             let mut b = car(&road, 102.8, across, 15.0);
             let (p, e) = (momentum(&[&a, &b]), energy(&[&a, &b]));
-            collide(&mut a, &mut b, &mut 0.0, &mut Vec::new());
+            collide(&mut a, &mut b, &mut 0.0, Who::Player, &mut Vec::new());
             assert!(
                 (momentum(&[&a, &b]) - p).length() < 1e-9,
                 "momentum kept at {across}"
@@ -895,7 +980,7 @@ mod tests {
         let road = road();
         let mut a = car(&road, 100.0, 0.0, 40.0);
         let mut b = car(&road, 102.8, 0.0, 15.0);
-        collide(&mut a, &mut b, &mut 0.0, &mut Vec::new());
+        collide(&mut a, &mut b, &mut 0.0, Who::Player, &mut Vec::new());
         assert!(
             a.spin.abs() < 1e-9 && b.spin.abs() < 1e-9,
             "square on: no spin"
@@ -903,7 +988,7 @@ mod tests {
 
         let mut a = car(&road, 100.0, 0.0, 40.0);
         let mut b = car(&road, 102.8, 0.9, 15.0);
-        collide(&mut a, &mut b, &mut 0.0, &mut Vec::new());
+        collide(&mut a, &mut b, &mut 0.0, Who::Player, &mut Vec::new());
         assert!(
             a.spin.abs() > 0.1 && b.spin.abs() > 0.1,
             "off centre: both spin"
@@ -1156,7 +1241,13 @@ mod tests {
         flying.height = 2.5;
         let mut below = car(&road, 100.5, 0.0, 0.0);
         let before = below.velocity;
-        collide(&mut flying, &mut below, &mut 0.0, &mut Vec::new());
+        collide(
+            &mut flying,
+            &mut below,
+            &mut 0.0,
+            Who::Player,
+            &mut Vec::new(),
+        );
         assert_eq!(below.velocity, before, "untouched");
         assert!(!Wreck::new(vec![flying], 0.0).reaches(below.at, 0.0, HALF, HALF_HEIGHT));
     }

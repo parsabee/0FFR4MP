@@ -10,7 +10,8 @@
 //!
 //! A frame's lights are added in priority order, because a backend that runs out
 //! of budget drops the lights added last: the player's own two headlight beams
-//! (and its brake lights' glow behind it, while it brakes) first, then the streetlights nearest the player first, then one beam for each
+//! (and its brake lights' glow behind it, while it brakes) first, then a
+//! chasing cop's roof bar flashing on the road around it, then the streetlights nearest the player first, then one beam for each
 //! traffic car, nearest first. That is a few dozen lights, well inside the
 //! engine's [`MAX_LIGHTS`](stickshift_render_api::MAX_LIGHTS).
 //!
@@ -47,15 +48,17 @@ use stickshift_math::glam::{Quat, Vec3};
 use stickshift_render_api::Light;
 
 use crate::assets::pick_model;
-use crate::components::{Obstacle, StreetlightTag, TrafficVariant};
+use crate::components::{Chasing, Obstacle, StreetlightTag, TrafficVariant};
 use crate::config::{
     BRAKE_CAST_COLOR, BRAKE_CAST_CONE_DEG, BRAKE_CAST_INTENSITY, BRAKE_CAST_PITCH_DEG,
-    BRAKE_CAST_RANGE, FORWARD, HEADLIGHT_COLOR, HEADLIGHT_INNER_DEG, HEADLIGHT_INTENSITY,
-    HEADLIGHT_OUTER_DEG, HEADLIGHT_PITCH_DEG, HEADLIGHT_RANGE, NIGHT_LIGHT_FADE_END,
-    NIGHT_LIGHT_FADE_START, STREETLIGHT_COLOR, STREETLIGHT_INNER_DEG, STREETLIGHT_INTENSITY,
-    STREETLIGHT_OUTER_DEG, STREETLIGHT_RANGE, TRAFFIC_BEAM_INNER_DEG, TRAFFIC_BEAM_INTENSITY,
-    TRAFFIC_BEAM_OUTER_DEG, TRAFFIC_BEAM_RANGE,
+    BRAKE_CAST_RANGE, CAR_BOTTOM, COP_FLASH_COLORS, COP_FLASH_INTENSITY, COP_FLASH_RANGE, FORWARD,
+    HEADLIGHT_COLOR, HEADLIGHT_INNER_DEG, HEADLIGHT_INTENSITY, HEADLIGHT_OUTER_DEG,
+    HEADLIGHT_PITCH_DEG, HEADLIGHT_RANGE, NIGHT_LIGHT_FADE_END, NIGHT_LIGHT_FADE_START, POLICE_CAR,
+    STREETLIGHT_COLOR, STREETLIGHT_INNER_DEG, STREETLIGHT_INTENSITY, STREETLIGHT_OUTER_DEG,
+    STREETLIGHT_RANGE, TRAFFIC_BEAM_INNER_DEG, TRAFFIC_BEAM_INTENSITY, TRAFFIC_BEAM_OUTER_DEG,
+    TRAFFIC_BEAM_RANGE,
 };
+use crate::cops::{flash, Beacon};
 use crate::game::CarRunner;
 use crate::scenery::streetlamp_position;
 
@@ -103,6 +106,27 @@ impl CarRunner {
                 inner,
                 outer,
             ));
+        }
+
+        // ...then each chasing cop's roof bar, flashing red and blue on the
+        // road around it.
+        if let Some(chase) = &self.pursuit {
+            let colour = match flash(chase.time).0 {
+                Beacon::Blue => COP_FLASH_COLORS[1],
+                _ => COP_FLASH_COLORS[0],
+            };
+            let roof = pick_model(&self.traffic_cars, POLICE_CAR)
+                .map_or(1.2, |m| CAR_BOTTOM + 2.0 * m.half_height);
+            for (_, (t, _)) in world.query::<(&TransformComponent, &Chasing)>().iter() {
+                let at =
+                    t.transform.position + t.transform.rotation * Vec3::new(0.0, roof + 0.2, 0.0);
+                lights.push(Light::point(
+                    at,
+                    colour,
+                    COP_FLASH_INTENSITY * night,
+                    COP_FLASH_RANGE,
+                ));
+            }
         }
 
         // 2. The streetlights, nearest first, each shining straight down.

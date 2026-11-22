@@ -26,6 +26,7 @@ use crate::config::{
     Paint, BUILDING_FOOTPRINT, CAR_BOTTOM, CAR_LEN, CAR_YAW, CLEARCOAT_MATERIALS,
     CORNER_LAMP_SHARE, GLOW_MATERIALS, PAINTS, SIGN_SCALE, TAIL_LENS_COLOR, WALL_LENGTH,
 };
+use crate::cops::Beacon;
 use crate::vehicle::Side;
 
 /// What a model part glows as after dark, picked from the name of its material
@@ -40,6 +41,9 @@ pub(crate) enum Glow {
     TailLight,
     /// A building's windows, glowing with the building's own brightness.
     Window,
+    /// One of a police car's roof lamps: dark, until it chases the player and
+    /// they flash ([`crate::cops::flash`]).
+    Beacon(Beacon),
 }
 
 impl Glow {
@@ -243,6 +247,15 @@ pub(crate) fn load_painted_model(
             } else {
                 glow
             };
+            // A tail-light piece split off between the corners is on the roof:
+            // the police car's red roof lamp, which shares the tail lights'
+            // material. It flashes with the roof bar's other lamps.
+            let glow =
+                if glow == Glow::TailLight && piece.corner.is_none() && piece.indices.is_some() {
+                    Glow::Beacon(Beacon::Red)
+                } else {
+                    glow
+                };
             let paints = paint.and_then(|paint| {
                 let indices = piece.indices.as_deref().unwrap_or(&mesh.indices);
                 let painted = paint

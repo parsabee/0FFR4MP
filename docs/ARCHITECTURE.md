@@ -191,6 +191,90 @@ which drives them front to back, each against where the others stand by then:
   the crash test runs before traffic moves, every crash is the player driving into traffic. Over a
   20 000-frame drive the hard rule never fires; the gap rules keep everyone clear.
 
+### Cops
+
+Every police car is a cop ([cops.rs](../src/cops.rs) holds the rules, free of the world;
+[game.rs](../src/game.rs) plays them out). None is ever picked for random traffic
+(`rng::civilian_for_slot`); a cop comes on its own schedule instead. A countdown of driving time
+(`cop_due`, a gap of `--cop-every` seconds give or take half, drawn from the seed) runs down,
+and once it has, and fewer than `--cops` are on the road, the next traffic car to spawn at the
+streaming edge is a police car with the `Cop` component, cruising at a steady 45% of the run's
+speed so the player comes up on it. It spawns in an edge lane, open there, and keeps to it: its
+driver's `home` lane, which it never leaves to pass or on a whim. While that lane is exit-only
+(not `joinable`) it moves into the one beside it, and back once it may; `take_exits` never sends a
+cop down a ramp.
+
+**Sight.** Each step a cop that has not given up looks ahead of its nose, in a cone 25° either
+side and 40 long, measured in the road's frame like everything traffic does, and no further
+across than the lane beside its own (`cops::sees`). The player always passes cops, so once any
+of its car is in front of one and in its sight, the chase is on: the cop gets the `Chasing`
+component, and a `Pursuit` starts. In an edge lane of three a cop cannot see the far lane, so
+the player can slip past there; once it is further ahead of the cop than it sees
+(`cops::past_sight`), unseen, it is paid for it, once (`Cop::passed`).
+
+**The chase.** The pursuit keeps two counts. The first cop's closing (0 to 1) rises only while
+the player is off `Up` and the cop has an opening on its side (`cops::opening`: its place against
+the player's rear quarter on the road, and no car on that line or within a car's width of it from
+where the cop is to 25 ahead of the player, which the player reaches as it comes up), over 1.6 s;
+otherwise it falls, all the way in 0.8 s. There is no deadline: the cop waits for its moment and
+never forces it. The escape count rises a second a second with `Up`, to 10, and falls twice as
+fast without it. A full escape count ends the chase (as does taking an exit, before the traffic is
+handed over to the road left behind); full closing, with the first cop in place, ends the run.
+
+While it chases, the game drives a cop, not its `Driver`: `drive_traffic` skips it, and hands it
+to `traffic::drive` as an obstacle, so the traffic keeps clear of it as of a wreck. Each chasing
+cop holds a place in a formation around the player (`cops::formation`): the first right behind,
+the rest in line behind it. As it closes the first moves out to a side with an opening
+(`cops::pit_side`, chosen while it is still behind) and comes up level with the player's rear
+quarter, so that fully closed its nose overlaps the player's car there; backing off, it goes back
+the way it came, keeping to that line. Its place across the road is measured from the
+player's **wake**, where the player drove at the cop's own place along the road: at chase
+speeds that is a fraction of a second earlier, so the traffic has barely moved and the cop
+threads it where the player did. Where a car is in its way anyway, `cops::plan` takes whichever
+way gets it furthest: its place on the other side, right behind the player, or a lane over. It
+never touches the player before it comes up to catch it. It eases there along the road and
+across it with a critically damped follow that matches its place's speed (`cops::Follow`), so
+it neither overshoots nor trails a moving place, held to about a g of acceleration and a lane
+change's sideways speed: as hard as a car can. Where it can be seen, that is all it has, so a
+car it cannot get round it hits (`cops::hits`), and crashes. Further back than the chase camera
+shows the road it is out of view: well back it drives straight for its place, which means it is
+always back in time, and nearer it plans its way round the traffic and is kept out of any car
+(`cops::held_back`), so it never comes into view inside one.
+
+**Making a cop crash.** A cop that hits a car is out of the chase for good (`lost`). The two cars
+play out a crash of their own while the run goes on, a `Wreck` like the player's, in
+`side_wrecks`, stepped each frame and putting its cars where it has them until they come to
+rest. It is as hard as the player's crash would be: its magnitude is the cop's speed weighted by
+how squarely it hit (`crash::magnitude`), the excess its punch, taken by the cop's first impact
+(`Wreck::struck_by`, where the player's crash has the player's car take it), and the tier picks
+the sound and the steam, black smoke or flames under the cop's bonnet, from a few spare sets made
+in `init` (`cop_fx`), which follow the wreck and go out once it leaves the road. Every wrecked car is in the traffic's way (`wrecked_bodies`).
+The cop and the car it hit are `Harmless`: the player's crash test and near misses leave them
+out, so its car drives through them, and their wreck plays on by itself through the player's own
+crash, never joining it. Threading a near miss with a
+cop on its tail (in view, within a lane of the player's line, short of the gap) squeezes the cop
+(`Chasing::squeezed`): it cannot fit through after the player, so it steers into the nearer car
+of the two, whatever way it had begun to take, and crashes. Each crash pays a bonus.
+
+**The PIT.** Fully closed, with the first cop in place, the run ends in an ordinary
+crash between the two cars (`crash`, with no punch), and the player's car is given a spin toward
+the cop's side and a shove away from it, enough to turn it about half way round before the wreck's
+spin dies away.
+
+**Taking an exit** loses them too. A chasing cop on the player's tail into the exit's lane, past
+the gore's split, does not turn off: handed over to the road left with the rest of the traffic
+(a `Ghost`), it swerves for that road too late and hits the crash cushion at the gore head on. It
+becomes a wreck on that road (`old_wrecks`, stepped against the road left): bounced off the
+cushion as off a guardrail and punched as a square hit at its speed would be
+(`Wrecked::crash_into`), with the sound and fire to match, for the crash bonus.
+
+**Giving up.** The chasing cops lose the `Chasing` component and are marked `lost`, so they never
+chase again; each settles into the lane it is nearest and drives on as traffic, and the player
+gets a bonus like a near miss's. A chasing cop's roof bar flashes (render reads `Pursuit::time`),
+at night lighting the road around it, and the siren is a looped layer whose level rises as the
+first cop closes. When a cop leaves the chase the rest are numbered afresh, nearest first, so the
+next comes up.
+
 ### Crashes
 
 **How hard a hit is.** Every step the player's car touches a car or a guardrail is a hit, and its
@@ -581,7 +665,7 @@ the binary is installed.
 | Asset | Role | Provenance |
 |---|---|---|
 | `sports_car.glb` | the player's car | Quaternius, CC0 |
-| `car.glb`, `car2.glb`, `police_car.glb`, `suv.glb`, `sports_car2.glb`, `taxi.glb` | traffic cars | Quaternius, CC0 |
+| `car.glb`, `car2.glb`, `police_car.glb`, `suv.glb`, `sports_car2.glb`, `taxi.glb` | traffic cars (the police car is every cop) | Quaternius, CC0 |
 | `skyscraper_{a,b}.glb`, `large_{a,b,c}.glb`, `small_{a,b}.glb`, `low_a.glb` | roadside buildings | Kenney City Kit, CC0 |
 | `road.gltf` | the road's asphalt texture: clean asphalt, one tile two units square repeated across the road (the markings are geometry) | baked by `gen_asphalt` from `asphalt_src.jpg` (Poly Haven `asphalt_02`, CC0) |
 | `road_wear.gltf` | the wear atlas: four worn pieces of asphalt (a crack along the road, one across it, a patch, a sealed crack) laid here and there on the road | baked by `gen_asphalt` from `asphalt_src.jpg` |
@@ -594,6 +678,7 @@ the binary is installed.
 | `horn_{1,2,3}.wav` | a traffic car's horn at a close pass, in turn | Julien_Matthey, MicktheMicGuy (Freesound), Joseph SARDIN (BigSoundBank), CC0 (16-bit mono PCM, ~0.6 s) |
 | `bump.wav` | a bump's thud | mickyman5000 (Freesound), CC0 (16-bit stereo PCM, 0.35 s) |
 | `crash_low.wav`, `crash_high.wav` | a low crash's crunch; a medium or high one's smash | CogFireStudios, squareal (Freesound), CC0 (16-bit stereo PCM, 2.4 s and 3.3 s) |
+| `siren.wav` | a chasing cop's siren, looped | an American police wail by Jefflix (Freesound), CC0 (16-bit mono PCM, a seamless 15.1 s loop of three cycles) |
 
 ### Derived assets are baked by `examples/`, not at runtime
 
@@ -802,7 +887,10 @@ pastels in the shade; the player's car gets none, as its one texture covers its 
 **Blinkers and brake lights.** A traffic car's lamps signal what its driver does, day or night. A
 lamp at the car's front or rear is split at load time into one part per corner
 ([`lamp_pieces`](../src/assets.rs#L234)), so a blinker turns the corner lamps on its side amber and
-flashes them; lamps in between (a police car's roof bar) never flash. Braking turns the tail lights
+flashes them; lamps in between never blink. Those are the police car's roof bar: its blue and
+white lamps (`BlueLights`, `WhiteLights`) and its red one (the piece of its tail-light material
+left between the corners) are `Glow::Beacon`s, dark until it chases the player, then flashing red,
+then blue, the white strobing as they change. Braking turns the tail lights
 a deeper red. The colours are picked for how they come out of the tonemap, which pales a strong red
 toward salmon: the brake red is moderate so it reads redder than the tail lights' night glow, and
 the amber is clearly yellower than both.
