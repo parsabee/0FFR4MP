@@ -548,7 +548,8 @@ The demo's focus is the player's position
 ([`player_position`](../src/game.rs#L601)), and [`stream_road`](../src/game.rs#L1673) calls the
 scene's `stream` each step from `update` and once in `init`, spawning every lot whose slot the
 scene fills with [`spawn_lot`](../src/game.rs#L1474). Per lot that is its road deck and guardrails,
-a traffic car on a cadence (with a physics body and a box collider), two roadside buildings and,
+a traffic car on a cadence (with a physics body and a box collider), the buildings, yard props or
+street trees of a plot that begins there on either side ([`city::roadside`](../src/city.rs)) and,
 on its own cadence, a streetlight, all placed through the road at the lot's middle and turned
 with it, and each reported via
 [`SpawnCtx::spawned`](https://github.com/parsabee/StickShiftEngine/blob/v0.2.2/crates/stickshift-scene/src/lib.rs#L667) so the scene despawns it, physics body and all, once it
@@ -621,7 +622,7 @@ LOD and "SLOD" models, say).
 
 Here the city is generated per lot from a hash, so the building any lot will have is known long
 before it streams in. [city.rs](../src/city.rs) places a lot's buildings with one pure function,
-`roadside_building`, which `spawn_lot` uses too, and the **far city band** draws those buildings
+`roadside`, which `spawn_lot` uses too, and the **far city band** draws those buildings
 for every lot beyond the streamed edge, out to `config::FAR_CITY_AHEAD` (450) along the road: the
 real models at their real placements, render-only, with no entities or physics. When a lot streams in, its
 entities draw exactly what the band drew, so the hand-over changes nothing on screen.
@@ -708,7 +709,7 @@ Every model the demo draws is a committed glTF file imported exactly once throug
 `stickshift-assets` and thereafter referenced by handle. The two load paths are in
 [assets.rs](../src/assets.rs):
 
-- [`load_model`](../src/assets.rs#L118) — a multi-part model. Returns a `Model`: one
+- [`load_model`](../src/assets.rs#L153) — a multi-part model. Returns a `Model`: one
   `ModelPart` (fitted transform, `MeshHandle`, `Option<TextureHandle>`, `Glow`) per mesh-bearing
   node, plus where the model's headlamps are. Parts whose material carries a base-color image get
   a texture and draw on the textured pipeline; parts without one draw on the Phong pipeline with
@@ -717,18 +718,29 @@ Every model the demo draws is a committed glTF file imported exactly once throug
   ([§5](#night-lights)) and how strongly it is clear-coated. `load_painted_model` loads a
   traffic car with its `Paint`: its bodywork is uploaded once in each of the paint's colours as
   well (`ModelPart::paints`).
-- [`load_textured_mesh`](../src/assets.rs#L348) — a single always-textured
+- [`load_textured_mesh`](../src/assets.rs#L728) — a single always-textured
   mesh (the road tile and the wear atlas, for their textures; the deck and the worn pieces on it
   are built per lot, bent along the road).
 
 Both go through [`AssetCache::load`](https://github.com/parsabee/StickShiftEngine/blob/v0.2.2/crates/stickshift-assets/src/lib.rs), which dedups by path so
 one file is parsed and uploaded once (the engine's "upload once, reference by handle" rule). The *fit*
 functions turn a model's authored bounds into a placement transform:
-[`fit_transform`](../src/assets.rs#L320) scales a car so its longer horizontal
+[`fit_transform`](../src/assets.rs#L700) scales a car so its longer horizontal
 extent is `CAR_LEN`, yaws it to face `-Z`, and lifts its underside to the road;
-[`building_fit`](../src/assets.rs#L300) scales a prefab to a common footprint
-(heights preserved) with its base at the model origin. Both work from baked world-space bounds, so
-they are robust to whatever scale and orientation a model was authored at.
+[`city_fit`](../src/assets.rs#L650) scales every City Kit model by the one `CITY_KIT_SCALE`
+(6.4), so a house, a factory and a tower keep their sizes against each other, with its base
+centred at the model origin. Both work from baked world-space bounds, so they are robust to
+whatever orientation a model was authored at.
+
+**The city's models** ([`load_city_model`](../src/assets.rs#L208)) share each kit's colour map.
+Every model file carries a 1-pixel placeholder in its place, and the kit's own colour map, and
+each of its colourways, is a quad of its own (`colormap.glb`, `colourway-*.glb`), decoded and
+uploaded once for the kit; a model draws with the kit's texture, and each of its colourways is a
+copy of it with that texture swapped, sharing its meshes. Embedding the 512² map in all 70 files
+had a boot decode it 70 times, which took a second. The kits give their glass no material of its
+own, so it is found by colour: the light-blue texels of the colour map
+([`is_glass`](../src/assets.rs#L267)), each textured mesh split into its glass and the rest by the
+texel under each triangle's middle. The glass is a part of its own that glows as a window.
 
 ### Committed assets
 
@@ -743,7 +755,9 @@ the binary is installed.
 |---|---|---|
 | `sports_car.glb` | the player's car, and recoloured, the rival's | Quaternius, CC0 |
 | `car.glb`, `car2.glb`, `police_car.glb`, `suv.glb`, `sports_car2.glb`, `taxi.glb` | traffic cars (the police car is every cop) | Quaternius, CC0 |
-| `skyscraper_{a,b}.glb`, `large_{a,b,c}.glb`, `small_{a,b}.glb`, `low_a.glb` | roadside buildings | Kenney City Kit, CC0 |
+| `city/commercial/*.glb` | downtown's and the city's buildings: 14 blocks, 5 skyscrapers, and the kit's colour map and 2 colourways | Kenney City Kit (Commercial) 2.1, CC0 |
+| `city/suburban/*.glb` | the suburbs' 21 houses and 2 street trees, and the kit's colour map and 3 colourways | Kenney City Kit (Suburban) 2.0, CC0 |
+| `city/industrial/*.glb` | the industrial district's 20 factories and warehouses and its yards' props (2 chimneys, 2 tanks, a water tower, 3 shipping containers), and the kit's colour map and 3 colourways | Kenney City Kit (Industrial) 2.0, CC0 |
 | `road.gltf` | the road's asphalt texture: clean asphalt, one tile two units square repeated across the road (the markings are geometry) | baked by `gen_asphalt` from `asphalt_src.jpg` (Poly Haven `asphalt_02`, CC0) |
 | `road_wear.gltf` | the wear atlas: four worn pieces of asphalt (a crack along the road, one across it, a patch, a sealed crack) laid here and there on the road | baked by `gen_asphalt` from `asphalt_src.jpg` |
 | `font.bin` | SDF font atlas for the HUD | baked by `gen_font` from `font.ttf` (Overpass ExtraBold, SIL OFL 1.1 — licence text in `assets/font-OFL.txt`) |
@@ -942,8 +956,8 @@ and `no_traffic_beam_ever_switches_on_at_strength` pin it.
 lights, building windows, streetlight lamp heads) are drawn with an emissive `MaterialParams`
 colour, which costs nothing per light. Parts are picked out by their material names
 ([`GLOW_MATERIALS`](../src/config.rs#L1085)): the Quaternius cars name theirs `Headlights`,
-`TailLights` and `BrakeLight`, the Kenney buildings name their glass `window`. A test pins the
-committed models' names to that table. Each building lights its windows at its own brightness, or
+`TailLights` and `BrakeLight`. A test pins the committed models' names to that table. The City
+Kit's models have one material each, so their glass is found by its colour instead (§4). Each building lights its windows at its own brightness, or
 not at all for about one in four, picked per lot from the cosmetic hash. A building's windows are
 one part, so they light together; per-window masks would need textures. The sports car's headlamp
 material also covers its white reverse lights, and the chase camera sees every car from behind, so
@@ -963,7 +977,7 @@ pastels in the shade; the player's car gets none, as its one texture covers its 
 
 **Blinkers and brake lights.** A traffic car's lamps signal what its driver does, day or night. A
 lamp at the car's front or rear is split at load time into one part per corner
-([`lamp_pieces`](../src/assets.rs#L234)), so a blinker turns the corner lamps on its side amber and
+([`lamp_pieces`](../src/assets.rs#L583)), so a blinker turns the corner lamps on its side amber and
 flashes them; lamps in between never blink. Those are the police car's roof bar: its blue and
 white lamps (`BlueLights`, `WhiteLights`) and its red one (the piece of its tail-light material
 left between the corners) are `Glow::Beacon`s, dark until it chases the player, then flashing red,
@@ -1131,10 +1145,11 @@ sources of randomness, and neither reads wall-clock time:
   [`config::SEED`](../src/config.rs#L89), advanced *only* when `spawn_lot`
   picks an obstacle lane. This is the sequence tests depend on.
 - [`hash_u64`](../src/rng.rs#L64) and the `*_for_slot` helpers, which derive
-  **cosmetic** choices (traffic-car variant and its paint, building prefab, lateral jitter) straight from the
+  **cosmetic** choices (traffic-car variant and its paint, lateral jitter) straight from the
   lot's index without touching `Rng`. Whether a traffic lot spawns a car, and everything about its
   driver, come from the lot's hash the same way. The road's curves come from the same seed, one
-  generator per section of road ([§3](#the-road)).
+  generator per section of road ([§3](#the-road)), and so do its districts and every plot's
+  buildings and their colourways ([city.rs](../src/city.rs)), from the seed, the lot and the side.
 
 The split is the point: adding scenery variety can never perturb the obstacle world. The same
 seed always produces the same lane sequence and the same obstacle positions whether or not a

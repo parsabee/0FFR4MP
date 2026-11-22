@@ -34,10 +34,11 @@ use stickshift_scene::{Scene, StreamingConfig};
 
 use crate::asset_root::asset_path;
 use crate::assets::{
-    building_fit, color_layout, fit_transform, load_model, load_painted_model,
-    load_recoloured_model, load_textured_mesh, pick_model, sign_fit, wall_fit, CellSwap, Model,
+    color_layout, fit_transform, load_city_model, load_colour_map, load_model, load_painted_model,
+    load_recoloured_model, load_textured_mesh, pick_model, sign_fit, wall_fit, CellSwap, ColourMap,
+    Model,
 };
-use crate::city::roadside_building;
+use crate::city::{roadside, CityModel, CityModels};
 use crate::components::{
     BuildingVariant, CarPaint, Chasing, Cop, GuardrailTag, Harmless, LotMesh, Obstacle, Rival,
     RoadTag, StreamSlot, StreetlightTag, TrafficVariant, WallTag, WearTag, WindowLight,
@@ -176,13 +177,14 @@ pub(crate) struct CarRunner {
     /// only as a cop ([`crate::cops`]). All
     /// uploaded once and shared across every obstacle on screen.
     pub(crate) traffic_cars: Vec<Model>,
-    /// The roadside **building** prefabs — the CC0 Kenney City Kit models
-    /// ([`crate::config::BUILDING_ASSETS`]), imported once and streamed along both
-    /// sides of the elevated road. Each streamed building draws one of these,
-    /// chosen by a weighted per-lot pick
-    /// ([`building_for_slot`](crate::rng::building_for_slot)); shared across all
-    /// instances.
+    /// The city's models: every one of [`crate::config::CITY_MODELS`] (Kenney's
+    /// City Kit), each in each of its kit's colourways, its own colour map's
+    /// first and the rest after it, sharing its meshes. Imported once, and
+    /// drawn by every building and prop along the road ([`crate::city`]).
     pub(crate) buildings: Vec<Model>,
+    /// Where each of the city's models' colourways are in
+    /// [`buildings`](Self::buildings), and their sizes, for placing them.
+    pub(crate) city: CityModels,
     /// The wall section ([`config::WALL_ASSET`]), along a road on the ground
     /// between it and its buildings.
     pub(crate) wall: Option<Model>,
@@ -1051,6 +1053,7 @@ impl CarRunner {
             player_car: Model::default(),
             traffic_cars: Vec::new(),
             buildings: Vec::new(),
+            city: CityModels::default(),
             wall: None,
             sign: None,
             sign_legend: None,
@@ -2976,6 +2979,7 @@ impl CarRunner {
     fn spawn_lot(
         lot: i64,
         road: &Road,
+        city: &CityModels,
         halves: &[f32],
         meshes: &LotMeshes,
         rng: &mut Rng,
@@ -3225,24 +3229,24 @@ impl CarRunner {
             }
         }
 
-        // Roadside buildings: one on each side of the road at this lot, placed
-        // by `roadside_building` (which the far city band uses too, so a building
-        // drawn there before it streams in is drawn identically once it has).
-        // Non-colliding decoration (no `Obstacle` marker, no physics body),
-        // independent of the lane PRNG.
+        // The city: whatever stands on each side of the road at this lot, its
+        // district's plot's buildings and props if one begins here, placed by
+        // `roadside` (which the far city band uses too, so what it drew before
+        // the lot streamed in is drawn identically once it has). Non-colliding
+        // decoration (no `Obstacle` marker, no physics body), independent of
+        // the lane PRNG.
         for side in 0..2u64 {
-            let Some(building) = roadside_building(lot, side, road, interval) else {
-                continue;
-            };
-            let entity = cx.world.spawn((
-                TransformComponent::new(building.transform),
-                RenderComponent::cube([0.5, 0.5, 0.5]),
-                BuildingVariant(building.prefab),
-                WindowLight(building.windows),
-                StreamSlot(lot),
-                StaticTag,
-            ));
-            cx.spawned(entity);
+            for building in roadside(lot, side, road, interval, city) {
+                let entity = cx.world.spawn((
+                    TransformComponent::new(building.transform),
+                    RenderComponent::cube([0.5, 0.5, 0.5]),
+                    BuildingVariant(building.prefab),
+                    WindowLight(building.windows),
+                    StreamSlot(lot),
+                    StaticTag,
+                ));
+                cx.spawned(entity);
+            }
         }
 
         // On the ground, a wall between the road and each building: along the
@@ -3252,15 +3256,16 @@ impl CarRunner {
         let on_ramp = road.taken().is_some_and(|t| s >= t.s && s < t.s + t.length);
         if on_ground && !on_ramp {
             for side in 0..2u64 {
-                if roadside_building(lot, side, road, interval).is_none() {
-                    continue;
-                }
                 let sign: f64 = if side == 0 { -1.0 } else { 1.0 };
                 let side = if side == 0 {
                     crate::road::Side::Left
                 } else {
                     crate::road::Side::Right
                 };
+                // None where the ground is kept clear for an interchange.
+                if road.kept_clear(s, side) {
+                    continue;
+                }
                 let median = road.two_way(s) == Some(side);
                 // In a stretch of two lanes, in by the lane that is gone (on a
                 // two-way road's median side, mirroring its own).
@@ -3544,12 +3549,13 @@ impl CarRunner {
             None
         };
         let wanted = due;
-        let (road, rng, prepared, live, next_lot) = (
+        let (road, rng, prepared, live, next_lot, city) = (
             &self.road,
             &mut self.rng,
             &mut self.prepared,
             &mut self.live,
             &mut self.next_lot,
+            &self.city,
         );
         ctx.scene_mut().stream(focus, |cx| {
             while lot_slot(road, *next_lot, f64::from(interval)) <= cx.slot {
@@ -3558,7 +3564,8 @@ impl CarRunner {
                 };
                 debug_assert_eq!(meshes.lot, *next_lot, "lot meshes are built in order");
                 let (deck, extras) = Self::spawn_lot(
-                    *next_lot, road, &halves, &meshes, rng, interval, speed, priming, &mut due, cx,
+                    *next_lot, road, city, &halves, &meshes, rng, interval, speed, priming,
+                    &mut due, cx,
                 );
                 live.push_back(LotMeshes {
                     entity: Some(deck),
@@ -5409,13 +5416,61 @@ impl Game for CarRunner {
             },
         ));
 
-        // Roadside building prefabs: imported + uploaded once each, fit to
-        // a common footprint (heights preserved), base at the model origin so the
-        // spawn transform drops each onto the ground plane below the road.
-        self.buildings = config::BUILDING_ASSETS
+        // The city: every model of every kit, at the kits' one scale, base at
+        // the model origin so the spawn transform drops it onto the ground,
+        // each in its kit's every colourway (the kit's colour maps, each loaded
+        // once from its quad, the model's meshes shared).
+        let kits = [&config::COMMERCIAL, &config::SUBURBAN, &config::INDUSTRIAL];
+        let colour_maps: Vec<ColourMap> = kits
             .iter()
-            .map(|name| load_model(&mut cache, renderer, &asset_path(name), building_fit))
+            .map(|kit| {
+                let path = asset_path(&format!("{}/{}", kit.dir, config::CITY_COLOUR_MAP));
+                load_colour_map(&mut cache, renderer, &path)
+            })
             .collect();
+        let colourways: Vec<Vec<TextureHandle>> = kits
+            .iter()
+            .map(|kit| {
+                kit.colourways
+                    .iter()
+                    .map(|file| {
+                        let path = asset_path(&format!("{}/{file}", kit.dir));
+                        load_textured_mesh(&mut cache, renderer, &path).1
+                    })
+                    .collect()
+            })
+            .collect();
+        self.buildings.clear();
+        self.city = CityModels::default();
+        for (kit, file, role) in config::CITY_MODELS {
+            let (scale, windows) = match role {
+                config::CityRole::Building => (1.0, true),
+                config::CityRole::Prop(scale) => (*scale, false),
+            };
+            let path = asset_path(&format!("{}/{file}", kit.dir));
+            let kit_index = kits.iter().position(|k| k.dir == kit.dir).unwrap_or(0);
+            let model = load_city_model(
+                &mut cache,
+                renderer,
+                &path,
+                scale,
+                windows,
+                &colour_maps[kit_index],
+            );
+            let textures = colourways[kit_index].as_slice();
+            self.city.models.push(CityModel {
+                kit,
+                file,
+                first: self.buildings.len(),
+                colourways: 1 + textures.len(),
+                half: model.footprint,
+                height: 2.0 * model.half_height + config::CAR_BOTTOM,
+                windows,
+            });
+            let others: Vec<Model> = textures.iter().map(|t| model.in_colourway(*t)).collect();
+            self.buildings.push(model);
+            self.buildings.extend(others);
+        }
         self.wall = Some(load_model(
             &mut cache,
             renderer,
@@ -6086,8 +6141,9 @@ mod tests {
 
     #[test]
     fn every_car_has_headlamps_and_tail_lights_and_the_buildings_have_windows() {
-        // The glowing parts are picked out by their material names, so this pins
-        // the committed models' names to what `config::GLOW_MATERIALS` expects.
+        // The cars' glowing parts are picked out by their material names, so
+        // this pins the committed models' names to what
+        // `config::GLOW_MATERIALS` expects; the buildings' glass by its colour.
         let mut game = CarRunner::new();
         let _h = stickshift_core::headless::run(&mut game, 0);
 
@@ -6122,12 +6178,17 @@ mod tests {
             }
         }
 
-        for (name, building) in config::BUILDING_ASSETS.iter().zip(&game.buildings) {
-            let windows = building.parts_glowing_as(Glow::Window).count();
-            if *name == "low_a.glb" {
-                assert_eq!(windows, 0, "{name} is a windowless block");
-            } else {
-                assert!(windows > 0, "{name} has windows");
+        // Every building's glass glows at night, in every colourway; no
+        // prop's does.
+        for city in &game.city.models {
+            for colourway in 0..city.colourways {
+                let model = &game.buildings[city.first + colourway];
+                let windows = model.parts_glowing_as(Glow::Window).count();
+                if city.windows {
+                    assert!(windows > 0, "{}/{} has windows", city.kit.dir, city.file);
+                } else {
+                    assert_eq!(windows, 0, "{}/{} has none", city.kit.dir, city.file);
+                }
             }
         }
     }
@@ -6159,13 +6220,11 @@ mod tests {
         // that plane, over the tangent of the light's elevation, times how much of
         // the light comes from behind. The tallest building, at the worst moment
         // of the day while the light is up:
-        let tallest = config::BUILDING_ASSETS
+        let tallest = game
+            .city
+            .models
             .iter()
-            .map(|name| {
-                let scene = stickshift_assets::import_gltf(asset_path(name)).expect(name);
-                let (min, max) = crate::assets::scene_bounds(&scene);
-                (max.y - min.y) * crate::assets::building_fit(&scene).scale.y
-            })
+            .map(|city| city.height)
             .fold(0.0, f32::max);
         let worst_reach_per_height = (0..config::DAY_CYCLE_SECONDS as u32)
             .map(|s| crate::daytime::look_at(s as f32).sky)
@@ -6189,6 +6248,173 @@ mod tests {
              still reaches the view",
             config::DESPAWN_BEHIND
         );
+    }
+
+    /// How far `building`'s near face stands from the road's centreline at
+    /// `s` (as near as it is): its middle's distance less half its depth as
+    /// placed.
+    fn near_face(game: &CarRunner, building: &crate::city::RoadsideBuilding, s: f64) -> f64 {
+        let (_, across) = game
+            .road
+            .locate(game.road.plane(building.transform.position), s);
+        let model = game
+            .city
+            .models
+            .iter()
+            .find(|m| (m.first..m.first + m.colourways).contains(&building.prefab))
+            .expect("one of the city's models");
+        across.abs() - f64::from(model.half.y * building.transform.scale.x)
+    }
+
+    /// Every placement on one side of the road's lots `lots`, with the
+    /// district of its lot and the city model it is.
+    fn city_along(
+        game: &CarRunner,
+        lots: std::ops::Range<i64>,
+        side: u64,
+    ) -> Vec<(
+        i64,
+        crate::city::District,
+        crate::city::RoadsideBuilding,
+        CityModel,
+    )> {
+        let interval = StreamingConfig::default().spawn_interval;
+        lots.flat_map(|lot| {
+            let kind = game
+                .road
+                .districts()
+                .at(lot as f64 * f64::from(interval))
+                .kind;
+            roadside(lot, side, &game.road, interval, &game.city)
+                .into_iter()
+                .map(move |b| (lot, kind, b))
+        })
+        .map(|(lot, kind, b)| {
+            let model = *game
+                .city
+                .models
+                .iter()
+                .find(|m| (m.first..m.first + m.colourways).contains(&b.prefab))
+                .expect("one of the city's models");
+            (lot, kind, b, model)
+        })
+        .collect()
+    }
+
+    #[test]
+    fn the_city_keeps_off_the_road_and_nothing_in_it_stands_in_anything_else() {
+        let (mut game, _h) = started();
+        game.road.extend_to(4100.0 * 6.0, 1.0);
+        let interval = f64::from(StreamingConfig::default().spawn_interval);
+        for side in 0..2u64 {
+            let placed = city_along(&game, 0..4000, side);
+            assert!(placed.len() > 1000, "{} placed", placed.len());
+            // Each as a box on the ground in the road's frame: along it, and
+            // out from it.
+            let boxes: Vec<(f64, f64, f64, f64)> = placed
+                .iter()
+                .filter(|(_, _, b, _)| b.transform.position.y < config::GROUND_Y + 0.01)
+                .map(|(lot, _, b, model)| {
+                    let (s, across) = game.road.locate(
+                        game.road.plane(b.transform.position),
+                        *lot as f64 * interval,
+                    );
+                    let fit = f64::from(b.transform.scale.x);
+                    let (along, out) =
+                        (f64::from(model.half.x) * fit, f64::from(model.half.y) * fit);
+                    let across = across.abs();
+                    (s - along, s + along, across - out, across + out)
+                })
+                .collect();
+            for (i, a) in boxes.iter().enumerate() {
+                // Off the road: beyond the deck's edge where it stands (in by
+                // the lane gone along two lanes, out beyond a two-way road's
+                // other carriageway on its median's side).
+                let s = 0.5 * (a.0 + a.1);
+                let road_side = if side == 0 {
+                    crate::road::Side::Left
+                } else {
+                    crate::road::Side::Right
+                };
+                let mut edge = f64::from(config::WALL_X);
+                if lanes::narrowed_on(&game.road, s, road_side) {
+                    edge -= f64::from(config::LANE_WIDTH);
+                }
+                if lanes::two_way(&game.road, s) == Some(road_side) {
+                    edge += f64::from(lanes::far_centre());
+                }
+                assert!(
+                    a.2 > edge + 0.4,
+                    "something stands {:.2} from the road at {s:.0}",
+                    a.2
+                );
+                for b in &boxes[i + 1..] {
+                    if b.0 > a.1 + 40.0 {
+                        break;
+                    }
+                    let apart = b.0 >= a.1 - 1e-3
+                        || a.0 >= b.1 - 1e-3
+                        || b.2 >= a.3 - 1e-3
+                        || a.2 >= b.3 - 1e-3;
+                    assert!(apart, "two stand in each other: {a:?} and {b:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn each_district_draws_on_its_own_buildings_in_every_colourway_on_level_ground() {
+        use crate::city::District;
+        let (mut game, _h) = started();
+        game.road.extend_to(6100.0 * 6.0, 1.0);
+        let mut models: HashMap<District, HashSet<&str>> = HashMap::new();
+        let mut colourways: HashMap<District, HashSet<usize>> = HashMap::new();
+        for side in 0..2u64 {
+            for (lot, kind, b, model) in city_along(&game, 0..6000, side) {
+                let picks: &[config::CityPicks] = match kind {
+                    District::Downtown => &[config::DOWNTOWN_FRONT, config::DOWNTOWN_BACK],
+                    District::City => &[config::CITY_BLOCKS],
+                    District::Suburbs => &[config::SUBURB_HOUSES, config::SUBURB_TREES],
+                    District::Industrial => &[config::INDUSTRY_FRONT, config::INDUSTRY_BACK],
+                };
+                let own = picks
+                    .iter()
+                    .flat_map(|p| p.iter())
+                    .any(|(kit, file, _)| kit.dir == model.kit.dir && *file == model.file);
+                let yard = kind == District::Industrial && !model.windows;
+                assert!(own || yard, "{}/{} in {kind:?}", model.kit.dir, model.file);
+                // On its district's level ground.
+                let s = lot as f64 * f64::from(StreamingConfig::default().spawn_interval);
+                let (_, across) = game.road.locate(game.road.plane(b.transform.position), s);
+                let far = across.abs() + f64::from(model.half.y * b.transform.scale.x);
+                let beyond = if crate::lanes::two_way(&game.road, s).is_some() {
+                    f64::from(crate::lanes::far_centre())
+                } else {
+                    0.0
+                };
+                assert!(
+                    far <= f64::from(kind.flat_half()) + beyond + 1e-3,
+                    "{kind:?}: {} reaches {far:.1} out",
+                    model.file
+                );
+                models.entry(kind).or_default().insert(model.file);
+                colourways
+                    .entry(kind)
+                    .or_default()
+                    .insert(b.prefab - model.first);
+            }
+        }
+        for kind in District::ALL {
+            let seen = models.get(&kind).map_or(0, HashSet::len);
+            assert!(seen >= 8, "{kind:?} drew only {seen} models");
+            let schemes = colourways.get(&kind).map_or(0, HashSet::len);
+            let all = if kind == District::Suburbs || kind == District::Industrial {
+                4
+            } else {
+                3
+            };
+            assert_eq!(schemes, all, "{kind:?} in every colourway");
+        }
     }
 
     /// The furthest slot the stream has spawned buildings for.
@@ -6283,9 +6509,11 @@ mod tests {
             }
             awaiting.retain(|far| far.slot > edge);
 
-            // The band's buildings in the next lot to stream, at full height.
+            // The band's buildings in the next lot with any to stream (the
+            // next plot's first lot), at full height.
             let band = game.far_city(h.scene().config());
-            awaiting.extend(band.iter().filter(|far| far.slot == edge + 1));
+            let next = band.first().map(|far| far.slot);
+            awaiting.extend(band.iter().filter(|far| Some(far.slot) == next));
         }
         assert!(rebases > 0, "the drive crossed a floating-origin rebase");
         assert!(
@@ -6366,25 +6594,34 @@ mod tests {
         let interval = f64::from(config.spawn_interval);
         let ahead = |far: &FarBuilding| (far.slot as f64 * interval - game.s) as f32;
 
-        // It starts at the slot after the streamed edge, with no slot both
-        // streamed and in the band, and reaches out to its reach.
-        assert_eq!(band.first().map(|far| far.slot), Some(edge + 1));
-        assert!(band.iter().all(|far| far.slot > edge));
+        // It starts at the first lot not yet streamed (or the first plot
+        // past it), with no slot both streamed and in the band, and reaches
+        // out to its reach, within a plot of it.
+        let plot = 3.0 * config.spawn_interval;
+        assert!(band
+            .iter()
+            .all(|far| far.slot > edge && far.slot >= game.next_lot));
+        let first = band.first().map(|far| far.slot).expect("a band");
+        assert!(first < game.next_lot + 3, "from the streamed edge: {first}");
         let furthest = band.iter().map(ahead).fold(0.0, f32::max);
         assert!(furthest <= config::FAR_CITY_AHEAD);
-        assert!(furthest > config::FAR_CITY_AHEAD - 2.0 * config.spawn_interval);
+        assert!(furthest > config::FAR_CITY_AHEAD - plot - config.spawn_interval);
 
-        // Full height near the edge; lower and lower over the last stretch.
+        // Full height near the edge; lower and lower over the last stretch
+        // (a building's rise its height against its width, which a building
+        // drawn smaller to fit its plot keeps).
+        let risen =
+            |far: &FarBuilding| far.building.transform.scale.y / far.building.transform.scale.x;
         for pair in band.windows(2) {
-            assert!(pair[1].building.transform.scale.y <= pair[0].building.transform.scale.y);
+            assert!(risen(&pair[1]) <= risen(&pair[0]) + 1e-6);
         }
         for far in &band {
-            let height = far.building.transform.scale.y;
+            let height = risen(far);
             if ahead(far) < config::FAR_CITY_AHEAD - config::FAR_CITY_RISE {
-                assert_eq!(height, 1.0, "full height at {}", ahead(far));
+                assert!((height - 1.0).abs() < 1e-6, "full height at {}", ahead(far));
             }
         }
-        let last = band.last().expect("a band").building.transform.scale.y;
+        let last = risen(band.last().expect("a band"));
         assert!(
             last < 0.1,
             "the furthest buildings have barely risen: {last}"
@@ -7094,18 +7331,18 @@ mod tests {
                         (across - want).abs() < 0.05,
                         "a wall {across} out, not {want}"
                     );
+                    // The front row of the plot beside it comes in by the lane
+                    // too.
                     let lot = (s / interval).round() as i64;
-                    let building = roadside_building(lot, 1, &game.road, interval as f32)
-                        .expect("a building beside the wall");
-                    let (_, b) = game
-                        .road
-                        .locate(game.road.plane(building.transform.position), s);
-                    assert!(
-                        b < f64::from(
-                            config::BUILDING_SIDE_X + config::BUILDING_SIDE_JITTER
-                                - config::LANE_WIDTH
-                        ) + 0.05
-                    );
+                    let nearest = (lot - 2..=lot)
+                        .flat_map(|l| roadside(l, 1, &game.road, interval as f32, &game.city))
+                        .map(|b| near_face(&game, &b, s))
+                        .fold(f64::INFINITY, f64::min);
+                    if nearest.is_finite() {
+                        let most = config::CITY_FRONT_NEAR + config::CITY_JITTER + 1.0
+                            - config::LANE_WIDTH;
+                        assert!(nearest < f64::from(most) + 0.05, "{nearest} out");
+                    }
                 }
             }
             for (_, (t, _)) in h
@@ -8709,41 +8946,34 @@ mod tests {
                 );
             }
 
-            // Buildings: square across the road from their lot's middle, out at
-            // the roadside, facing the road.
-            for (_, (t, slot)) in h
+            // Buildings: where the city places them on their lot's road
+            // ([`roadside`]), square across the road from where they stand,
+            // facing it, clear of the deck.
+            for (_, (t, slot, _)) in h
                 .world()
-                .query::<(&TransformComponent, &StreamSlot)>()
+                .query::<(&TransformComponent, &StreamSlot, &BuildingVariant)>()
                 .iter()
             {
-                let pose = game.road.pose(slot.0 as f64 * interval);
-                let off = game.road.plane(t.transform.position) - pose.at;
-                let along = DVec2::new(pose.theta.sin(), pose.theta.cos());
-                assert!(off.dot(along).abs() < 1e-3, "a building stands off its lot");
-                let across = off.dot(pose.right());
-                // In by a lane along a stretch of two lanes on its side.
-                let side = if across < 0.0 {
-                    crate::road::Side::Left
-                } else {
-                    crate::road::Side::Right
-                };
-                let nearer =
-                    if lanes::narrow_side(&game.road, slot.0 as f64 * interval) == Some(side) {
-                        config::LANE_WIDTH
-                    } else {
-                        0.0
-                    };
-                let across = across.abs();
-                let (near, far) = (
-                    f64::from(config::BUILDING_SIDE_X - nearer),
-                    f64::from(config::BUILDING_SIDE_X - nearer + config::BUILDING_SIDE_JITTER),
+                let placed = (0..2u64)
+                    .flat_map(|side| {
+                        roadside(slot.0, side, &game.road, interval as f32, &game.city)
+                    })
+                    .find(|b| (b.transform.position - t.transform.position).length() < 1e-3);
+                let placed = placed.expect("a building stands where the city places it");
+                let (s, across) = game.road.locate(
+                    game.road.plane(t.transform.position),
+                    slot.0 as f64 * interval,
+                );
+                let facing = turn_between(yaw(t.transform.rotation), game.road.heading(s)).abs();
+                assert!(
+                    (facing - std::f64::consts::FRAC_PI_2).abs() < 1e-3,
+                    "a building faces the road"
                 );
                 assert!(
-                    (near - 1e-3..=far + 1e-3).contains(&across),
-                    "a building stands {across:.2} from the road"
+                    across.abs() > 7.0,
+                    "a building stands clear of the deck: {across}"
                 );
-                let facing = turn_between(yaw(t.transform.rotation), pose.theta).abs();
-                assert!((facing - std::f64::consts::FRAC_PI_2).abs() < 1e-4);
+                assert!((placed.transform.rotation.dot(t.transform.rotation)).abs() > 1.0 - 1e-5);
             }
         }
         println!(

@@ -6,7 +6,8 @@ An endless freeway runner on [Stick Shift Engine](https://github.com/parsabee/St
 
 ![Offramp](docs/images/offramp.gif)
 
-You drive a car forward down a three-lane elevated freeway through a city. The road
+You drive a car forward down a three-lane elevated freeway through a city: downtown
+towers, blocks of shops and flats, suburbs and factories, in Pacific Northwest woods. The road
 curves left and right, gently at first and sharper the longer you drive. The traffic drives too, slower than you, so you keep catching up
 with it; steer around it. The road, the traffic, the roadside buildings, the
 guardrails, the streetlights and the terrain are all **streamed** as you go, so the
@@ -477,6 +478,37 @@ again. The `--smoke` oracle keeps to one fixed road.
 The names `--ramp` took before (`2-left`, `2-right`, `2w-two-way`, `2w-one-way`, `1-right`,
 `1-left`) still work.
 
+## The city
+
+The road runs through one district after another, each 700 to 1300 long, half a minute or
+so of driving. They come in shuffled rounds of four, every one before any comes round again,
+and a run starts in the city. Each is built from its own kit of Kenney's City Kit family,
+the same family as the walls and the exit signs:
+
+| District | Its buildings | Its ground |
+| --- | --- | --- |
+| **Downtown** | Tall offices and glass towers along the road, a row of skyscrapers behind them | grey concrete |
+| **City** | Shops, offices and flats of every height, now and then a tower, a row behind | dark green |
+| **Suburbs** | Houses and their gardens, two rows deep, street trees along the road | lawn green |
+| **Industrial** | Factories and warehouses, their yards between them (gas tanks, chimneys, a water tower, a stack of shipping containers), the biggest works behind | grey yard |
+
+- **Colourways.** Each building comes in its kit's colourways as well as its own colours
+  (the commercial kit's two, the suburban and industrial kits' three), so a street seldom
+  repeats.
+- **Plots.** Buildings stand on plots of two lots along the road (three in the industrial
+  district), each set back by its own amount, so a row is never a wall. A building too
+  wide for its plot is drawn smaller to fit.
+- **Overpasses.** On the freeway you look down from the deck over the rooftops, the
+  suburbs' gardens and the factories' yards; on the ground the walls stand between the road
+  and the plots.
+- **Between districts** the ground's colour and the width of the level valley floor blend
+  from one to the next over 60 either side, and an interchange's open ground is a wood
+  whatever district it is in.
+- **At night** the glass of every building glows, three in four of them lit: the glass is
+  found in each kit's colour map by its colour, so the windows are the model's own.
+
+The districts follow from the road's seed, so `--seed N` drives the same city again.
+
 ## Code layout
 
 One line per module in [`src/`](src), and what it owns:
@@ -485,14 +517,14 @@ One line per module in [`src/`](src), and what it owns:
 | --- | --- |
 | [`main.rs`](src/main.rs) | The binary: CLI parsing, the windowed entry (builds the Metal backend and injects it via a factory), and the `--smoke` oracle. |
 | [`asset_root.rs`](src/asset_root.rs) | Finds the `assets/` directory once at startup (`$OFFRAMP_ASSETS`, an installed `share/offramp/assets`, or the checkout) and joins asset names onto it. |
-| [`config.rs`](src/config.rs) | Every tuning constant, grouped by area — lanes/speed/camera, the road's curves, car physics, car fit, asset file names, buildings, guardrail, terrain, the far city band, HUD, the six times of day, night lights, audio mix. No logic. |
+| [`config.rs`](src/config.rs) | Every tuning constant, grouped by area — lanes/speed/camera, the road's curves, car physics, car fit, asset file names, the city's kits, models and districts, guardrail, terrain, the far city band, HUD, the six times of day, night lights, audio mix. No logic. |
 | [`rng.rs`](src/rng.rs) | Deterministic randomness: the seeded SplitMix64 lane PRNG, and the independent per-lot hash that picks cosmetic variants (each traffic car's model and colour, and which buildings light their windows) without perturbing it. |
 | [`road.rs`](src/road.rs) | The road's centreline: straights and curves that ease in and out (spirals into and out of each arc), laid ahead from the seed as the session goes and growing sharper over its first ten minutes of driving, never tighter than the car can take at top speed. Every position on the road goes through it. It also lays the interchanges (what crosses, on which side), and when the player takes a ramp it re-lays itself along it, onto the other level, two-way or one-way. |
 | [`lanes.rs`](src/lanes.rs) | The lane plan through interchanges: the ramps' shape (a right-angle turn that drops or climbs a level), which lanes are open, exit-only or joinable, the deck's edges, the guardrails and the faces that stop a car, where a ramp's lane carries a car off the road, and taking an exit. |
 | [`assets.rs`](src/assets.rs) | glTF import through `stickshift-assets` (load once, share by handle), the fit transforms that place a model on the road, which parts glow after dark and which are clear-coated (by material name), each painted car's bodywork in each of its colours, a model in other colours by swapping two cells of its colour atlas (the rival), the corner lamps a blinker flashes, where a car's headlamps are and how big its footprint is, and the vertex-layout helpers. |
 | [`scenery.rs`](src/scenery.rs) | Procedural geometry: the streetlight, built once in `init`, and per stretch of road as it streams in, bent along the road's curve, the road deck and its painted lines, the guardrails, a two-way road's median and other carriageway, the hill terrain and the flat ground, at each interchange the crossing road (on the ground, or on a deck with piers) and the ramps, and the arrow on an exit sign's panel, packed as raw vertex bytes. |
 | [`components.rs`](src/components.rs) | The game-side ECS components (`Obstacle`, `TrafficVariant`, `CarPaint`, `Cop`, `Rival`, `Chasing`, `Harmless`, `BuildingVariant`, `WindowLight`, `StreamSlot`, `RoadTag`, `GuardrailTag`, `LotMesh`, `StreetlightTag`) and the `PlacedModel` enum (a traffic car's placement carries its colour, blinker and brake lights). These name game concepts, which is why they live here and not in `stickshift-ecs`. |
-| [`city.rs`](src/city.rs) | The roadside city: where each lot of road has its buildings, along the road's curve (one pure function the stream and the band share), and the **far city band** that draws the buildings of the lots beyond the streaming edge, real models at their real placements, out to 450 along the road, rising out of the ground at its far end, so a building never pops into view. |
+| [`city.rs`](src/city.rs) | The roadside city: its districts (downtown, the city, the suburbs, the industrial district) laid along the road from its seed, each district's plots and rows, where each lot of road has its buildings, yard props and street trees, along the road's curve (one pure function the stream and the band share), and the **far city band** that draws the buildings of the lots beyond the streaming edge, real models at their real placements, out to 450 along the road, rising out of the ground at its far end, so a building never pops into view. |
 | [`daytime.rs`](src/daytime.rs) | The time of day: the six phases, the blend between two looks (the sun along its arc, or a fade through darkness between sun and moon), and the driving-time clock. |
 | [`exit_signs.rs`](src/exit_signs.rs) | The exit signs: Kenney's highway gantry over the road where each exit's lane becomes exit-only (and its mirror over a two-way road's other carriageway), read off the road's crossings each frame out to 450 ahead like the far city, one panel over the exit's side (the sign mirrored for an exit on the left) and on it an arrow (built in `scenery.rs`) slanting off toward the exit. |
 | [`forest.rs`](src/forest.rs) | The woods on the interchanges' open ground: Kenney's Nature Kit loaded once and recoloured, a grid of places each with room enough from every road, ramp and crossing road for its layer (tall trees well back, young trees and undergrowth at the edge), baked into the terrain chunk it stands in with a dark forest floor under it. |
@@ -560,7 +592,9 @@ font's full licence text is committed alongside it as `assets/font-OFL.txt`.
 | Asset | Source | Licence |
 | --- | --- | --- |
 | `sports_car.glb` (player, and recoloured, the rival), `car.glb`, `car2.glb`, `police_car.glb`, `suv.glb`, `sports_car2.glb`, `taxi.glb` (traffic) | **Quaternius** car models ([Realistic Car Pack](https://quaternius.itch.io/lowpoly-cars)) | CC0 1.0 — public domain, no attribution required |
-| `skyscraper_a.glb`, `skyscraper_b.glb`, `large_a.glb`, `large_b.glb`, `large_c.glb`, `small_a.glb`, `small_b.glb`, `low_a.glb` | **Kenney** City Kit | CC0 1.0 — public domain, no attribution required |
+| `city/commercial/*.glb` (downtown and the city: `building-a`–`n`, `building-skyscraper-a`–`e`, and the colour maps `colormap`, `colourway-a` and `-b`) | **Kenney** City Kit (Commercial) 2.1 ([kenney.nl](https://kenney.nl/assets/city-kit-commercial)), its colour maps on quads, each model with a 1-pixel placeholder in their place | CC0 1.0 — public domain, no attribution required |
+| `city/suburban/*.glb` (the suburbs: `building-type-a`–`u`, `tree-large`, `tree-small`, and the colour maps `colormap`, `colourway-a`–`c`) | **Kenney** City Kit (Suburban) 2.0 ([kenney.nl](https://kenney.nl/assets/city-kit-suburban)), the same | CC0 1.0 — public domain, no attribution required |
+| `city/industrial/*.glb` (the industrial district: `building-a`–`t`, `chimney-large`, `chimney-medium`, `detail-tank`, `detail-tank-large`, `water-tower`, `shipping-container-a`–`c`, and the colour maps `colormap`, `colourway-a`–`c`) | **Kenney** City Kit (Industrial) 2.0 ([kenney.nl](https://kenney.nl/assets/city-kit-industrial)), the same | CC0 1.0 — public domain, no attribution required |
 | `wall.glb` (the walls along the road on the ground) | **Kenney** City Kit (Suburban) 2.0, its `fence` model, with its colour map turned grey and embedded ([kenney.nl](https://kenney.nl/assets/city-kit-suburban)) | CC0 1.0 — public domain, no attribution required |
 | `sign_highway.glb` (the exit signs over the road) | **Kenney** City Kit (Roads) 2.2, its `sign-highway` model, its left panel taken off and its colour map embedded ([kenney.nl](https://kenney.nl/assets/city-kit-roads)) | CC0 1.0 — public domain, no attribution required |
 | `forest/*.glb` (the woods on the interchanges' open ground: `tree_pineTallA`–`D`, `tree_pineSmallC`, `plant_bush`, `plant_bushLarge`, `plant_flatTall`, `plant_flatShort`, `log_large`, `stump_old`, `rock_largeA`) | **Kenney** Nature Kit 2.1 ([kenney.nl](https://kenney.nl/assets/nature-kit)), recoloured in code to a northwest wood's | CC0 1.0 — public domain, no attribution required |

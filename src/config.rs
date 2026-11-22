@@ -805,23 +805,260 @@ pub(crate) const TRAFFIC_CAR_PAINTS: [Option<Paint>; 6] = [
     None,
 ];
 
-/// The committed roadside **building** prefabs (CC0 Kenney City Kit, public
-/// domain), imported at startup. Order matches [`BUILDING_WEIGHTS`].
-pub(crate) const BUILDING_ASSETS: [&str; 8] = [
-    "skyscraper_a.glb",
-    "skyscraper_b.glb",
-    "large_a.glb",
-    "large_b.glb",
-    "large_c.glb",
-    "small_a.glb",
-    "small_b.glb",
-    "low_a.glb",
+// ---------------------------------------------------------------------------
+// The city: its districts of Kenney City Kit models (see `city.rs`)
+// ---------------------------------------------------------------------------
+
+/// World units to one unit of the City Kit models. Every kit is drawn at the
+/// same scale, so a house is house-sized beside a factory or a tower, and the
+/// elevated road (10 up) looks down on a suburb's rooftops.
+pub(crate) const CITY_KIT_SCALE: f32 = 6.4;
+
+/// A kit of Kenney's City Kit family, under `assets/city/`: its folder, its
+/// colour map, and the colourways it ships besides, each a colour map on a
+/// quad (`colormap.glb`, `colourway-*.glb`). Its models carry a 1-pixel
+/// placeholder in place of the colour map, which is loaded once for them all.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct CityKit {
+    /// Its folder, under the assets folder.
+    pub(crate) dir: &'static str,
+    /// Its extra colourways' files, in its folder.
+    pub(crate) colourways: &'static [&'static str],
+}
+
+/// The file of each City Kit's own colour map, in its folder.
+pub(crate) const CITY_COLOUR_MAP: &str = "colormap.glb";
+
+/// City Kit (Commercial) 2.1: shops, offices and towers.
+pub(crate) const COMMERCIAL: CityKit = CityKit {
+    dir: "city/commercial",
+    colourways: &["colourway-a.glb", "colourway-b.glb"],
+};
+/// City Kit (Suburban) 2.0: houses, and their trees.
+pub(crate) const SUBURBAN: CityKit = CityKit {
+    dir: "city/suburban",
+    colourways: &["colourway-a.glb", "colourway-b.glb", "colourway-c.glb"],
+};
+/// City Kit (Industrial) 2.0: factories and warehouses, and their yards'
+/// chimneys, tanks, water towers and containers.
+pub(crate) const INDUSTRIAL: CityKit = CityKit {
+    dir: "city/industrial",
+    colourways: &["colourway-a.glb", "colourway-b.glb", "colourway-c.glb"],
+};
+
+/// What one of the city's models is: a building, whose windows light at
+/// night, or a prop of a yard or a street, drawn this many times its kit's
+/// scale.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum CityRole {
+    /// A building: its glass (the colour map's light blue) glows at night.
+    Building,
+    /// A prop, scaled by this against [`CITY_KIT_SCALE`].
+    Prop(f32),
+}
+
+/// Every model the city loads: its kit, its file in the kit's folder, and
+/// what it is. Each is loaded in each of its kit's colourways.
+pub(crate) const CITY_MODELS: &[(&CityKit, &str, CityRole)] = &[
+    (&COMMERCIAL, "building-a.glb", CityRole::Building),
+    (&COMMERCIAL, "building-b.glb", CityRole::Building),
+    (&COMMERCIAL, "building-c.glb", CityRole::Building),
+    (&COMMERCIAL, "building-d.glb", CityRole::Building),
+    (&COMMERCIAL, "building-e.glb", CityRole::Building),
+    (&COMMERCIAL, "building-f.glb", CityRole::Building),
+    (&COMMERCIAL, "building-g.glb", CityRole::Building),
+    (&COMMERCIAL, "building-h.glb", CityRole::Building),
+    (&COMMERCIAL, "building-i.glb", CityRole::Building),
+    (&COMMERCIAL, "building-j.glb", CityRole::Building),
+    (&COMMERCIAL, "building-k.glb", CityRole::Building),
+    (&COMMERCIAL, "building-l.glb", CityRole::Building),
+    (&COMMERCIAL, "building-m.glb", CityRole::Building),
+    (&COMMERCIAL, "building-n.glb", CityRole::Building),
+    (&COMMERCIAL, "building-skyscraper-a.glb", CityRole::Building),
+    (&COMMERCIAL, "building-skyscraper-b.glb", CityRole::Building),
+    (&COMMERCIAL, "building-skyscraper-c.glb", CityRole::Building),
+    (&COMMERCIAL, "building-skyscraper-d.glb", CityRole::Building),
+    (&COMMERCIAL, "building-skyscraper-e.glb", CityRole::Building),
+    (&SUBURBAN, "building-type-a.glb", CityRole::Building),
+    (&SUBURBAN, "building-type-b.glb", CityRole::Building),
+    (&SUBURBAN, "building-type-c.glb", CityRole::Building),
+    (&SUBURBAN, "building-type-d.glb", CityRole::Building),
+    (&SUBURBAN, "building-type-e.glb", CityRole::Building),
+    (&SUBURBAN, "building-type-f.glb", CityRole::Building),
+    (&SUBURBAN, "building-type-g.glb", CityRole::Building),
+    (&SUBURBAN, "building-type-h.glb", CityRole::Building),
+    (&SUBURBAN, "building-type-i.glb", CityRole::Building),
+    (&SUBURBAN, "building-type-j.glb", CityRole::Building),
+    (&SUBURBAN, "building-type-k.glb", CityRole::Building),
+    (&SUBURBAN, "building-type-l.glb", CityRole::Building),
+    (&SUBURBAN, "building-type-m.glb", CityRole::Building),
+    (&SUBURBAN, "building-type-n.glb", CityRole::Building),
+    (&SUBURBAN, "building-type-o.glb", CityRole::Building),
+    (&SUBURBAN, "building-type-p.glb", CityRole::Building),
+    (&SUBURBAN, "building-type-q.glb", CityRole::Building),
+    (&SUBURBAN, "building-type-r.glb", CityRole::Building),
+    (&SUBURBAN, "building-type-s.glb", CityRole::Building),
+    (&SUBURBAN, "building-type-t.glb", CityRole::Building),
+    (&SUBURBAN, "building-type-u.glb", CityRole::Building),
+    (&SUBURBAN, "tree-large.glb", CityRole::Prop(1.6)),
+    (&SUBURBAN, "tree-small.glb", CityRole::Prop(1.6)),
+    (&INDUSTRIAL, "building-a.glb", CityRole::Building),
+    (&INDUSTRIAL, "building-b.glb", CityRole::Building),
+    (&INDUSTRIAL, "building-c.glb", CityRole::Building),
+    (&INDUSTRIAL, "building-d.glb", CityRole::Building),
+    (&INDUSTRIAL, "building-e.glb", CityRole::Building),
+    (&INDUSTRIAL, "building-f.glb", CityRole::Building),
+    (&INDUSTRIAL, "building-g.glb", CityRole::Building),
+    (&INDUSTRIAL, "building-h.glb", CityRole::Building),
+    (&INDUSTRIAL, "building-i.glb", CityRole::Building),
+    (&INDUSTRIAL, "building-j.glb", CityRole::Building),
+    (&INDUSTRIAL, "building-k.glb", CityRole::Building),
+    (&INDUSTRIAL, "building-l.glb", CityRole::Building),
+    (&INDUSTRIAL, "building-m.glb", CityRole::Building),
+    (&INDUSTRIAL, "building-n.glb", CityRole::Building),
+    (&INDUSTRIAL, "building-o.glb", CityRole::Building),
+    (&INDUSTRIAL, "building-p.glb", CityRole::Building),
+    (&INDUSTRIAL, "building-q.glb", CityRole::Building),
+    (&INDUSTRIAL, "building-r.glb", CityRole::Building),
+    (&INDUSTRIAL, "building-s.glb", CityRole::Building),
+    (&INDUSTRIAL, "building-t.glb", CityRole::Building),
+    (&INDUSTRIAL, "chimney-large.glb", CityRole::Prop(1.0)),
+    (&INDUSTRIAL, "chimney-medium.glb", CityRole::Prop(1.0)),
+    (&INDUSTRIAL, "detail-tank-large.glb", CityRole::Prop(1.0)),
+    (&INDUSTRIAL, "detail-tank.glb", CityRole::Prop(1.0)),
+    (&INDUSTRIAL, "water-tower.glb", CityRole::Prop(1.0)),
+    (&INDUSTRIAL, "shipping-container-a.glb", CityRole::Prop(1.0)),
+    (&INDUSTRIAL, "shipping-container-b.glb", CityRole::Prop(1.0)),
+    (&INDUSTRIAL, "shipping-container-c.glb", CityRole::Prop(1.0)),
 ];
 
-/// Spawn weights per prefab (out of 100), parallel to [`BUILDING_ASSETS`]:
-/// skyscrapers rare (8% total), large/mid common (~55%), small/low the rest
-/// (~37%). Tunes how the streamed city reads.
-pub(crate) const BUILDING_WEIGHTS: [u32; 8] = [4, 4, 18, 18, 19, 12, 12, 13];
+/// A choice of the city's models, each by its kit and file, and how often it
+/// is picked against the rest.
+pub(crate) type CityPicks = &'static [(&'static CityKit, &'static str, u32)];
+
+/// Downtown's front row: its tall offices and towers.
+pub(crate) const DOWNTOWN_FRONT: CityPicks = &[
+    (&COMMERCIAL, "building-i.glb", 2),
+    (&COMMERCIAL, "building-j.glb", 2),
+    (&COMMERCIAL, "building-l.glb", 3),
+    (&COMMERCIAL, "building-m.glb", 3),
+    (&COMMERCIAL, "building-n.glb", 2),
+    (&COMMERCIAL, "building-skyscraper-a.glb", 3),
+    (&COMMERCIAL, "building-skyscraper-c.glb", 3),
+    (&COMMERCIAL, "building-skyscraper-e.glb", 3),
+];
+/// Downtown's back row: its towers.
+pub(crate) const DOWNTOWN_BACK: CityPicks = &[
+    (&COMMERCIAL, "building-skyscraper-a.glb", 2),
+    (&COMMERCIAL, "building-skyscraper-b.glb", 3),
+    (&COMMERCIAL, "building-skyscraper-c.glb", 3),
+    (&COMMERCIAL, "building-skyscraper-d.glb", 3),
+    (&COMMERCIAL, "building-skyscraper-e.glb", 3),
+    (&COMMERCIAL, "building-m.glb", 2),
+];
+/// The city's rows: shops, offices and flats, and now and then a tower.
+pub(crate) const CITY_BLOCKS: CityPicks = &[
+    (&COMMERCIAL, "building-a.glb", 3),
+    (&COMMERCIAL, "building-b.glb", 3),
+    (&COMMERCIAL, "building-c.glb", 3),
+    (&COMMERCIAL, "building-d.glb", 3),
+    (&COMMERCIAL, "building-e.glb", 3),
+    (&COMMERCIAL, "building-f.glb", 3),
+    (&COMMERCIAL, "building-g.glb", 3),
+    (&COMMERCIAL, "building-h.glb", 3),
+    (&COMMERCIAL, "building-i.glb", 3),
+    (&COMMERCIAL, "building-j.glb", 2),
+    (&COMMERCIAL, "building-k.glb", 3),
+    (&COMMERCIAL, "building-l.glb", 2),
+    (&COMMERCIAL, "building-m.glb", 1),
+    (&COMMERCIAL, "building-n.glb", 2),
+    (&COMMERCIAL, "building-skyscraper-a.glb", 1),
+];
+/// The suburbs' houses, each as likely as the next.
+pub(crate) const SUBURB_HOUSES: CityPicks = &[
+    (&SUBURBAN, "building-type-a.glb", 1),
+    (&SUBURBAN, "building-type-b.glb", 1),
+    (&SUBURBAN, "building-type-c.glb", 1),
+    (&SUBURBAN, "building-type-d.glb", 1),
+    (&SUBURBAN, "building-type-e.glb", 1),
+    (&SUBURBAN, "building-type-f.glb", 1),
+    (&SUBURBAN, "building-type-g.glb", 1),
+    (&SUBURBAN, "building-type-h.glb", 1),
+    (&SUBURBAN, "building-type-i.glb", 1),
+    (&SUBURBAN, "building-type-j.glb", 1),
+    (&SUBURBAN, "building-type-k.glb", 1),
+    (&SUBURBAN, "building-type-l.glb", 1),
+    (&SUBURBAN, "building-type-m.glb", 1),
+    (&SUBURBAN, "building-type-n.glb", 1),
+    (&SUBURBAN, "building-type-o.glb", 1),
+    (&SUBURBAN, "building-type-p.glb", 1),
+    (&SUBURBAN, "building-type-q.glb", 1),
+    (&SUBURBAN, "building-type-r.glb", 1),
+    (&SUBURBAN, "building-type-s.glb", 1),
+    (&SUBURBAN, "building-type-t.glb", 1),
+    (&SUBURBAN, "building-type-u.glb", 1),
+];
+/// The suburbs' street trees.
+pub(crate) const SUBURB_TREES: CityPicks = &[
+    (&SUBURBAN, "tree-large.glb", 2),
+    (&SUBURBAN, "tree-small.glb", 1),
+];
+/// The industrial district's front row: every factory and warehouse.
+pub(crate) const INDUSTRY_FRONT: CityPicks = &[
+    (&INDUSTRIAL, "building-a.glb", 1),
+    (&INDUSTRIAL, "building-b.glb", 1),
+    (&INDUSTRIAL, "building-c.glb", 1),
+    (&INDUSTRIAL, "building-d.glb", 1),
+    (&INDUSTRIAL, "building-e.glb", 1),
+    (&INDUSTRIAL, "building-f.glb", 1),
+    (&INDUSTRIAL, "building-g.glb", 1),
+    (&INDUSTRIAL, "building-h.glb", 1),
+    (&INDUSTRIAL, "building-i.glb", 1),
+    (&INDUSTRIAL, "building-j.glb", 1),
+    (&INDUSTRIAL, "building-k.glb", 1),
+    (&INDUSTRIAL, "building-l.glb", 1),
+    (&INDUSTRIAL, "building-m.glb", 1),
+    (&INDUSTRIAL, "building-n.glb", 1),
+    (&INDUSTRIAL, "building-o.glb", 1),
+    (&INDUSTRIAL, "building-p.glb", 1),
+    (&INDUSTRIAL, "building-q.glb", 1),
+    (&INDUSTRIAL, "building-r.glb", 1),
+    (&INDUSTRIAL, "building-s.glb", 1),
+    (&INDUSTRIAL, "building-t.glb", 1),
+];
+/// Its back row: its biggest works.
+pub(crate) const INDUSTRY_BACK: CityPicks = &[
+    (&INDUSTRIAL, "building-a.glb", 1),
+    (&INDUSTRIAL, "building-b.glb", 1),
+    (&INDUSTRIAL, "building-c.glb", 1),
+    (&INDUSTRIAL, "building-e.glb", 1),
+    (&INDUSTRIAL, "building-f.glb", 1),
+    (&INDUSTRIAL, "building-l.glb", 1),
+    (&INDUSTRIAL, "building-m.glb", 1),
+    (&INDUSTRIAL, "building-q.glb", 1),
+    (&INDUSTRIAL, "building-r.glb", 1),
+];
+
+/// How long a district runs along the road, at least and at most, in world
+/// units: half a minute or so of driving at a typical speed.
+pub(crate) const DISTRICT_LENGTH: (f32, f32) = (700.0, 1300.0);
+/// Over this far either side of where one district gives way to the next, the
+/// ground's colour and the valley's width blend from one to the other.
+pub(crate) const DISTRICT_BLEND: f32 = 60.0;
+/// How far a building's near face stands from the road's centreline, at least,
+/// in the front row: the deck is under 7 to its edge, and a street tree stands
+/// in front of the row clear of it...
+pub(crate) const CITY_FRONT_NEAR: f32 = 10.0;
+/// ...give or take this much more, picked per building, so a row is not a wall.
+pub(crate) const CITY_JITTER: f32 = 2.0;
+/// Room left between neighbouring buildings along the road, at least: a
+/// building wider than its plot less this is drawn smaller to fit.
+pub(crate) const CITY_PLOT_GAP: f32 = 1.5;
+/// The light-blue texels of a City Kit colour map are glass: blue over red by
+/// more than this...
+pub(crate) const GLASS_BLUE_OVER_RED: i32 = 45;
+/// ...and blue above this, out of 255.
+pub(crate) const GLASS_BLUE_MIN: u8 = 140;
 
 /// The committed asphalt road-tile glTF, imported at startup: a flat
 /// textured quad carrying the tiling UVs plus an embedded asphalt base-color PNG.
@@ -869,18 +1106,14 @@ pub(crate) const SIREN_ASSET: &str = "siren.wav";
 // Buildings
 // ---------------------------------------------------------------------------
 
-/// Target horizontal footprint (world units) each building is fit to; the model's
-/// height scales with it, so tall prefabs stay tall and short ones short.
-pub(crate) const BUILDING_FOOTPRINT: f32 = 8.0;
+/// The furthest one of the city's plots runs along the road, past the lot
+/// whose entities draw it (see [`crate::city`]): the industrial district's
+/// three lots. The far band reaches on past its last lot by this much, and the
+/// ground past a ramp taken is kept clear this much further.
+pub(crate) const BUILDING_FOOTPRINT: f32 = 18.0;
 /// World `Y` of the ground plane the buildings' bases rest on — well below the road
 /// surface (`≈ -0.3`), so the road reads as an elevated freeway above the city.
 pub(crate) const GROUND_Y: f32 = -10.0;
-/// Lateral offset (from center, `x = 0`) of the building row on each side of the
-/// road. Beyond the road's outer edge (`±6`).
-pub(crate) const BUILDING_SIDE_X: f32 = 11.0;
-/// Per-lot lateral jitter added to [`BUILDING_SIDE_X`] so the rows aren't a flat
-/// wall.
-pub(crate) const BUILDING_SIDE_JITTER: f32 = 4.0;
 
 // ---------------------------------------------------------------------------
 // Walls (the road on the ground)
@@ -1860,15 +2093,15 @@ pub(crate) const CLEARCOAT_MATERIALS: [(&str, f32); 5] = [
 /// their lamps `Headlights` and `TailLights` (the sports car's rear lamp is
 /// `BrakeLight`), and the police car its roof bar's blue and white lamps
 /// `BlueLights` and `WhiteLights` (its red one shares the tail lights'
-/// material, and is told apart by where it is: [`crate::assets::load_model`]);
-/// the Kenney buildings name their glass `window`.
-pub(crate) const GLOW_MATERIALS: [(&str, Glow); 6] = [
+/// material, and is told apart by where it is: [`crate::assets::load_model`]).
+/// The City Kit's models have one material each, so their glass is found by
+/// its colour instead ([`crate::assets::is_glass`]).
+pub(crate) const GLOW_MATERIALS: [(&str, Glow); 5] = [
     ("Headlights", Glow::Headlamp),
     ("TailLights", Glow::TailLight),
     ("BrakeLight", Glow::TailLight),
     ("BlueLights", Glow::Beacon(Beacon::Blue)),
     ("WhiteLights", Glow::Beacon(Beacon::White)),
-    ("window", Glow::Window),
 ];
 
 /// Emissive colour of a car's headlamps. Well over `1.0`, so after the tonemap

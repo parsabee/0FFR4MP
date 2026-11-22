@@ -1788,9 +1788,16 @@ pub(crate) fn streetlight_geometry() -> (Geometry, Geometry) {
 /// ground), then rising into rolling hills that crest near [`HILL_CREST`] at the
 /// sheet's edges.
 pub(crate) fn terrain_height(x: f32) -> f32 {
+    terrain_height_beyond(x, TERRAIN_FLAT_HALF)
+}
+
+/// [`terrain_height`], its valley floor flat out to `flat_half` either side:
+/// a district's ([`crate::city::Districts::flat_half`]), out past its back
+/// row. The hills climb from there to the same crest at the sheet's edge.
+pub(crate) fn terrain_height_beyond(x: f32, flat_half: f32) -> f32 {
     let ax = x.abs();
-    let span = (TERRAIN_W * 0.5 - TERRAIN_FLAT_HALF).max(f32::EPSILON);
-    let t = ((ax - TERRAIN_FLAT_HALF).max(0.0) / span).clamp(0.0, 1.0);
+    let span = (TERRAIN_W * 0.5 - flat_half).max(f32::EPSILON);
+    let t = ((ax - flat_half).max(0.0) / span).clamp(0.0, 1.0);
     // Ease in so the ground leaves the valley floor gently, then climbs.
     let climb = t.powf(1.4) * (HILL_CREST - GROUND_Y);
     // Rolling variation, faded in with the climb so the valley floor stays level.
@@ -1827,7 +1834,6 @@ pub(crate) fn terrain_geometry_under(
     lot: Lot<'_>,
     cover: &dyn Fn(f64, f32) -> f32,
 ) -> (Vec<u8>, Vec<u32>) {
-    let valley_color = VALLEY_COLOR;
     let hill_color = [0.36, 0.42, 0.33];
 
     let mut bytes: Vec<u8> = Vec::new();
@@ -1849,6 +1855,9 @@ pub(crate) fn terrain_geometry_under(
     let back = lot.centre - 0.5 * lot.length;
     for r in 0..=rows {
         let s = back + lot.length * f64::from(r) / f64::from(rows);
+        // The district's ground: its colour, and how far it stays level.
+        let districts = lot.road.districts();
+        let (valley_color, flat) = (districts.ground(s), districts.flat_half(s));
         for i in 0..=TERRAIN_COLUMNS {
             let u = i as f32 / TERRAIN_COLUMNS as f32;
             let x = (u - 0.5) * TERRAIN_W;
@@ -1862,13 +1871,16 @@ pub(crate) fn terrain_geometry_under(
                 0.0
             };
             let from_valley = x.signum() * (x.abs() - shift).max(0.0);
-            let y = terrain_height(from_valley)
-                + open * (interchange_floor(from_valley) - terrain_height(from_valley));
+            let hills = terrain_height_beyond(from_valley, flat);
+            let y = hills + open * (interchange_floor(from_valley) - hills);
             // Along a crossing road, level right out to the edge.
             let y = y + lot.road.corridor(s) * (GROUND_Y - y);
-            // Blend the color with how high this column climbed.
+            // Blend the color with how high this column climbed. An
+            // interchange's open ground is grass whatever the district.
             let t = ((y - GROUND_Y) / (HILL_CREST - GROUND_Y)).clamp(0.0, 1.0);
-            let grass = [0, 1, 2].map(|c| valley_color[c] + (hill_color[c] - valley_color[c]) * t);
+            let floor =
+                [0, 1, 2].map(|c| valley_color[c] + (VALLEY_COLOR[c] - valley_color[c]) * open);
+            let grass = [0, 1, 2].map(|c| floor[c] + (hill_color[c] - floor[c]) * t);
             // And under the forest, its floor.
             let under = cover(s, x);
             let color = [0, 1, 2].map(|c| grass[c] + (FOREST_FLOOR[c] - grass[c]) * under);
