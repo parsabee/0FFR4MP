@@ -6425,22 +6425,10 @@ mod tests {
         }
     }
 
-    /// Whether `building`, on `lot` in a district of `kind`, lies about in the
-    /// field before the factories: short of their front row (less a lane,
-    /// where the road is down to two).
-    fn in_the_field(
-        game: &CarRunner,
-        lot: i64,
-        kind: crate::city::District,
-        building: &crate::city::RoadsideBuilding,
-    ) -> bool {
-        let s = lot as f64 * f64::from(StreamingConfig::default().spawn_interval);
-        let (s, _) = game
-            .road
-            .locate(game.road.plane(building.transform.position), s);
-        kind == crate::city::District::Industrial
-            && near_face(game, building, s)
-                < f64::from(config::INDUSTRY_FRONT_NEAR - config::LANE_WIDTH) - 0.01
+    /// Whether `building`, in a district of `kind`, lies about in the field
+    /// before the factories.
+    fn in_the_field(kind: crate::city::District, building: &crate::city::RoadsideBuilding) -> bool {
+        kind == crate::city::District::Industrial && building.row == 3
     }
 
     /// The corners of `building` (a `model`) on the ground, in the road's
@@ -6495,7 +6483,7 @@ mod tests {
                 );
                 let things: Vec<(f64, f64, f64, f64)> = placed
                     .iter()
-                    .filter(|(lot, kind, b, _)| in_the_field(&game, *lot, *kind, b))
+                    .filter(|(_, kind, b, _)| in_the_field(*kind, b))
                     .map(|(lot, _, b, model)| {
                         let fit = f64::from(b.transform.scale.x);
                         let (s, x) = game
@@ -6532,7 +6520,7 @@ mod tests {
                     // In front of a factory, from the road to its yard, a
                     // field of grass, but for the dirt under what lies about
                     // in it.
-                    if kind == District::Industrial && !in_the_field(&game, lot, kind, &b) {
+                    if kind == District::Industrial && !in_the_field(kind, &b) {
                         fields += 1;
                         let (s, x) = game.road.locate(r[0].lerp(r[2], 0.5), near);
                         let sign = x.signum();
@@ -6613,15 +6601,17 @@ mod tests {
         let step = f64::from(StreamingConfig::default().spawn_interval);
         let (mut factories, mut others, mut things) = (Vec::new(), Vec::new(), Vec::new());
         let (mut factory_plots, mut field_plots) = (HashSet::new(), HashSet::new());
+        let mut in_fields = Vec::new();
         for side in 0..2u64 {
             for (lot, kind, b, model) in city_along(&game, 0..6000, side) {
                 let near = lot as f64 * step;
                 let (s, _) = game
                     .road
                     .locate(game.road.plane(b.transform.position), near);
-                if in_the_field(&game, lot, kind, &b) {
+                if in_the_field(kind, &b) {
                     // What lies about in the field: past the road's edge,
-                    // short of the yard, and none of it a building.
+                    // none of it a building, and on a plot with factories,
+                    // short of their yard (checked once they are all known).
                     let face = near_face(&game, &b, s);
                     let far = face + 2.0 * f64::from(model.half.y * b.transform.scale.x);
                     let road_side = if side == 0 {
@@ -6639,14 +6629,8 @@ mod tests {
                         "{} lies {face:.1} from the road at {s:.0}",
                         model.file
                     );
-                    assert!(
-                        far < f64::from(config::INDUSTRY_FRONT_NEAR - config::FIELD_GAP)
-                            + beyond
-                            + 1e-3,
-                        "{} reaches {far:.1} out, into the yard, at {s:.0}",
-                        model.file
-                    );
                     assert!(!model.windows, "{} is no building", model.file);
+                    in_fields.push((lot, side, far - beyond, s, model.file));
                     things.push(s);
                     field_plots.insert((lot, side));
                 } else if kind == District::Industrial {
@@ -6665,6 +6649,30 @@ mod tests {
             }
         }
         assert!(factories.len() > 300, "{} factories", factories.len());
+        // Everything the field has turns up, the deepest (too deep for the
+        // field before the factories) where there are none.
+        let kinds: HashSet<&str> = in_fields.iter().map(|f| f.4).collect();
+        for file in [
+            "windmill.glb",
+            "truck-grey.glb",
+            "solar-panel-landscape-group.glb",
+            "pallet.glb",
+        ] {
+            assert!(kinds.contains(file), "no {file} in any field: {kinds:?}");
+        }
+        // In front of factories, short of their yard; with none, no further
+        // back than their back row would stand.
+        for (lot, side, far, s, file) in in_fields {
+            let limit = if factory_plots.contains(&(lot, side)) {
+                config::INDUSTRY_FRONT_NEAR - config::FIELD_GAP
+            } else {
+                config::INDUSTRY_BACK_NEAR
+            };
+            assert!(
+                far < f64::from(limit) + 1e-3,
+                "{file} reaches {far:.1} out at {s:.0}, past {limit}"
+            );
+        }
         // A thing here and there: in about a third of the plots, the factories'
         // and those along the field's kept-off ends.
         let share = field_plots.len() as f64 / factory_plots.len() as f64;

@@ -588,9 +588,9 @@ pub(crate) const FAR_CITY_RISE: f32 = 70.0;
 /// nearer or further along the axis than the road beside it: its distance from
 /// the centreline times the sine of the road's heading. So on the side a curve
 /// turns away from, a building goes sooner than the road beside it, and the
-/// further out it stands the sooner: at the heading limit, a factory 60 out
-/// goes once the road beside it is 10 behind the player. It is off to the side of
-/// even the widest view, which
+/// further out it stands the sooner: at the heading limit, a back-row factory
+/// 48 out goes once the road beside it is 31 behind the player. It is off to
+/// the side of even the widest view, which
 /// `a_building_beside_a_curve_is_out_of_sight_before_it_despawns` checks for
 /// everything the city stands. This carries 17 over the 40 a straight road
 /// needs, as a margin for that.
@@ -1102,10 +1102,11 @@ pub(crate) const CITY_JITTER: f32 = 2.0;
 /// building wider than its plot less this is drawn smaller to fit.
 pub(crate) const CITY_PLOT_GAP: f32 = 1.5;
 /// How far the industrial district's front row stands from the centreline, at
-/// least: well back from the road, across a field...
-pub(crate) const INDUSTRY_FRONT_NEAR: f32 = 34.0;
+/// least: back from the road, across a field, halfway between the rest of the
+/// city's front rows (10) and where they first stood (34)...
+pub(crate) const INDUSTRY_FRONT_NEAR: f32 = 22.0;
 /// ...and its back row, behind its deepest factory (13.5 deep).
-pub(crate) const INDUSTRY_BACK_NEAR: f32 = 52.0;
+pub(crate) const INDUSTRY_BACK_NEAR: f32 = 40.0;
 /// How far along the road the industrial district's factories keep from
 /// either end of it, so they never stand by another district's buildings,
 /// the suburbs' houses least of all.
@@ -1114,9 +1115,12 @@ pub(crate) const INDUSTRY_KEEP_OFF: f64 = 150.0;
 /// lying about in the field before the factories: a thing here and there.
 pub(crate) const FIELD_SHARE: u64 = 30;
 /// How far from the centreline the field's things stand, at least...
-pub(crate) const FIELD_NEAR: f32 = 13.0;
-/// ...and how far short of the factories' front row they stay.
-pub(crate) const FIELD_GAP: f32 = 4.0;
+pub(crate) const FIELD_NEAR: f32 = 11.0;
+/// ...and how far short of the factories' front row they stay, where there
+/// are factories: a thing too deep for the field between is not put there.
+/// Along the district's kept-off ends, with no factories, the field runs
+/// back as far as the back row stands.
+pub(crate) const FIELD_GAP: f32 = 3.0;
 /// How far the dirt under a thing in the field reaches past it.
 pub(crate) const FIELD_DIRT_MARGIN: f32 = 0.8;
 /// The street trees' leaves, as the colour map's 8-bit sRGB: their darkest
