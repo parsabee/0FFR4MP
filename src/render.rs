@@ -137,9 +137,20 @@ impl CarRunner {
                                 .map(|oncoming| oncoming.driver.lamps())
                         })
                         .unwrap_or_default();
+                    // A car chasing the player, driven by the game, signals
+                    // nothing: it has no lane to move into.
+                    let chasing = ctx.world().get::<&Chasing>(e).is_ok();
+                    let lamps = if chasing {
+                        Lamps {
+                            blinker: None,
+                            ..lamps
+                        }
+                    } else {
+                        lamps
+                    };
                     // A chasing cop's roof bar flashes.
                     let lamps = match &self.pursuit {
-                        Some(chase) if ctx.world().get::<&Chasing>(e).is_ok() => {
+                        Some(chase) if chasing => {
                             let (beacon, strobe) = flash(chase.time);
                             Lamps {
                                 beacon: Some(beacon),

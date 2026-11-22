@@ -1330,6 +1330,13 @@ pub(crate) const HUD_CHASE_IN: f32 = 0.2;
 pub(crate) const HUD_CHASE_OUT: f32 = 0.5;
 /// How far above its place it drops in from as it comes up, in points.
 pub(crate) const HUD_CHASE_DROP: f32 = 12.0;
+/// The ROAD RAGE sign, in the same corner while the rival chases the player:
+/// the POLICE PURSUIT sign's plaque turned inside out, as the rival is the
+/// player's car, black with a yellow border and yellow lettering, and no
+/// beacons. Its small label...
+pub(crate) const HUD_RAGE_LABEL: &str = "ROAD";
+/// ...and its legend.
+pub(crate) const HUD_RAGE_LEGEND: &str = "RAGE";
 /// The GAME OVER plaque: a yellow warning sign with a black border.
 pub(crate) const HUD_PLAQUE_FRAME: SignFrame = SignFrame {
     radius: 14.0,
@@ -1721,6 +1728,96 @@ pub(crate) const COP_FLASH_INTENSITY: f32 = 60.0;
 
 /// ...and how far it reaches, in world units.
 pub(crate) const COP_FLASH_RANGE: f32 = 9.0;
+
+// ---------------------------------------------------------------------------
+// The rival
+// ---------------------------------------------------------------------------
+
+/// The seconds between one rival and the next ([`crate::rival`]), on average,
+/// unless `--rival-every` says otherwise: two minutes, give or take
+/// [`COP_EVERY_JITTER`] of that, as the cops' gaps are.
+pub(crate) const RIVAL_EVERY: f32 = 120.0;
+
+/// The rival's index among the traffic's models, after
+/// [`TRAFFIC_CAR_ASSETS`]: the player's car ([`PLAYER_CAR_ASSET`]) with its
+/// colours turned inside out ([`RIVAL_SWAP_CELLS`]). It is never picked for
+/// random traffic.
+pub(crate) const RIVAL_CAR: usize = TRAFFIC_CAR_ASSETS.len();
+
+/// The two cells of the player's car's colour atlas whose colours the rival
+/// swaps, as (column, row) of [`RIVAL_ATLAS_CELL`]-pixel cells: its
+/// bodywork's yellow, and its stripes' black. So the rival is black with a
+/// yellow stripe, its windows, trim and wheels as the player's are.
+pub(crate) const RIVAL_SWAP_CELLS: [[u32; 2]; 2] = [[0, 28], [2, 28]];
+
+/// The side of one cell of the player's car's colour atlas, in pixels.
+pub(crate) const RIVAL_ATLAS_CELL: u32 = 16;
+
+/// The share of the run's speed the rival cruises at until the player gets
+/// past it: faster than any of the traffic ([`TRAFFIC_SHARE_MAX`]), so it
+/// passes the traffic, and still slower than the player, who comes up on it.
+pub(crate) const RIVAL_SHARE: f32 = 0.85;
+const _: () = assert!(RIVAL_SHARE > TRAFFIC_SHARE_MAX && RIVAL_SHARE < 1.0);
+
+/// Points for making the rival crash, at the start's speed: scaled up with
+/// the run's speed and doubled while Up is held, as a near miss is.
+pub(crate) const RIVAL_CRASH_POINTS: f32 = 300.0;
+
+/// Seconds the rival waits on the player's tail, at least, before it comes
+/// past for a brake check: at the start of a chase, and after dropping back.
+pub(crate) const RIVAL_WAIT_SECONDS: f32 = 2.0;
+
+/// How far ahead of the player the rival cuts in, bumper to bumper, in
+/// seconds of their speed: so at any speed a player who reacts in time can
+/// brake or move over clear of its brake check, and one who does not drives
+/// into it...
+pub(crate) const RIVAL_HEADWAY: f32 = 0.25;
+
+/// ...and at least this far, in world units.
+pub(crate) const RIVAL_GAP_MIN: f32 = 2.5;
+
+/// How far past where it cuts in the lane it comes past in, and the player's
+/// lane, must be clear of traffic for it to come past, in world units.
+pub(crate) const RIVAL_OPENING_AHEAD: f32 = 10.0;
+
+/// The rival only begins to come past while the player keeps to its line:
+/// moving across the road slower than this, in world units a second.
+pub(crate) const RIVAL_STEADY: f32 = 1.0;
+
+/// About how long the rival takes to come past the player, in seconds: the
+/// traffic must stay out of its way for this long, as the player comes up on
+/// it, for it to begin.
+pub(crate) const RIVAL_PASS_SECONDS: f32 = 2.5;
+
+/// Within this across the road of the player's line, and of its place along
+/// the road ahead of it ([`RIVAL_HEADWAY`]), the rival in front of the player
+/// is lined up with it, in world units.
+pub(crate) const RIVAL_LINED_UP: f32 = 0.35;
+
+/// Seconds the rival keeps lined up in front of the player before it brakes,
+/// the first time...
+pub(crate) const RIVAL_SETTLE_SECONDS: f32 = 0.5;
+
+/// ...and after a brake check, long enough for the player's brakes to have
+/// come back ([`BRAKE_UP_SECONDS`]), so a tap still clears the next.
+pub(crate) const RIVAL_AGAIN_SECONDS: f32 = 2.0;
+
+/// In a brake check the rival slows to this share of the speed it was
+/// doing...
+pub(crate) const RIVAL_BRAKE_TO: f32 = 0.7;
+
+/// ...over this many seconds...
+pub(crate) const RIVAL_BRAKE_DOWN: f32 = 0.5;
+
+/// ...holds it this long...
+pub(crate) const RIVAL_BRAKE_HOLD: f32 = 0.5;
+
+/// ...and lets off over this many, back up to the speed it was doing.
+pub(crate) const RIVAL_BRAKE_UP: f32 = 0.5;
+
+/// How loud the rival's horn is as it stands on its brakes in front of the
+/// player.
+pub(crate) const RIVAL_HORN_VOLUME: Volume = Volume(-8.0);
 
 // ---------------------------------------------------------------------------
 // Clear coat
