@@ -35,6 +35,7 @@ cargo run -p offramp -- --descent           # begin just short of where the free
 cargo run -p offramp -- --ascent            # begin just short of where a road on the ground rises
 cargo run -p offramp -- --seed 42           # drive the road seed 42 lays (each launch prints its own)
 cargo run -p offramp -- --cops 2 --cop-every 20  # up to 2 cops at once, one every 20 s or so (--cops 0: none)
+cargo run -p offramp -- --chase             # begin every run with a cop on your tail
 cargo run -p offramp -- --record            # record the run to recordings/offramp-<time>.mp4 (720p)
 cargo run -p offramp -- --device iphone-15-pro  # in an iPhone 15 Pro's window (--landscape on its side)
 ```
@@ -243,9 +244,12 @@ The HUD is freeway signage, in Overpass (the open-source descendant of the US
 freeway-sign lettering). The title screen is the logo, a green guide sign reading
 OFF-RAMP with an exit arrow, over a "PRESS [SPACE] TO START" prompt. While you drive,
 the score sits on a small green plate in the top-left corner, like a mile marker.
-After a crash, a yellow GAME OVER plaque hangs over a green board listing the score and
-the session best, with a yellow NEW BEST strip when the run beat an earlier one. At
-night the green signs' borders and lettering glow, as real signs do in headlights.
+While a cop chases you, a yellow POLICE PURSUIT plaque drops into the top-right corner
+opposite it, two beacons on its top edge flashing red and blue with the cop's roof bar,
+and it fades away once you have lost them. After a crash, a yellow GAME OVER plaque
+hangs over a green board listing the score and the session best, with a yellow NEW BEST
+strip when the run beat an earlier one. At night the green signs' borders and lettering
+glow, as real signs do in headlights.
 Progress and the crash report are also printed to stdout.
 
 Sound: the music starts when you do — the title screen is silent — and then
@@ -301,6 +305,11 @@ Then it is all about `Up`:
   any crash, for the crash bonus too.
 
 A cop that has given up a chase never chases you again.
+
+`--chase` begins every run in a chase: a cop is right behind you as you set off, already
+after you, and comes back for each replay. Lose it and the run goes on as usual, with the
+other cops coming on their schedule; it still counts toward `--cops` until it has dropped
+far enough behind to leave the road.
 
 ### Time of day
 
@@ -442,7 +451,7 @@ One line per module in [`src/`](src), and what it owns:
 | [`game.rs`](src/game.rs) | `CarRunner`, the `stickshift_core::Game` implementation: steering input, the state machine, the difficulty ramp, scoring, the day clock and the curves' ramp, streaming the road in lots along it (including where traffic and the cops spawn, and building and freeing each lot's meshes), the chase (cops spotting the player, driving the chasing cops, the PIT and losing them), the rebase bookkeeping, collision with traffic and the guardrails, the traffic step, the chase camera, every sound (the music, traffic and engine beds and what sets off each one-shot), and the wreck's steam, smoke and flames. |
 | [`lighting.rs`](src/lighting.rs) | The night lights a frame adds: the player's headlight beams, a chasing cop's flashing roof bar, the streetlights and every traffic car's beam, in priority order, fading in far ahead and inside the renderer's light budget. |
 | [`render.rs`](src/render.rs) | The render pass: pushes the time of day's sun and sky and adds the night lights, gathers this frame's transforms from the ECS world, and records the draws grouped by pipeline and texture, with glowing parts emissive after dark. Allocates no GPU resources. |
-| [`hud.rs`](src/hud.rs) | The on-screen HUD, laid out as freeway signs: loads the SDF font atlas and draws the title screen, the score plate, the game-over plaque and board, their night glow, and the screen washes through the engine's 2D overlay seam. Allocation-free, letter-spaced text via `StackStr` + `FontAtlas::layout`. |
+| [`hud.rs`](src/hud.rs) | The on-screen HUD, laid out as freeway signs: loads the SDF font atlas and draws the title screen, the score plate, the POLICE PURSUIT sign, the game-over plaque and board, their night glow, and the screen washes through the engine's 2D overlay seam. Allocation-free, letter-spaced text via `StackStr` + `FontAtlas::layout`. |
 | [`signs.rs`](src/signs.rs) | The sign kit the HUD is built from: rounded plates (nine-sliced), key-cap outlines and arrows as signed-distance fields generated at startup, and the glow atlas for their night glow. |
 
 ## Asset bakers (`examples/`)

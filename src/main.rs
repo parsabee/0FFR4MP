@@ -36,7 +36,9 @@
 //! cop that cannot get round a car crashes into it (and one on the player's
 //! tail through a near miss cannot fit), for a bonus. `--cops <N>` sets the
 //! most at once (`0` for none), and `--cop-every <SECONDS>` how often one
-//! comes.
+//! comes. `--chase` begins every run with one on the player's tail. While cops
+//! give chase, a yellow POLICE PURSUIT sign stands in the HUD's top-right corner,
+//! its beacons flashing.
 //!
 //! The day moves as you drive: six times of day (dawn, morning, noon, afternoon,
 //! dusk, night), a minute of each and then a blend into the next, from the
@@ -307,6 +309,10 @@ struct Cli {
     /// average (each gap give or take half of that).
     #[arg(long, value_name = "SECONDS", default_value_t = config::COP_EVERY, value_parser = seconds)]
     cop_every: f32,
+
+    /// Begin every run with a cop on your tail, chasing you.
+    #[arg(long)]
+    chase: bool,
 }
 
 /// A number of seconds for a flag: more than none, and finite.
@@ -453,7 +459,8 @@ impl Cli {
             .with_cops(cops::CopSettings {
                 most: self.cops,
                 every: self.cop_every,
-            });
+            })
+            .with_chase(self.chase);
         if self.descent {
             return game.at_descent(self.two_way);
         }
@@ -912,5 +919,25 @@ mod tests {
             );
         }
         assert!(Cli::try_parse_from(["offramp", "--cops", "-1"]).is_err());
+    }
+
+    #[test]
+    fn the_chase_flag_begins_every_run_with_a_cop_on_the_tail() {
+        let chase = |args: &[&str]| {
+            Cli::try_parse_from(args)
+                .expect("valid flags")
+                .game()
+                .chase_start
+        };
+        assert!(!chase(&["offramp"]));
+        assert!(chase(&["offramp", "--chase"]));
+        assert!(chase(&[
+            "offramp",
+            "--chase",
+            "--time-of-day",
+            "night",
+            "--cops",
+            "0"
+        ]));
     }
 }

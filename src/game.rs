@@ -342,6 +342,16 @@ pub(crate) struct CarRunner {
     /// ...and in use: under each wrecked cop's bonnet, as hard as its crash
     /// was, for as long as it is on the road.
     cop_fx: Vec<(Entity, WreckFx, CrashTier)>,
+    /// How far up the POLICE PURSUIT sign is (`0` gone, `1` there): it comes up
+    /// while cops chase the player, and goes once they stop
+    /// ([`config::HUD_CHASE_IN`], [`config::HUD_CHASE_OUT`]).
+    pub(crate) chase_sign: f32,
+    /// Whether every run begins with a cop on the player's tail, chasing it
+    /// (`--chase`).
+    pub(crate) chase_start: bool,
+    /// The cop sent after the player as a run began, while it is on the road:
+    /// the game spawned it, not the stream, so the game takes it off again.
+    chase_cop: Option<Entity>,
 }
 
 /// The meshes built for one lot of road: its deck and its guardrails, and,
@@ -1066,6 +1076,9 @@ impl CarRunner {
             old_wrecks: Vec::new(),
             cop_fx_spare: Vec::new(),
             cop_fx: Vec::new(),
+            chase_sign: 0.0,
+            chase_start: false,
+            chase_cop: None,
         }
     }
 
@@ -1092,6 +1105,13 @@ impl CarRunner {
         self.road = Road::new(seed);
         self.rng = Rng::new(seed);
         self.cop_due = self.cops.gap(seed);
+        self
+    }
+
+    /// The same game with every run begun with a cop on the player's tail,
+    /// chasing it, if `chase` (`--chase`).
+    pub(crate) fn with_chase(mut self, chase: bool) -> Self {
+        self.chase_start = chase;
         self
     }
 
@@ -2840,6 +2860,13 @@ impl CarRunner {
             driver.speed = driver.speed.min(speed);
         }
         self.state = GameState::Playing;
+        self.chase_sign = 0.0;
+        if let Some(cop) = self.chase_cop.take() {
+            ctx.scene_mut().despawn(cop);
+        }
+        if self.chase_start {
+            self.send_a_cop_after_the_player(ctx);
+        }
         // Audio is deliberately untouched here: the music has been looping since the
         // first run started and keeps going across the crash and this replay, so
         // there is nothing to restart (and nothing to accidentally double). See
@@ -4092,6 +4119,7 @@ impl CarRunner {
                 }
             }
         }
+        self.retire_chase_cop(ctx);
         self.spot(ctx);
         self.sneak(ctx);
         self.drive_cops(ctx, side_rate, dt);
@@ -4100,6 +4128,83 @@ impl CarRunner {
         self.place_cop_fx(ctx);
         self.siren_level(ctx);
         false
+    }
+
+    /// Send a cop after the player as a run begins (`--chase`): a police car
+    /// right behind it in its line, keeping up with it, which sees it at the
+    /// next step and gives chase ([`Self::spot`]). It keeps to the edge lane on
+    /// the player's side once it gives up.
+    fn send_a_cop_after_the_player(&mut self, ctx: &mut EngineCtx) {
+        let Some(police) = pick_model(&self.traffic_cars, config::POLICE_CAR) else {
+            return;
+        };
+        let s = self.s - f64::from(config::COP_TRAIL_GAP + 1.0);
+        let offset = self.car.offset;
+        let lane = (0..config::LANES)
+            .min_by(|a, b| {
+                let off = |lane: usize| (Self::lane_x(lane) - offset).abs();
+                off(*a).total_cmp(&off(*b))
+            })
+            .unwrap_or(1);
+        let speed = self.current_speed();
+        let mut driver = Driver::for_lot(-1 - self.next_lot, s, lane, police.footprint.x, speed);
+        driver.share = config::COP_SHARE;
+        driver.speed = speed;
+        driver.bias = 0.0;
+        driver.car.offset = offset;
+        driver.home = Some(if offset < 0.0 { 0 } else { config::LANES - 1 });
+        let pose = self.road.pose(s);
+        let position = self.road.world(
+            pose.beside(f64::from(offset)),
+            config::PLAYER_Y + self.road.rise(s),
+        );
+        let rotation = Road::rotation(pose.theta) * grade(&self.road, s);
+        let physics = ctx.scene_mut().physics_mut();
+        let handle = physics.create_static_body(Transform::from_position(position));
+        physics.add_box_collider(handle, config::OBSTACLE_HALF);
+        let cop = ctx.world_mut().spawn((
+            TransformComponent::new(Transform {
+                position,
+                rotation,
+                ..Transform::identity()
+            }),
+            Obstacle,
+            PhysicsBodyComponent::new(handle),
+            RenderComponent::cube([0.95, 0.8, 0.1]),
+            TrafficVariant(config::POLICE_CAR),
+            CarPaint(0),
+            driver,
+            Cop::default(),
+        ));
+        self.chase_cop = Some(cop);
+    }
+
+    /// Take the cop sent after the player off the road once it is out of
+    /// the chase and well behind, where the stream would have taken it, had
+    /// the stream spawned it ([`config::DESPAWN_BEHIND`]).
+    fn retire_chase_cop(&mut self, ctx: &mut EngineCtx) {
+        let Some(cop) = self.chase_cop else {
+            return;
+        };
+        if !ctx.world().contains(cop) {
+            self.chase_cop = None;
+            return;
+        }
+        if ctx.world().get::<&Chasing>(cop).is_ok() {
+            return;
+        }
+        let Ok(at) = ctx
+            .world()
+            .get::<&TransformComponent>(cop)
+            .map(|t| t.transform.position)
+        else {
+            return;
+        };
+        let behind = (self.player_position() - at).dot(self.player_forward());
+        if behind > config::DESPAWN_BEHIND {
+            ctx.scene_mut().despawn(cop);
+            self.chase_cop = None;
+        }
     }
 
     /// The police car's half extents.
@@ -4874,10 +4979,22 @@ impl Game for CarRunner {
                 // the only place it starts: the title screen stays silent.
                 self.start_music(ctx);
                 self.start_engine(ctx);
+                if self.chase_start {
+                    self.send_a_cop_after_the_player(ctx);
+                }
             }
             self.follow_camera(ctx, dt);
             return;
         }
+
+        // The POLICE PURSUIT sign comes up while cops chase the player, and goes
+        // once they stop.
+        let (rate, toward) = if self.pursuit.is_some() {
+            (dt / config::HUD_CHASE_IN, 1.0)
+        } else {
+            (dt / config::HUD_CHASE_OUT, 0.0)
+        };
+        self.chase_sign += (toward - self.chase_sign).clamp(-rate, rate);
 
         // The near-miss bonuses over the car rise and fade on their own clock.
         self.age_bonuses(dt);
@@ -10653,5 +10770,66 @@ mod tests {
         assert!(highest > 0.5, "thrown up {highest}");
         assert!(smashes(&h, &game) > before, "a smash");
         assert_eq!(burning, Some(CrashTier::High), "its wreck burns");
+    }
+
+    #[test]
+    fn begun_in_a_chase_every_run_starts_with_a_cop_on_the_tail() {
+        let (mut game, mut h) = start(CarRunner::new().with_chase(true));
+        h.run(&mut game, 1);
+        assert!(game.pursuit.is_some(), "chased from the start");
+        let first = game.chase_cop.expect("the cop sent after the player");
+        let behind = h.world().get::<&Chasing>(first).expect("chasing").behind.at;
+        assert!(behind < 10.0, "right behind: {behind}");
+
+        // Caught (the road clear, Up let go), then a replay: chased again,
+        // by a new cop, the last one gone.
+        let mut pilot = Autopilot::new();
+        for _ in 0..60 * 10 {
+            if game.state != GameState::Playing {
+                break;
+            }
+            clear_all_but_cops(&game, &h);
+            take_the_wheel(&game, &mut h, &mut pilot);
+            h.run(&mut game, 1);
+        }
+        assert_eq!(game.state, GameState::Crashing, "caught");
+        while game.state == GameState::Crashing {
+            h.run(&mut game, 1);
+        }
+        take_the_wheel(&game, &mut h, &mut pilot);
+        h.run(&mut game, 1);
+        h.input_mut().release_key(Key::Space);
+        h.run(&mut game, 1);
+        assert_eq!(game.state, GameState::Playing);
+        assert!(game.pursuit.is_some(), "chased again");
+        let second = game.chase_cop.expect("another cop");
+        assert_ne!(first, second);
+        assert!(!h.world().contains(first), "the last one gone");
+    }
+
+    #[test]
+    fn the_cop_sent_after_the_player_goes_once_it_is_out_of_the_chase_and_far_behind() {
+        let (mut game, mut h) = start(CarRunner::new().with_chase(true));
+        h.run(&mut game, 1);
+        let cop = game.chase_cop.expect("a cop");
+        let mut pilot = Autopilot::new();
+        // Ten seconds of Up loses it; then it falls behind.
+        for frame in 0..60 * 30 {
+            clear_all_but_cops(&game, &h);
+            take_the_wheel(&game, &mut h, &mut pilot);
+            if frame < 60 * 11 {
+                h.input_mut().press_key(Key::Up);
+            } else {
+                h.input_mut().release_key(Key::Up);
+            }
+            h.run(&mut game, 1);
+            assert_eq!(game.state, GameState::Playing);
+            if !h.world().contains(cop) {
+                break;
+            }
+        }
+        assert!(game.pursuit.is_none(), "lost it");
+        assert!(!h.world().contains(cop), "and it is gone");
+        assert!(game.chase_cop.is_none());
     }
 }
