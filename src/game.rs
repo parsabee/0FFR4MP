@@ -16,7 +16,9 @@ use std::time::Duration;
 use stickshift_assets::AssetCache;
 use stickshift_camera::ChaseController;
 use stickshift_core::input::Key;
-use stickshift_core::{EngineCtx, Game, LayerHandle, SoundHandle, Volume};
+use stickshift_core::{
+    DiagnosticsInfo, DiagnosticsSample, EngineCtx, Game, LayerHandle, SoundHandle, Volume,
+};
 
 use stickshift_ecs::hecs::Entity;
 use stickshift_ecs::{
@@ -5730,6 +5732,53 @@ impl Game for CarRunner {
 
     fn render(&mut self, ctx: &mut EngineCtx) {
         self.render_frame(ctx);
+    }
+
+    /// A diagnostics capture's columns of the game's own, a row a frame:
+    /// the run's state, how far along the road and how fast, where the car
+    /// is in the world (which the floating-origin rebase keeps near the
+    /// origin) and where it truly is (in the road's plane), its level, the
+    /// score, the chases, and the time of day.
+    fn diagnostics(&self, sample: &mut DiagnosticsSample) {
+        let at = self.player_position();
+        let plane = self.road.pose(self.s).at;
+        let (phase, _) = crate::daytime::phase_at(self.day.seconds());
+        sample.set("state", format!("{:?}", self.state));
+        sample.set("s", format!("{:.2}", self.s));
+        sample.set("speed", format!("{:.2}", self.current_speed()));
+        sample.set("run_speed", format!("{:.2}", self.run_speed()));
+        sample.set("car_x", format!("{:.3}", at.x));
+        sample.set("car_y", format!("{:.3}", at.y));
+        sample.set("car_z", format!("{:.3}", at.z));
+        sample.set("road_x", format!("{:.2}", plane.x));
+        sample.set("road_d", format!("{:.2}", plane.y));
+        sample.set("offset", format!("{:.3}", self.car.offset));
+        sample.set("rise", format!("{:.2}", self.road.rise(self.s)));
+        let on_ramp = self
+            .road
+            .taken()
+            .is_some_and(|t| self.s >= t.s && self.s < t.s + t.length);
+        sample.set("on_ramp", u8::from(on_ramp));
+        sample.set("score", self.score());
+        sample.set("cops_chasing", u8::from(self.pursuit.is_some()));
+        sample.set("rival_chasing", u8::from(self.rage.is_some()));
+        sample.set("time_of_day", format!("{phase:?}"));
+        sample.set("night", format!("{:.2}", self.look().night));
+    }
+
+    /// A diagnostics capture's facts about the game: its version, the road's
+    /// seed (`--seed` drives it again), and what it was launched with.
+    fn diagnostics_info(&self, info: &mut DiagnosticsInfo) {
+        info.set("game", "Offramp");
+        info.set("version", env!("CARGO_PKG_VERSION"));
+        info.set("seed", self.seed);
+        info.set("time_of_day", format!("{:?}", self.day.time_of_day()));
+        info.set("cops_most", self.cops.most);
+        info.set("cop_every", self.cops.every);
+        info.set("rival_every", self.rival_every);
+        info.set("chase", self.chase_start);
+        info.set("road_rage", self.rage_start);
+        info.set("start_speed", self.current_speed());
     }
 }
 
@@ -11852,5 +11901,65 @@ mod tests {
             }
         }
         assert!(textured > 0);
+    }
+
+    #[test]
+    fn a_diagnostics_capture_logs_the_games_own_columns_and_facts() {
+        use stickshift_core::driver::Loop;
+        use stickshift_core::{Clock, DiagnosticsConfig, Session, View};
+        use stickshift_render_api::NullRenderer;
+        let dir = std::env::temp_dir().join(format!("offramp-capture-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut session = Session::new(Loop::new(), None, true);
+        session.set_diagnostics(DiagnosticsConfig {
+            dir: dir.clone(),
+            name: String::from("offramp"),
+            footage: None,
+            start_at_launch: false,
+        });
+        let (mut game, mut renderer) = (CarRunner::new().with_seed(9), NullRenderer::new());
+        let _ = session.resume(View::new(1280, 720, 1.0), &mut game, &mut renderer);
+        session.lp.input.press_key(Key::Space);
+        let _ = session.frame(Clock::FixedStep, &mut game, &mut renderer);
+        session.lp.input.release_key(Key::Space);
+        let folder = session
+            .start_diagnostics(&game, &mut renderer)
+            .expect("a capture");
+        for _ in 0..120 {
+            let _ = session.frame(Clock::FixedStep, &mut game, &mut renderer);
+        }
+        let summary = session
+            .stop_diagnostics(&mut renderer)
+            .expect("capturing")
+            .expect("finished");
+        assert_eq!(summary.frames, 120);
+        let frames = std::fs::read_to_string(folder.join("frames.csv")).expect("frames.csv");
+        let mut lines = frames.lines();
+        let header: Vec<&str> = lines.next().expect("a header").split(',').collect();
+        for column in [
+            "state",
+            "s",
+            "speed",
+            "car_x",
+            "road_x",
+            "road_d",
+            "score",
+            "time_of_day",
+        ] {
+            assert!(header.contains(&column), "{column} in {header:?}");
+        }
+        let at = |row: &str, name: &str| -> String {
+            let i = header.iter().position(|c| *c == name).expect("a column");
+            row.split(',').nth(i).expect("a field").to_owned()
+        };
+        let rows: Vec<&str> = lines.collect();
+        assert_eq!(rows.len(), 120);
+        assert_eq!(at(rows[0], "state"), "Playing");
+        let along = |row: &str| at(row, "s").parse::<f64>().expect("s");
+        assert!(along(rows[119]) > along(rows[0]), "it drove on");
+        let json = std::fs::read_to_string(folder.join("session.json")).expect("session.json");
+        assert!(json.contains("\"seed\": \"9\""), "{json}");
+        assert!(json.contains("\"game\": \"Offramp\""));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

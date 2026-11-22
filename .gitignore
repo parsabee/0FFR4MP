@@ -2,3 +2,5 @@
 .DS_Store
 # Movies recorded with --record (when no file is named)
 /recordings/
+# Diagnostics captures (the Graphics menu's, or --diagnostics)
+/diagnostics/

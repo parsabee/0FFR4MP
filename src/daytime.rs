@@ -304,9 +304,13 @@ impl DayClock {
     }
 
     /// Seconds into the cycle.
-    #[cfg(test)]
     pub(crate) fn seconds(&self) -> f32 {
         self.seconds
+    }
+
+    /// Whether the day cycles, or holds one phase.
+    pub(crate) fn time_of_day(&self) -> TimeOfDay {
+        self.mode
     }
 
     /// The look for the clock's current time.

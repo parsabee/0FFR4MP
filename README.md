@@ -39,6 +39,7 @@ cargo run -p offramp -- --chase             # begin every run with a cop on your
 cargo run -p offramp -- --road-rage         # begin every run with the rival on your tail
 cargo run -p offramp -- --rival-every 30    # the rival every 30 s or so (default 120)
 cargo run -p offramp -- --record            # record the run to recordings/offramp-<time>.mp4 (720p)
+cargo run -p offramp -- --diagnostics       # capture diagnostics from launch (or Graphics ▸ ⌃⌘D any time)
 cargo run -p offramp -- --device iphone-15-pro  # in an iPhone 15 Pro's window (--landscape on its side)
 ```
 
@@ -86,6 +87,23 @@ its size, and how many frames it holds (and dropped). Frames are captured on the
 the system (AVFoundation), so recording never stalls the game: a frame the encoder is not ready for
 is dropped, and the movie still plays at the game's pace. No sound is recorded. The seed is printed
 too, as always, so `--seed` drives the same road again.
+
+### Capturing diagnostics
+
+When something looks wrong, the **Graphics** menu's *Start Diagnostics Capture* (⌃⌘D) starts a
+capture, and *Mark Moment* (⌃⌘M) marks the instant you see it; ⌃⌘D again stops it. `--diagnostics`
+starts one at launch. Each capture is a folder of its own, `diagnostics/offramp-<time>/` (kept out
+of git), printed when it starts and stops:
+
+- `footage.mp4`: the window, HUD and all, 720 pixels high.
+- `frames.csv`: a row for every frame, timed to the footage. First the engine's figures: frame,
+  CPU, GPU, physics and render times, draws, lights (and any left out of the light budget), live
+  meshes and textures, GPU and process memory, entities, the camera's place and distance from the
+  origin, the rebases. Then the game's: the run's state, distance and speed, the car's place in the
+  world and its true place on the road, its level, the score, the chases, the time of day.
+- `events.csv`: hitches, rebases, marked moments, settings changes, resizes.
+- `session.json`: the machine, the settings, the seed and flags, and a summary (frame-time
+  percentiles, the worst frames, peak memory, the furthest from the origin, the marks).
 
 ### Where the assets come from
 
