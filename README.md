@@ -146,8 +146,8 @@ cargo run -p offramp -- --print-assets-dir
 OFFRAMP_ASSETS=/path/to/assets cargo run -p offramp -- --smoke
 ```
 
-Only the files the demo loads ship in an installed `assets/` (the models, `road.gltf` and `road_wear.gltf`, the two
-WAVs, `font.bin` and its licence `font-OFL.txt`, and the engine's logo, `engine_logo.gltf` and
+Only the files the demo loads ship in an installed `assets/` (the models, `road.gltf` and `road_wear.gltf`, the
+sounds, `font.bin` and its licence `font-OFL.txt`, and the engine's logo, `engine_logo.gltf` and
 `engine_logo.png`); the baker sources (`asphalt_src.jpg`, `font.ttf`) stay in the source tree.
 
 ### Controls
@@ -331,7 +331,7 @@ traffic keeps to its lanes on the title, and keeps coming however long you watch
 `Space` and the car comes up that lane out of the haze, fast. It goes past the drone,
 braking down to the run's speed, while the drone swings round behind it and its lens
 widens: it becomes the chase camera. One second after the key the car is yours, and the
-score fades up. A replay after a crash starts straight away, as it always has.
+score fades up. (How it all sounds is [below](#the-hud).) A replay after a crash starts straight away, as it always has.
 
 ### The HUD
 
@@ -348,9 +348,12 @@ strip when the run beat an earlier one. At night the green signs' borders and le
 glow, as real signs do in headlights.
 Progress and the crash report are also printed to stdout.
 
-Sound: the music starts when you do — the title screen is silent — and then
-loops for the rest of the session, across crashes and replays alike, over a soft bed of
-freeway traffic. Under them the car's engine hums, and roars while `Up` is held, its tyres
+Sound: the title opens on silence, and the freeway's traffic comes up out of it by the time
+the engine's logo is gone, on its own, not loud but plainly heard. Press `Space` and your
+car's engine comes in from far off, louder and higher and louder, a whoosh as the car goes by
+the drone, while the traffic sinks under it. As the car becomes yours the crescendo drops away
+and the music cuts in. It loops for the rest of the session, across crashes and replays alike,
+over a soft bed of freeway traffic. Under them the car's engine hums, and roars while `Up` is held, its tyres
 chirping as you press it; the tyres skid as they start to leave marks, a car you pass
 close enough to count as a near miss honks at you, and a bump thuds. A cop chasing you
 wails its siren, louder as it comes up to run you off the road. A crash crunches
@@ -744,6 +747,7 @@ font's full licence text is committed alongside it as `assets/font-OFL.txt`.
 | `tyre_skid_1.wav`, `tyre_skid_2.wav`, `tyre_skid_3.wav` | "Screeching Tires #1", "#2" and "#3" by **Dorian CLAIR** (BigSoundBank [2368](https://bigsoundbank.com/screeching-tires-1-s2368.html), [2369](https://bigsoundbank.com/screeching-tires-2-s2369.html), [2370](https://bigsoundbank.com/screeching-tires-3-s2370.html)) | CC0 1.0 — public domain, no attribution required |
 | `horn_1.wav` | "JM_TRANSPORT_EXT_Horn 01a - Car_Short_Mini Countryman" by **Julien_Matthey** ([Freesound 436589](https://freesound.org/s/436589/)) | CC0 1.0 — public domain, no attribution required |
 | `horn_2.wav` | "Car Honking" by **MicktheMicGuy** ([Freesound 434878](https://freesound.org/s/434878/)) | CC0 1.0 — public domain, no attribution required |
+| `pass_by.wav` (the car going by the drone on the title) | "Car Passing 50km/h #12" by **Joseph SARDIN** ([BigSoundBank 2996](https://bigsoundbank.com/car-passing-50km-h-12-s2996.html)): its pass cut out, sped up by half and made mono | CC0 1.0 — public domain, no attribution required |
 | `horn_3.wav` | "Recent Car Horn #7" by **Joseph SARDIN** ([BigSoundBank](https://bigsoundbank.com/recent-car-horn-7-s0969.html)) | CC0 1.0 — public domain, no attribution required |
 | `bump.wav` | "Car_Door_Hit.wav" by **mickyman5000** ([Freesound 340539](https://freesound.org/s/340539/)) | CC0 1.0 — public domain, no attribution required |
 | `crash_low.wav` | "Crash.wav" by **CogFireStudios** ([Freesound 420356](https://freesound.org/s/420356/)) | CC0 1.0 — public domain, no attribution required |
