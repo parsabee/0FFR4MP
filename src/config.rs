@@ -1464,6 +1464,22 @@ pub(crate) const HUD_GLOW_MAX: f32 = 0.55;
 
 /// Padding, in points, between the safe-area edge and the live score's plate.
 pub(crate) const HUD_MARGIN: f32 = 24.0;
+/// The road the signs along the top of the screen keep off while driving, so
+/// the road ahead stays in view out to the horizon, as it runs down a straight
+/// road with the chase camera at rest: how far either side of its centreline
+/// (its edges, with a little to spare), from how far ahead of the car to how
+/// far, in world units; and how much clear of it, in points, the signs keep.
+pub(crate) const HUD_ROAD_HALF: f32 = 6.5;
+pub(crate) const HUD_ROAD_REACH: [f32; 2] = [40.0, 600.0];
+pub(crate) const HUD_ROAD_CLEAR: f32 = 8.0;
+/// Where the signs along the top cannot all stand clear of the road and of
+/// each other at their size, they shrink, in steps of this share, down to
+/// [`HUD_FIT_LEAST`] of it.
+pub(crate) const HUD_FIT_STEP: f32 = 0.92;
+pub(crate) const HUD_FIT_LEAST: f32 = 0.55;
+/// The score the signs along the top make room for: six digits, so a
+/// score reaching them never moves them.
+pub(crate) const HUD_SCORE_ROOM: u64 = 888_888;
 
 /// The live score's plate: a small mile-marker sign in the top-left corner.
 pub(crate) const HUD_SCORE_FRAME: SignFrame = SignFrame {
