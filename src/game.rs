@@ -37,7 +37,7 @@ use crate::asset_root::asset_path;
 use crate::assets::{
     ambulance_fit, as_built_fit, color_layout, fit_transform, load_city_model, load_colour_map,
     load_model, load_painted_model, load_recoloured_model, load_textured_mesh, pick_model,
-    sign_fit, street_tree_leaf, wall_fit, CellSwap, ColourMap, Model,
+    sign_fit, wall_fit, CellSwap, ColourMap, Model,
 };
 use crate::city::{roadside, CityModel, CityModels};
 use crate::components::{
@@ -6685,12 +6685,6 @@ impl Game for CarRunner {
                     .collect()
             })
             .collect();
-        // Each kit's colour map with its greens the street trees' leaves:
-        // the trees' one colourway.
-        let leaves: Vec<TextureHandle> = colour_maps
-            .iter()
-            .map(|colours| colours.recoloured(renderer, street_tree_leaf))
-            .collect();
         self.buildings.clear();
         self.city = CityModels::default();
         for (kit, file, role) in config::CITY_MODELS {
@@ -6707,24 +6701,39 @@ impl Game for CarRunner {
                 .position(|k| k.dir == kit.dir)
                 .filter(|_| kit.shared_map);
             let colours = shared.map(|i| &colour_maps[i]);
-            let model = load_city_model(&mut cache, renderer, &path, scale, windows, colours);
-            let (model, textures) = match shared {
-                Some(i) if tree => (model.in_colourway(leaves[i]), &[][..]),
-                Some(i) => (model, colourways[i].as_slice()),
-                None => (model, &[][..]),
+            // A street tree's leaves come in the fall's colours: each a
+            // colourway of its own, as many times over as its share.
+            let leaves = tree.then(|| config::Paint {
+                material: config::TREE_LEAF_MATERIAL,
+                colors: std::array::from_fn(|i| config::TREE_FALL[i % config::TREE_FALL.len()].0),
+            });
+            let model =
+                load_city_model(&mut cache, renderer, &path, scale, windows, colours, leaves);
+            let variants: Vec<Model> = if tree {
+                config::TREE_FALL
+                    .iter()
+                    .enumerate()
+                    .flat_map(|(i, &(_, share))| std::iter::repeat_n(model.in_paint(i), share))
+                    .collect()
+            } else {
+                let textures = match shared {
+                    Some(i) => colourways[i].as_slice(),
+                    None => &[][..],
+                };
+                std::iter::once(model.clone())
+                    .chain(textures.iter().map(|t| model.in_colourway(*t)))
+                    .collect()
             };
             self.city.models.push(CityModel {
                 kit,
                 file,
                 first: self.buildings.len(),
-                colourways: 1 + textures.len(),
+                colourways: variants.len(),
                 half: model.footprint,
                 height: 2.0 * model.half_height + config::CAR_BOTTOM,
                 windows,
             });
-            let others: Vec<Model> = textures.iter().map(|t| model.in_colourway(*t)).collect();
-            self.buildings.push(model);
-            self.buildings.extend(others);
+            self.buildings.extend(variants);
         }
         // Every wall, in `city::Wall`'s order.
         self.walls = config::WALL_ASSETS
@@ -7545,30 +7554,90 @@ mod tests {
     }
 
     #[test]
-    fn the_street_trees_have_leaves_of_their_own_and_the_houses_keep_the_kits_greens() {
+    fn the_suburbs_street_trees_are_ordinary_leafy_trees_about_the_houses_height() {
         let mut game = CarRunner::new();
         let _h = stickshift_core::headless::run(&mut game, 0);
-        let texture = |city: &CityModel| {
-            game.buildings[city.first]
-                .parts
-                .iter()
-                .find_map(|part| part.texture)
-                .expect("textured")
-        };
-        let suburban = |file: &str| {
-            *game
+        let house = game
+            .city
+            .models
+            .iter()
+            .filter(|m| m.kit.dir == config::SUBURBAN.dir)
+            .map(|m| m.height)
+            .fold(0.0, f32::max);
+        for &(kit, file, _) in config::SUBURB_TREES {
+            assert_eq!(kit.dir, config::TREES.dir, "{file}: a Nature Kit tree");
+            let tree = game
                 .city
                 .models
                 .iter()
-                .find(|m| m.kit.dir == config::SUBURBAN.dir && m.file == file)
-                .expect(file)
-        };
-        let house = texture(&suburban("building-type-a.glb"));
-        for file in ["tree-large.glb", "tree-small.glb"] {
-            let tree = suburban(file);
-            assert_eq!(tree.colourways, 1, "{file} comes in its leaves alone");
-            assert_ne!(texture(&tree), house, "{file} has leaves of its own");
+                .find(|m| m.kit.dir == kit.dir && m.file == file)
+                .unwrap_or_else(|| panic!("{file} loaded"));
+            let fall: usize = config::TREE_FALL.iter().map(|&(_, share)| share).sum();
+            assert!(
+                !tree.windows && tree.colourways == fall,
+                "{file}: a prop, in the fall's colours"
+            );
+            assert!(
+                (7.0..9.5).contains(&tree.height) && tree.height > 0.9 * house,
+                "{file}: {} high, the houses up to {house}",
+                tree.height
+            );
+            // Its crown a leaf's green as it comes (the fall paints it), its
+            // trunk a bark's brown.
+            let path = asset_path(&format!("{}/{file}", kit.dir));
+            let scene = stickshift_assets::import_gltf(&path).expect("import");
+            for mesh in &scene.meshes {
+                let [r, g, b, _] = mesh.base_color_factor;
+                match mesh.material_name.as_deref() {
+                    Some("leafsGreen") => assert!(g > 2.0 * r && g > 3.0 * b, "{file}: green"),
+                    _ => assert!(r > g && g > b, "{file}: brown"),
+                }
+            }
         }
+    }
+
+    #[test]
+    fn the_suburbs_street_trees_turn_in_the_fall_mostly_deep_green_a_quarter_yellow() {
+        let (mut game, _h) = started();
+        game.road.extend_to(8100.0 * 6.0, 1.0);
+        let mut counts = [0usize; 4];
+        for side in 0..2u64 {
+            for (_, _, b, model) in city_along(&game, 0..8000, side) {
+                if model.kit.dir != config::TREES.dir {
+                    continue;
+                }
+                // Its colourway's colour: the colourways run through the
+                // fall's colours, each as many times over as its share.
+                let way = b.prefab - model.first;
+                let mut upto = 0;
+                let colour = config::TREE_FALL
+                    .iter()
+                    .position(|&(_, share)| {
+                        upto += share;
+                        way < upto
+                    })
+                    .expect("one of the fall's colours");
+                counts[colour] += 1;
+            }
+        }
+        let total = counts.iter().sum::<usize>();
+        assert!(total > 200, "only {total} street trees");
+        let shares = counts.map(|c| c as f32 / total as f32);
+        for (share, want) in shares.iter().zip([0.60, 0.25, 0.05, 0.10]) {
+            assert!(
+                (share - want).abs() < 0.05,
+                "deep green, yellow, green, red: {shares:?}"
+            );
+        }
+        // And each colour as it should be: deep green, yellow, green, red.
+        let [deep, yellow, fresh, red] = config::TREE_FALL.map(|(c, _)| c);
+        assert!(deep[1] > 2.0 * deep[0] && deep[1] < fresh[1], "deep green");
+        assert!(
+            yellow[0] > yellow[1] && yellow[1] > 10.0 * yellow[2],
+            "yellow"
+        );
+        assert!(fresh[1] > 2.0 * fresh[0], "green");
+        assert!(red[0] > 5.0 * red[1], "red");
     }
 
     #[test]
@@ -7824,7 +7893,7 @@ mod tests {
                 for (lot, kind, b, model) in placed {
                     // Not a street tree, which stands on the grass, nor a
                     // container stacked on another.
-                    if model.file.starts_with("tree-")
+                    if model.kit.dir == config::TREES.dir
                         || b.transform.position.y > config::GROUND_Y + 0.01
                     {
                         continue;
@@ -7887,7 +7956,7 @@ mod tests {
             .into_iter()
             .find(|(_, kind, b, m)| {
                 *kind == District::Industrial
-                    && !m.file.starts_with("tree-")
+                    && m.kit.dir != config::TREES.dir
                     && b.transform.position.y < config::GROUND_Y + 0.01
             })
             .expect("a factory");
@@ -8077,7 +8146,7 @@ mod tests {
                                 game.road.plane(b.transform.position),
                                 *start as f64 * f64::from(interval),
                             );
-                            !m.file.starts_with("tree-")
+                            m.kit.dir != config::TREES.dir
                                 && (s / f64::from(interval) - lot as f64).abs() < 0.6
                         });
                 match wall {
@@ -8234,10 +8303,13 @@ mod tests {
                     model.file
                 );
                 models.entry(kind).or_default().insert(model.file);
-                colourways
-                    .entry(kind)
-                    .or_default()
-                    .insert(b.prefab - model.first);
+                // (The street trees' colourways are the fall's colours.)
+                if model.kit.dir != config::TREES.dir {
+                    colourways
+                        .entry(kind)
+                        .or_default()
+                        .insert(b.prefab - model.first);
+                }
             }
         }
         for kind in District::ALL {
