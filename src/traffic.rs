@@ -239,6 +239,13 @@ pub(crate) struct Car {
     /// to the gore's nose: it speeds up to be at the run's own speed by then
     /// ([`crate::lanes::nearing_exit`]).
     pub(crate) hurry: Option<f32>,
+    /// Whether its lane closes within [`crate::config::TRAFFIC_CLOSING_LOOK`]
+    /// of its driving on: an exit's ramp about to leave the road with it. Then
+    /// as with the lane bending away along the ramp, a car that never takes
+    /// exits moves over at any gap the traffic leaves. (The road's own
+    /// traffic: the traffic coming the other way leaves by the entrances'
+    /// ramps, mirrored, and goes by their bending alone.)
+    pub(crate) closing: bool,
 }
 
 impl Driver {
@@ -556,7 +563,7 @@ pub(crate) fn drive(cars: &mut [Car], player: &Body, obstacles: &[Body], pace: f
             .chain(obstacles.iter().copied())
             .collect();
         let car = &mut cars[i];
-        let bending = car.shift[car.driver.lane].by != 0.0;
+        let bending = car.shift[car.driver.lane].by != 0.0 || car.closing;
         decide(
             &mut car.driver,
             &car.body,
@@ -603,12 +610,18 @@ fn decide(
     }
 
     // Signalling: move once the wait is over and the gap is there; give up if
-    // no gap comes.
+    // no gap comes. But signalling out of an exit-only lane it never takes,
+    // once the lane is bending away along the ramp, it goes at once, at any gap
+    // the traffic leaves, as it would unsignalled (below).
     if let Some((lane, wait)) = driver.pending {
         let wait = wait - dt;
+        let carried_off = bending && !driver.exits && !joinable[driver.lane];
+        let line = driver.line(lane);
         if !joinable[lane] {
             driver.pending = None;
-        } else if wait <= 0.0 && safe(me, cruise, lane, driver.line(lane), others, player) {
+        } else if (carried_off && player_leaves(me, line, player))
+            || (wait <= 0.0 && safe(me, cruise, lane, line, others, player))
+        {
             driver.from = driver.lane;
             driver.lane = lane;
             driver.pending = None;
@@ -875,6 +888,7 @@ mod tests {
             rails: Rails::default(),
             joinable: [true; LANES],
             shift: [Shift::default(); LANES],
+            closing: false,
             hurry: None,
         }
     }
@@ -1016,6 +1030,27 @@ mod tests {
         };
         assert!(!tight(false), "it waits for a safe gap");
         assert!(tight(true), "out of the exit's lane at once");
+        // ...and so it does as its lane is about to close, the ramp about to
+        // leave with it, before it has bent away at all: it is out as it goes.
+        let closing = |signalling: bool| {
+            let mut cars = vec![
+                car(2, -20.0, 0.5, signalling, 10.0),
+                car(1, -15.5, 0.5, false, 10.0),
+            ];
+            cars[0].driver.exits = false;
+            cars[0].driver.whim = 100.0;
+            cars[1].driver.whim = 100.0;
+            cars[0].joinable = [true, true, false];
+            // Signalling already, its wait not yet over.
+            if signalling {
+                cars[0].driver.pending = Some((1, TRAFFIC_SIGNAL_LEAD));
+            }
+            cars[0].closing = true;
+            drive(&mut cars, &player, &[], 20.0, FIXED_DT);
+            cars.iter().any(|c| !c.driver.exits && c.driver.lane == 1)
+        };
+        assert!(closing(false), "out of a closing lane at once");
+        assert!(closing(true), "signalling or not");
         // ...but never into a lane the player is coming up on.
         let player_coming = body(CarRunner::lane_x(1), -10.0, 30.0);
         let mut cars = vec![car(2, -20.0, 0.5, false, 10.0)];

@@ -210,7 +210,9 @@ of its own, so the lane sequence is unchanged) is a bus or a truck, one of
 (`LONG_VEHICLE_SHARE`, 30–38%), in the middle of the rightmost lane it may join, which is its
 `home`; and it never takes an exit (`Driver::exits` false). While its lane is exit-only (not
 `joinable`) it moves into the lane beside it (`decide`), signalling as it would, and once that
-lane is bending onto the ramp, at once, if the player is not in the way; `take_exits` and
+lane is bending onto the ramp, or is about to (`Car::closing`: within `TRAFFIC_CLOSING_LOOK` of its
+driving), at once, signalling or not, at any gap the traffic leaves if the player is not in the
+way, so it is never in the lane as the ramp takes it; `take_exits` and
 `oncoming_take_exits` pass over any driver that does not exit. The ambulance's driver does not exit
 either. The other carriageway of a two-way road draws its long vehicles the same way, from its own
 key, on its own right. They are built at their world size (`LONG_VEHICLE_WIDTH` wide, front
@@ -807,7 +809,7 @@ the binary is installed.
 
 | Asset | Role | Provenance |
 |---|---|---|
-| `sports_car.glb` | the player's car, and recoloured, the rival's | Quaternius, CC0 |
+| `sports_car.glb` | the player's car (the showroom's muscle car), and recoloured, the rival's | Quaternius, CC0 |
 | `car.glb`, `car2.glb`, `police_car.glb`, `suv.glb`, `sports_car2.glb`, `taxi.glb` | traffic cars (the police car is every cop) | Quaternius, CC0 |
 | `long/bus.glb`, `long/school_bus.glb`, `long/box_truck.glb`, `long/truck_trailer.glb`, `long/semi.glb` | the long vehicles, after the ambulance among the traffic's models (`FIRST_LONG_VEHICLE`): a city bus, a school bus, a box truck, the truck towing a box trailer, and its cab as a semi's tractor; built `LONG_VEHICLE_WIDTH` wide at their own lengths, front `+Z`, drawn as built (`as_built_fit`) | Quaternius Truck (Poly Pizza), CC0: the trailers built in its colours, and the buses built from its cab and box in the colours of his LowPoly Public Transport buses |
 | `ambulance.glb` | the ambulances that carry spare lives, after the rival among the traffic's models (`AMBULANCE_CAR`), fitted to `AMBULANCE_LEN`; its roof lamps `RedLights` and `WhiteLights`, flashing always | Quaternius LowPoly Public Transport, CC0, converted from OBJ |
@@ -1256,9 +1258,21 @@ chaser is sent if the flags ask.
 
 ### Pausing and the menus
 
-**The menus** ([`menu.rs`](../src/menu.rs)) are buttons one over another, one highlighted: the
-main menu's DRIVE and DRIVING SCHOOL (`MainChoice`, the highlight kept in the `Title`), and the pause
-menu's RESUME and QUIT (`PauseChoice`). `menu::step` is a menu's input for a step, a pure function:
+**The main menu is a wheel** ([`wheel.rs`](../src/wheel.rs)), as are the showroom's types of car:
+its items (`MainChoice`: DRIVE, DRIVING SCHOOL and UNLOCKABLES) stand round a drum turning through
+a band in its middle (`wheel::place`: an item `offset` round from the band stands
+`sin(offset·WHEEL_SPREAD_DEG)` down, as big as its cosine, and fades out half way round to the
+next but one, so on a small wheel an item going round the back is never seen to), and it goes
+round, past the last to the first. A `Wheel` keeps where it stands (`at`, in items, not wrapped, so
+it turns the way it was turned) and where it is turning to, easing there (`WHEEL_EASE`).
+`wheel::step` is its input: `Up`/`Down` turn it an item; the mouse, taking hold of it, drags it
+round (a pull past `WHEEL_TAP` of an item is a drag) and, let go, it settles on the nearest item;
+a tap on an item above or below turns it into the band, and a tap on the band, or `Space`,
+presses the item picked. The `Title` keeps the main menu's wheel. `Pointer` carries whether the
+button is held as well as whether it went down, for the drag.
+
+**The pause menu** ([`menu.rs`](../src/menu.rs)) is buttons one over another, one highlighted:
+RESUME and QUIT (`PauseChoice`). `menu::step` is a menu's input for a step, a pure function:
 `Up` and `Down` move the highlight, held at the ends; the cursor highlights what it moves over (only
 as it moves, so a resting cursor never takes the highlight back from the keys); `Space` presses the
 highlighted button and a click the one under the cursor. The game reads the mouse every step
@@ -1269,7 +1283,8 @@ from the same layout functions it draws with, so what is hit is what is drawn. A
 is white lettering on nothing, a soft dark shadow under it (`HUD_BUTTON_SHADOW`, the font's glow
 twin tinted dark) so it reads over the scene; the one highlighted has a faint white wash
 (`HUD_BUTTON_WASH`) and a white outline round it, glowing at night, and the others' lettering is a
-little faded (`HUD_BUTTON_DIM`). Only each menu's own sign, OFF-RAMP or PAUSED, is a green sign.
+little faded (`HUD_BUTTON_DIM`). Only each menu's own sign, OFF-RAMP, PAUSED or UNLOCKABLES, is a
+green sign.
 
 **Pausing.** While `Playing`, `Escape` or a click on the pause button pauses: `GameState::Paused`,
 in which `update` runs only the pause menu, so nothing else moves. The car goes quiet over
@@ -1291,6 +1306,74 @@ skips slots), priming as `init` does, a car on every traffic lot. The title star
 `Title::reveal_at`: its sign up on black, the black lifting on the drone's view, no logos. The
 engine stops, the music loop stops (the menu is the traffic alone; the music starts again as the
 next run does), and the traffic layer comes back up to `TITLE_TRAFFIC_VOLUME`.
+
+### Unlockables: the showroom
+
+UNLOCKABLES on the main menu is `GameState::Unlockables`, with a `Showroom`
+([`showroom.rs`](../src/showroom.rs)) beside the `Title`, which stays (its drone keeps swaying, its
+highlight kept). `showroom.rs` is the move's timing, pure functions of how far along it is
+(`along`: seconds from the key, run backwards on the way back): the camera looks up from the
+drone's view (`SHOWROOM_LOOK_UP`), rises `SHOWROOM_SKY` (`SHOWROOM_RISE`), falls at the showroom
+(`SHOWROOM_FALL`) and looks down at the car (`SHOWROOM_LOOK_DOWN`), 2.5 s in all
+(`SHOWROOM_IN`), each stage overlapping the next a little. The camera is a heading and a pitch
+(`CarRunner::showroom_view`): its pitch eases from the drone's up to `SHOWROOM_SKY_PITCH_DEG`
+and, at the showroom, down to the car's; its heading turns from the drone's to the showroom's
+(`Showroom::looking`, the shorter way round) only while it is looking up into the sky, so the
+turn is never seen against the ground.
+
+**The world moves on at the top of the rise.** The scene fills only ahead of its focus, so the
+showroom is further along the road: `showroom_at` picks it `SHOWROOM_AWAY` on from the title's
+start, how far drawn from the seed and a count of visits (a place of its own each time), and
+steps on to a level stretch whose three lanes are each their own (`lanes::joinable` all open: no
+exit lane leaving, no entrance lane joining) from `SHOWROOM_CLEAR` back down the road to past its
+camera, no interchange within `INTERCHANGE_OPEN_BLEND`. When the camera reaches the top
+(`Showroom::due`), `move_to_the_showroom` despawns every car (traffic, oncoming, ramp riders,
+ghosts) and walks the stream on (`walk_to`, as QUIT does) with `spawn_lot`'s `traffic` off, so no
+lot it fills gets a car; `keep_title_view` keeps the world `DRONE_VIEW` back down the road from
+the car, as the camera looks that way. Looking up, nothing on the ground is in view, so the move
+is unseen, and the frame it costs (some 80–100 ms in a release build) falls where the camera
+stands still at the top. Both sides of the swap draw the camera from the same heading and pitch,
+so it looks the same way before and after.
+
+**The car** stands in the middle lane: `car_hidden` is false while the world is at the showroom,
+`place_player` lifts it by `Showroom::lift` (`SHOWROOM_HOVER`, bobbing by `SHOWROOM_BOB`) and its
+heading turns at `SHOWROOM_SPIN`, at `SHOWROOM_FACING` (front three quarters) as the camera has
+looked down at it. The camera stands in front of it (`showroom_back`: far enough that the circle
+it turns in fills `SHOWROOM_FRAME` of the view's width, so it fits an upright phone too),
+`SHOWROOM_EYE` over the road, looking back down the road as the drone does.
+
+**The signs** fade up as the camera looks down (`Showroom::signs`) while the main menu's fade as it
+looks up (`Showroom::menu`): a green UNLOCKABLES sign high, and at the foot, where the main menu's
+wheel stands, a wheel of the types of car (`SHOWROOM_CARS`: each type's name, how many paints it
+comes in, and if none of it can be driven yet, the traffic car standing in for it), with arrows
+either side of its band for the paints of the type shown, dimmed (`HUD_BROWSE_DIM`) while it has
+only the one. The pick is a `Pick` (a type and its paint); the one shown is the one driven
+(`CarRunner::driven`), so there is nothing to confirm, but for a type not to be driven yet, which
+leaves the car driven as it was.
+
+**Blacked out.** A type not to be driven yet (the sports cars and the crossovers, so far) stands in
+the car's place as a model of its own (`SHOWROOM_CARS`' `locked`: the traffic's `sports_car2.glb` and
+`suv.glb`), blacked out
+(`CarRunner::blacked_out`, `PlacedModel::BlackedOut`): its meshes uploaded at start-up with every
+vertex coloured `SHOWROOM_BLACKED_OUT` (`load_blacked_out_model`; the vertex-colour pipeline ignores
+a material's base colour, so the colour has to be in the mesh), drawn with no clear coat and
+nothing on it lit, and no headlamps cast from it at night. Every light the shader adds is in
+proportion to a surface's colour, so a black one stays black: a flat silhouette. The muscle cars
+are the player's own car, the one type that can be driven, and the one shown to begin with.
+
+The U-turn sign for
+going back stands in the pause button's corner square (`top_rects(..).pause`): a white regulatory
+plate, black bordered, the sign kit's `Picture::UTurn` in ink. `showroom_rects` gives the HUD's
+own rects for clicking. The wheel turns as the main menu's does (a new type in its first paint),
+`Left`/`Right` or the arrows go through its paints; `Escape` or the U-turn sign goes back.
+
+**Back.** `leave_the_showroom` picks the next main menu at once, its drone's view beginning past
+everything the showroom streamed (`title_start_from(show.s + spawn_ahead + spawn_interval)`), so
+the walk fills its view with traffic; the camera turns to its drone's heading up in the sky. At
+the top, `move_to_the_drone` makes it the `Title` and walks there, clearing the car's lane as QUIT
+does. The freeway's traffic layer fades to silence over the rise there and back up to
+`TITLE_TRAFFIC_VOLUME` over the fall back. When the move is done the `Showroom` goes and the game is
+`Ready` on the title, UNLOCKABLES highlighted.
 
 ### Sound
 

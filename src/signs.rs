@@ -296,11 +296,14 @@ pub(crate) enum Picture {
     Octagon,
     /// The octagon's border, inset from its edge.
     OctagonBorder,
+    /// A U-turn sign's arrow: up on the right, over the top and down on the
+    /// left to its head.
+    UTurn,
 }
 
 impl Picture {
     /// Every picture, in the atlas's order.
-    pub(crate) const ALL: [Picture; 13] = [
+    pub(crate) const ALL: [Picture; 14] = [
         Picture::Needle,
         Picture::Thread,
         Picture::Car,
@@ -314,6 +317,7 @@ impl Picture {
         Picture::SkidMarks,
         Picture::Octagon,
         Picture::OctagonBorder,
+        Picture::UTurn,
     ];
 
     /// Its signed distance at `p`, positive inside, in its box's units.
@@ -432,6 +436,7 @@ impl Picture {
                 body.max(cabin).min(-window).max(wheels)
             }
             Picture::Octagon => octagon(p),
+            Picture::UTurn => u_turn(p),
             Picture::OctagonBorder => {
                 let (inset, stroke) = OCTAGON_BORDER;
                 stroke * 0.5 - (octagon(p) - inset - stroke * 0.5).abs()
@@ -478,6 +483,44 @@ fn octagon(p: [f32; 2]) -> f32 {
     });
     polygon_distance(p, &corners) + round
 }
+
+/// A U-turn sign's arrow's signed distance at `p`, in a picture's box,
+/// centred in it: a stroke up the right, cut square at its foot, over the top
+/// in a half circle, and down the left to an arrowhead pointing down, its
+/// tip level with the right's foot.
+fn u_turn(p: [f32; 2]) -> f32 {
+    let [radius, stroke, reach, head, head_half] = U_TURN;
+    let q = add(p, u_turn_middle());
+    let mut path = [[0.0f32; 2]; 15];
+    path[0] = [radius, reach + stroke];
+    for (i, point) in path[1..14].iter_mut().enumerate() {
+        let angle = std::f32::consts::PI * i as f32 / 12.0;
+        *point = [radius * angle.cos(), -radius * angle.sin()];
+    }
+    path[14] = [-radius, reach - head + stroke];
+    let line = polyline(q, &path, stroke).min(reach - q[1]);
+    let tip = polygon_distance(
+        q,
+        &[
+            [-radius - head_half, reach - head],
+            [-radius + head_half, reach - head],
+            [-radius, reach],
+        ],
+    );
+    line.max(tip)
+}
+
+/// Where the middle of the U-turn's arrow is, from its half circle's middle,
+/// which it is drawn about.
+fn u_turn_middle() -> [f32; 2] {
+    let [radius, stroke, reach, _, head_half] = U_TURN;
+    [0.5 * (stroke - head_half), 0.5 * (reach - radius - stroke)]
+}
+
+/// The U-turn's arrow: its half circle's radius, its stroke's half width, how
+/// far down from the half circle's middle its ends reach, its head's length
+/// and its head's half width.
+const U_TURN: [f32; 5] = [0.17, 0.065, 0.45, 0.22, 0.155];
 
 /// The octagon's border: how far in from its edge it starts, and how wide.
 const OCTAGON_BORDER: (f32, f32) = (0.03, 0.04);
@@ -1074,6 +1117,47 @@ mod tests {
         for p in [[0.35, 0.35], [-0.35, 0.35], [0.35, -0.35], [-0.35, -0.35]] {
             assert!(polygon_distance(p, &points) < 0.0, "{p:?} a corner");
         }
+    }
+
+    #[test]
+    fn the_u_turn_is_centred_fills_its_box_and_turns_back_down_on_the_left() {
+        // Where it is inked, sampled across its box.
+        let (mut lo, mut hi) = ([f32::MAX; 2], [f32::MIN; 2]);
+        for i in 0..=200 {
+            for j in 0..=200 {
+                let p = [i as f32 / 200.0 - 0.5, j as f32 / 200.0 - 0.5];
+                if u_turn(p) > 0.0 {
+                    for axis in 0..2 {
+                        lo[axis] = lo[axis].min(p[axis]);
+                        hi[axis] = hi[axis].max(p[axis]);
+                    }
+                }
+            }
+        }
+        for axis in 0..2 {
+            assert!((lo[axis] + hi[axis]).abs() < 0.02, "centred: {lo:?} {hi:?}");
+        }
+        assert!(hi[1] - lo[1] > 0.65 && hi[0] - lo[0] > 0.5, "{lo:?} {hi:?}");
+        // From its half circle's middle: up the right and down the left, over
+        // the top, open under it, its head at the bottom on the left broader
+        // than its stroke, and the right's foot cut square.
+        let [radius, stroke, reach, head, head_half] = U_TURN;
+        let middle = u_turn_middle();
+        let at = |x: f32, y: f32| u_turn([x - middle[0], y - middle[1]]);
+        assert!(at(radius, 0.25) > 0.0, "the right stroke");
+        assert!(at(-radius, 0.05) > 0.0, "the left stroke");
+        assert!(at(0.0, -radius) > 0.0, "over the top");
+        assert!(at(0.0, 0.15) < 0.0, "open under it");
+        assert!(
+            at(-radius - head_half + 0.04, reach - head + 0.02) > 0.0,
+            "its head"
+        );
+        assert!(
+            at(-radius - stroke - 0.02, 0.05) < 0.0,
+            "its stroke narrower"
+        );
+        assert!(at(radius + stroke - 0.01, reach - 0.01) > 0.0, "cut square");
+        assert!(at(radius, reach + 0.01) < 0.0, "at its foot");
     }
 
     #[test]

@@ -154,13 +154,13 @@ sounds, `font.bin` and its licence `font-OFL.txt`, and the engine's logo, `engin
 
 | Key | Action |
 | --- | --- |
-| `Left` | Steer left, for as long as it is held |
-| `Right` | Steer right, for as long as it is held |
-| `Up` | Accelerate, for as long as it is held; in a menu, the button above |
-| `Down` | Brake, for up to 0.3 s: any longer and the camera runs into the car; in a menu, the button below |
+| `Left` | Steer left, for as long as it is held; in the showroom, the paint before |
+| `Right` | Steer right, for as long as it is held; in the showroom, the next paint |
+| `Up` | Accelerate, for as long as it is held; in a menu, the button above (on a wheel, the item above) |
+| `Down` | Brake, for up to 0.3 s: any longer and the camera runs into the car; in a menu, the button below (on a wheel, the item below) |
 | `Space` | Press the highlighted button (on the main menu, DRIVE starts the run); replay after a crash |
-| `Escape` | Pause the run, and resume it |
-| Mouse | Click a menu's button, or the pause button (top right) |
+| `Escape` | Pause the run, and resume it; in the showroom, go back to the main menu |
+| Mouse | Click a menu's button, or the pause button (top right); drag a wheel round, or tap an item on it; in the showroom, the paint arrows or the U-turn sign (top right) |
 | `Cmd-Q` | Quit (as does the window's close button) |
 
 The car drives forward by itself, speeding up as the run goes on, and the arrow keys
@@ -324,13 +324,17 @@ A session opens on black. Stick Shift Engine's logo fades up and away, then the 
 own sign fades up: a green guide sign reading OFF-RAMP with an exit arrow. Then the
 black lifts on the freeway seen from a drone hovering beside it, swaying a little,
 looking back down the road through a long lens at the traffic coming up it. The main
-menu comes up at the foot of the screen: two buttons, DRIVE over DRIVING SCHOOL, white
-lettering on nothing (a soft shadow under it reads over the scene), the one highlighted
-outlined in white. Only the OFF-RAMP sign (and, paused, the PAUSED sign) is on green.
-Nothing skips any of it: the
-menu takes its keys once it is up, about six seconds in. `Up` and `Down` move between
-the buttons (DRIVE is highlighted to begin with), the mouse highlights what it moves
-over, and `Space` or a click presses one. DRIVING SCHOOL does nothing yet.
+menu comes up at the foot of the screen as a wheel: DRIVE, DRIVING SCHOOL and
+UNLOCKABLES round a drum, the one picked in a band outlined in white, the ones either side
+of it above and below, smaller and fainter, white lettering on nothing (a soft shadow
+under it reads over the scene). The wheel goes round: on past UNLOCKABLES is DRIVE again.
+Only the OFF-RAMP sign (and, paused, the PAUSED sign; in the showroom, the UNLOCKABLES
+sign) is on green. Nothing skips any of it: the menu takes its keys once it is up, about
+six seconds in. `Up` and `Down` turn the wheel an item at a time (DRIVE is in the band to
+begin with), easing round; the mouse drags it round, pulled up or down, and lets it
+settle on the nearest; a tap on the item above or below turns that one into the band; and
+`Space`, or a tap on the band, presses what is in it. DRIVING SCHOOL does nothing yet;
+UNLOCKABLES goes to [the showroom](#unlockables).
 
 Your car waits out of sight, far back down the road, and its lane stays open: the
 traffic keeps to its lanes on the title, and keeps coming however long you watch. Press
@@ -338,6 +342,30 @@ DRIVE and the car comes up that lane out of the haze, fast. It goes past the dro
 braking down to the run's speed, while the drone swings round behind it and its lens
 widens: it becomes the chase camera. One second after the key the car is yours, and the
 score fades up. (How it all sounds is [below](#the-hud).) A replay after a crash starts straight away, as it always has.
+
+### Unlockables
+
+UNLOCKABLES on the main menu goes to the showroom of the cars to drive. The camera looks
+up from the drone's view into the sky and rises into it, and the freeway's sound fades
+away under it. Up there, out of its sight, the world moves on to a level stretch of
+three-lane road further along, picked at random each time (each lane its own, no
+interchange near), with no traffic on it at all. The camera comes down to the road there
+still looking up, the buildings rising round it, and looks down at your car: in the
+middle lane, floating a hair over the road, turning slowly, the camera in front of it
+looking back down the road. About two and a half seconds from the key to the car.
+
+Over it, a green UNLOCKABLES sign, and at the foot, where the main menu's wheel stands, a
+wheel of the types of car (SPORTS CARS, MUSCLE CARS, CROSSOVERS), turned as the main
+menu's is, with arrows either side of its band: `Left` and `Right` (or the arrows,
+clicked) go through the paints of the type shown, dimmed while it has only the one. The
+car shown is the car you drive; there is nothing to confirm. Your car is a muscle car, for
+now the only one, in its own paint. None of the sports cars or crossovers can be driven
+yet: turned to, each stands in the car's place blacked out, a flat black silhouette of its
+shape (a sports coupé, an SUV) turning on the road, and the car you drive stays the
+muscle car. In the top-right corner, where the pause button stands while driving, a white U-turn
+sign: click it, or press `Escape`, and the same move plays the other way, up into the
+sky and down to the main menu on a freeway further on with its traffic and its sound
+back, UNLOCKABLES still highlighted.
 
 ### Pausing
 
@@ -691,8 +719,10 @@ One line per module in [`src/`](src), and what it owns:
 | [`lighting.rs`](src/lighting.rs) | The night lights a frame adds: the player's headlight beams, a chasing cop's flashing roof bar, the streetlights and every traffic car's beam, in priority order, fading in far ahead and inside the renderer's light budget. |
 | [`render.rs`](src/render.rs) | The render pass: pushes the time of day's sun and sky and adds the night lights, gathers this frame's transforms from the ECS world, and records the draws grouped by pipeline and texture, with glowing parts emissive after dark. Allocates no GPU resources. |
 | [`title.rs`](src/title.rs) | The title a session opens on: when each part of it is up (the engine's logo, the game's sign, the black lifting on the drone's view, the main menu), the drone's sway, and the drive-in, from the start key to the player having the car (the car's way up the road, slowing evenly to the run's speed; the camera going over from the drone to the chase; its lens widening). Pure timing and motion; `game.rs` keeps the drone's world and traffic going and points the camera, `hud.rs` draws it. |
-| [`menu.rs`](src/menu.rs) | The menus' choices (the main menu's DRIVE and DRIVING SCHOOL, the pause menu's RESUME and QUIT) and a menu's input for a step: `Up`/`Down` move the highlight, the cursor highlights what it moves over, `Space` or a click presses. Pure; `game.rs` reads the input and does what was pressed, `hud.rs` draws them. |
-| [`hud.rs`](src/hud.rs) | The on-screen HUD, laid out as freeway signs: loads the SDF font atlas and the engine's logo and draws the title (the engine's logo, the game's sign and the main menu's buttons, each fading as the title has it), the pause button and the pause menu, the score plate and the spare life's and "×2" signs beside it, the POLICE PURSUIT and ROAD RAGE signs, the game-over plaque and board, their night glow, and the screen washes through the engine's 2D overlay seam. Allocation-free, letter-spaced text via `StackStr` + `FontAtlas::layout`. |
+| [`wheel.rs`](src/wheel.rs) | A menu as a wheel (the main menu, the showroom's types of car): its items round a drum turning through a band, the ones either side smaller and fainter, going round past the last to the first; turned an item at a time by the keys, dragged round by the mouse and settling on the nearest, a tap on an item above or below turning it into the band and one on the band pressing it; easing from item to item. Pure; `hud.rs` draws it, `game.rs` feeds it the input. |
+| [`showroom.rs`](src/showroom.rs) | UNLOCKABLES' showroom: the move there and back (looking up from the drone, rising into the sky, the world moving on at the top, coming down still looking up and looking down at the car; the turn between the two ways it looks, made up in the sky), how opaque the main menu and the showroom's signs are, and how the car floats and turns. Pure timing and motion; `game.rs` moves the world and points the camera, `hud.rs` draws the signs. |
+| [`menu.rs`](src/menu.rs) | The menus' choices (the main menu's DRIVE, DRIVING SCHOOL and UNLOCKABLES, the pause menu's RESUME and QUIT) and a menu's input for a step: `Up`/`Down` move the highlight, the cursor highlights what it moves over, `Space` or a click presses. Pure; `game.rs` reads the input and does what was pressed, `hud.rs` draws them. |
+| [`hud.rs`](src/hud.rs) | The on-screen HUD, laid out as freeway signs: loads the SDF font atlas and the engine's logo and draws the title (the engine's logo, the game's sign and the main menu's buttons, each fading as the title has it), the main menu's and the showroom's wheels, the showroom's signs (UNLOCKABLES, the paint arrows and the U-turn sign), the pause button and the pause menu, the score plate and the spare life's and "×2" signs beside it, the POLICE PURSUIT and ROAD RAGE signs, the game-over plaque and board, their night glow, and the screen washes through the engine's 2D overlay seam. Allocation-free, letter-spaced text via `StackStr` + `FontAtlas::layout`. |
 | [`signs.rs`](src/signs.rs) | The sign kit the HUD is built from: rounded plates (nine-sliced), key-cap outlines, arrows, the multiplication sign, the spare life's cross, and the pictures (a warning diamond, a stop sign's octagon and more) as signed-distance fields generated at startup, and the glow atlas for their night glow. |
 
 ## Asset bakers (`examples/`)
@@ -745,7 +775,7 @@ font's full licence text is committed alongside it as `assets/font-OFL.txt`.
 
 | Asset | Source | Licence |
 | --- | --- | --- |
-| `sports_car.glb` (player, and recoloured, the rival), `car.glb`, `car2.glb`, `police_car.glb`, `suv.glb`, `sports_car2.glb`, `taxi.glb` (traffic) | **Quaternius** car models ([Realistic Car Pack](https://quaternius.itch.io/lowpoly-cars)) | CC0 1.0 — public domain, no attribution required |
+| `sports_car.glb` (player, the muscle car, and recoloured, the rival), `car.glb`, `car2.glb`, `police_car.glb`, `suv.glb`, `sports_car2.glb`, `taxi.glb` (traffic) | **Quaternius** car models ([Realistic Car Pack](https://quaternius.itch.io/lowpoly-cars)) | CC0 1.0 — public domain, no attribution required |
 | `long/box_truck.glb`, `long/truck_trailer.glb`, `long/semi.glb`, `long/school_bus.glb`, `long/bus.glb` (the trucks and buses) | **Quaternius** Truck ([Poly Pizza](https://poly.pizza/m/cXw6oiFtZ8)): the box truck as it is; as the tractor of a box trailer on a drawbar, and (its cab) of a semi-trailer, both trailers built for the game in its colours; and built into the two buses, in the colours of the buses of his LowPoly Public Transport ([OpenGameArt](https://opengameart.org/content/lowpoly-public-transport)): its cab and its box drawn out long (the school bus), and its box alone drawn out long with a flat front (the city bus) | CC0 1.0 — public domain, no attribution required |
 | `ambulance.glb` (the ambulances that carry spare lives) | **Quaternius** LowPoly Public Transport's Ambulance ([OpenGameArt](https://opengameart.org/content/lowpoly-public-transport)), converted from its OBJ to glTF, its colours given and its lamps named for the game's glowing materials | CC0 1.0 — public domain, no attribution required |
 | `city/commercial/*.glb` (downtown and the city: `building-a`–`n`, `building-skyscraper-a`–`e`, and the colour maps `colormap`, `colourway-a` and `-b`) | **Kenney** City Kit (Commercial) 2.1 ([kenney.nl](https://kenney.nl/assets/city-kit-commercial)), its colour maps on quads, each model with a 1-pixel placeholder in their place | CC0 1.0 — public domain, no attribution required |

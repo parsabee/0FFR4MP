@@ -706,6 +706,11 @@ pub(crate) const TRAFFIC_SIGNALLERS: f32 = 0.75;
 /// How long a signalling driver's blinker is on before the car moves over, in
 /// seconds.
 pub(crate) const TRAFFIC_SIGNAL_LEAD: f32 = 1.0;
+/// A car that never takes exits, still in an exit-only lane that has had no
+/// safe gap beside it, moves over at any gap the traffic leaves from this many
+/// seconds of its driving short of where the exit's ramp leaves with the lane:
+/// so it is out of it as it goes.
+pub(crate) const TRAFFIC_CLOSING_LOOK: f32 = 0.5;
 /// A signalling driver gives up on a lane change it has waited this long for
 /// a gap to make, in seconds.
 pub(crate) const TRAFFIC_SIGNAL_PATIENCE: f32 = 3.0;
@@ -749,7 +754,7 @@ pub(crate) const CAR_YAW: f32 = std::f32::consts::PI;
 // hold regardless of the process working directory or where the binary lives.
 
 /// The committed **player** car model, imported at startup: the CC0
-/// Quaternius Sports Car (`.glb`, public domain).
+/// Quaternius Sports Car (`.glb`, public domain), the showroom's muscle car.
 pub(crate) const PLAYER_CAR_ASSET: &str = "sports_car.glb";
 
 /// The committed **traffic** car models (CC0 Quaternius, public domain). Each
@@ -1839,9 +1844,8 @@ pub(crate) const HUD_BUTTON_FRAME: SignFrame = SignFrame {
     inset: 3.0,
     stroke: 2.5,
 };
-/// A button's lettering size, in points...
-pub(crate) const HUD_BUTTON_PT: f32 = 20.0;
-/// ...and the main menu's DRIVE's, the larger, the one it is all for.
+/// A button's lettering size, in points: the pause menu's, and the one in the
+/// main menu's wheel's band.
 pub(crate) const HUD_BUTTON_MAIN_PT: f32 = 30.0;
 /// Space inside a button's border around its lettering: `[across, down]`.
 pub(crate) const HUD_BUTTON_PAD: [f32; 2] = [28.0, 14.0];
@@ -1856,6 +1860,19 @@ pub(crate) const HUD_BUTTON_DIM: [f32; 4] = [1.0, 1.0, 1.0, 0.72];
 pub(crate) const HUD_BUTTON_SHADOW: [f32; 4] = [0.0, 0.0, 0.0, 0.55];
 /// The main menu's buttons stand this far up from the foot of the safe area.
 pub(crate) const HUD_MENU_BOTTOM: f32 = 36.0;
+/// A wheel ([`crate::wheel`]: the main menu, and the showroom's types of car):
+/// the gap between its band and the lettering of the items either side of
+/// it, in points...
+pub(crate) const HUD_WHEEL_GAP: f32 = 14.0;
+/// ...how far round its drum one item stands from the next, in degrees (the
+/// items either side of the band as big as its cosine)...
+pub(crate) const WHEEL_SPREAD_DEG: f32 = 40.0;
+/// ...how quickly it eases round to an item: the seconds it takes to close
+/// all but a third of the way...
+pub(crate) const WHEEL_EASE: f32 = 0.06;
+/// ...and how far the mouse must pull it, in items, for a press to be a drag
+/// rather than a tap.
+pub(crate) const WHEEL_TAP: f32 = 0.15;
 /// Letter-spacing of a button's lettering.
 pub(crate) const HUD_TRACK_BUTTON: f32 = 0.14;
 /// The pause button: a stop sign, a red octagon, white bordered...
@@ -1873,6 +1890,24 @@ pub(crate) const PAUSE_HUSH: f32 = 0.15;
 pub(crate) const HUD_PAUSED_PT: f32 = 48.0;
 /// See [`HUD_PAUSED_PT`].
 pub(crate) const HUD_PAUSED_PAD: f32 = 22.0;
+/// The showroom (UNLOCKABLES): high on the screen, a green sign reading
+/// UNLOCKABLES as the PAUSED sign does, its top this far under the top of the
+/// safe area...
+pub(crate) const HUD_SHOWROOM_TOP: f32 = 30.0;
+/// ...and at the foot, where the main menu's buttons stand, a stack of the
+/// types of car, each a menu's button, its lettering this size, in points,
+/// the one shown highlighted...
+pub(crate) const HUD_CAR_TYPE_PT: f32 = 24.0;
+/// ...and either side of that one, arrows for going through its paints, this
+/// big, in points, this far from it...
+pub(crate) const HUD_BROWSE_PT: f32 = 30.0;
+/// See [`HUD_BROWSE_PT`].
+pub(crate) const HUD_BROWSE_GAP: f32 = 12.0;
+/// ...faded to this while there is only the one paint.
+pub(crate) const HUD_BROWSE_DIM: f32 = 0.4;
+/// Its U-turn sign, for going back, stands where the pause button does while
+/// driving; its arrow fills this share of the sign inside its border.
+pub(crate) const HUD_U_TURN: f32 = 0.92;
 
 // ---------------------------------------------------------------------------
 // The title (see `title.rs`)
@@ -1950,6 +1985,118 @@ pub(crate) const DRONE_FOLLOW_FROM: f32 = 0.45;
 /// The share of the drive-in at which the car's brake lights come on, as it
 /// slows to the run's speed.
 pub(crate) const DRONE_BRAKE_FROM: f32 = 0.55;
+
+// ---------------------------------------------------------------------------
+// Unlockables (see `showroom.rs`)
+// ---------------------------------------------------------------------------
+//
+// The main menu's UNLOCKABLES: the camera looks up from the drone's view into
+// the sky and rises into it; under it, out of its sight, the world moves on to
+// a stretch of three-lane road further along with no traffic on it. It comes
+// down to the road there still looking up, and looks down at the car, turning
+// slowly a hair over the road. Each stage begins, from when UNLOCKABLES is
+// pressed, as the one before it ends or a little before; two and a half
+// seconds in all. BACK plays it the other way, back to a main menu of its own
+// further on still.
+
+/// The camera looking up from the drone's view into the sky: from when, and
+/// over how long, in seconds...
+pub(crate) const SHOWROOM_LOOK_UP: [f32; 2] = [0.0, 0.75];
+/// ...rising into it, to where the world moves on under it...
+pub(crate) const SHOWROOM_RISE: [f32; 2] = [0.45, 0.55];
+/// ...coming down to the road at the showroom, still looking up...
+pub(crate) const SHOWROOM_FALL: [f32; 2] = [1.0, 0.55];
+/// ...and looking down at the car.
+pub(crate) const SHOWROOM_LOOK_DOWN: [f32; 2] = [1.3, 1.2];
+/// From UNLOCKABLES to the car on the screen, its signs up.
+pub(crate) const SHOWROOM_IN: f32 = SHOWROOM_LOOK_DOWN[0] + SHOWROOM_LOOK_DOWN[1];
+/// How high over the road the camera rises: high enough that, looking up,
+/// nothing on the ground is in its view.
+pub(crate) const SHOWROOM_SKY: f32 = 100.0;
+/// How far up it looks in the sky: degrees over level. Steeply, but not so
+/// steeply that the tops of the buildings leave its view at once as it rises,
+/// or come into it only at the last as it comes down.
+pub(crate) const SHOWROOM_SKY_PITCH_DEG: f32 = 65.0;
+/// Its lens from the sky down to the car: its vertical field of view, in
+/// degrees (the drone's long lens widening to it as it looks up).
+pub(crate) const SHOWROOM_FOV_DEG: f32 = 34.0;
+/// The camera at the car: this high over the road, in front of it, looking
+/// back down the road at the car this high over the road.
+pub(crate) const SHOWROOM_EYE: [f32; 2] = [1.3, 0.55];
+/// It stands far enough back that the circle the car turns in fills this
+/// share of the view's width (or of its height, if that is the narrower),
+/// and never nearer than this.
+pub(crate) const SHOWROOM_FRAME: [f32; 2] = [0.55, 6.0];
+/// ...and never further than this (an upright phone's view is narrow).
+pub(crate) const SHOWROOM_BACK_MOST: f32 = 32.0;
+/// The car: how far it floats over the road...
+pub(crate) const SHOWROOM_HOVER: f32 = 0.12;
+/// ...bobbing this far up and down, over this many seconds...
+pub(crate) const SHOWROOM_BOB: [f32; 2] = [0.02, 3.2];
+/// ...turning this fast, in radians a second (once round in 18 seconds)...
+pub(crate) const SHOWROOM_SPIN: f32 = 0.35;
+/// ...from this heading against the road as the camera has looked down at
+/// it: its front three quarters to the camera in front of it.
+pub(crate) const SHOWROOM_FACING: f32 = 0.6;
+/// Where the showroom is: this far on along the road from where the drone's
+/// car would begin, and up to this far, picked at random each time...
+pub(crate) const SHOWROOM_AWAY: [f32; 2] = [400.0, 1000.0];
+/// ...on, if need be, to a level stretch with all three lanes open from this
+/// far back down the road from the car to its camera, and no interchange
+/// within [`INTERCHANGE_OPEN_BLEND`] of any of it. The world is kept as far
+/// back down the road as the drone's is ([`DRONE_VIEW`]).
+pub(crate) const SHOWROOM_CLEAR: f32 = 120.0;
+/// The main menu fading away as the camera begins to look up, and the
+/// showroom's signs fading up as it looks down at the car, over this long.
+pub(crate) const SHOWROOM_FADE: f32 = 0.3;
+/// A type of car in the showroom.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ShowroomCar {
+    /// Its name, on its row of the showroom's stack.
+    pub(crate) name: &'static str,
+    /// While none of its cars can be driven yet, the model whose shape
+    /// stands in for it, blacked out.
+    pub(crate) locked: Option<&'static str>,
+    /// How many paints it comes in.
+    pub(crate) paints: usize,
+}
+
+/// The types of car there are, in order round the showroom's wheel: the
+/// sports cars and the crossovers, neither of which can be driven yet, each
+/// shown blacked out in a shape of its own (the traffic's sports coupé and its
+/// SUV), and the muscle cars, so far only the one, the player's own car
+/// ([`PLAYER_CAR_ASSET`]) in its own paint.
+pub(crate) const SHOWROOM_CARS: [ShowroomCar; 3] = [
+    ShowroomCar {
+        name: "SPORTS CARS",
+        locked: Some("sports_car2.glb"),
+        paints: 1,
+    },
+    ShowroomCar {
+        name: "MUSCLE CARS",
+        locked: None,
+        paints: 1,
+    },
+    ShowroomCar {
+        name: "CROSSOVERS",
+        locked: Some("suv.glb"),
+        paints: 1,
+    },
+];
+/// A car not to be driven yet, blacked out: every part of it drawn in this
+/// colour, with this much clear coat. Black, with none: every light the
+/// renderer shades a surface with is in proportion to its colour, so nothing
+/// lights it, and it stands as a flat black silhouette.
+pub(crate) const SHOWROOM_BLACKED_OUT: ([f32; 4], f32) = ([0.0, 0.0, 0.0, 1.0], 0.0);
+
+// The stages in order, the world moving on at the top of the rise, where the
+// camera falls from.
+const _: () = assert!(SHOWROOM_RISE[0] + SHOWROOM_RISE[1] == SHOWROOM_FALL[0]);
+const _: () = assert!(SHOWROOM_LOOK_UP[0] + SHOWROOM_LOOK_UP[1] < SHOWROOM_FALL[0]);
+const _: () = assert!(SHOWROOM_LOOK_DOWN[0] > SHOWROOM_FALL[0]);
+const _: () = assert!(SHOWROOM_FALL[0] + SHOWROOM_FALL[1] <= SHOWROOM_IN);
+const _: () = assert!(SHOWROOM_IN > 2.0 && SHOWROOM_IN < 3.0);
+const _: () = assert!(2.0 * SHOWROOM_FADE < SHOWROOM_IN);
 
 // ---------------------------------------------------------------------------
 // Time of day

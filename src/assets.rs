@@ -169,7 +169,7 @@ pub(crate) fn load_painted_model(
     fit: fn(&stickshift_assets::SceneAsset) -> Transform,
     paint: Option<Paint>,
 ) -> Model {
-    load_model_with(cache, renderer, path, fit, paint, None, None)
+    load_model_with(cache, renderer, path, fit, paint, None, None, None)
 }
 
 /// Two cells of a colour atlas to swap, as (column, row), and the side of a
@@ -194,7 +194,21 @@ pub(crate) fn load_recoloured_model(
     fit: fn(&stickshift_assets::SceneAsset) -> Transform,
     swap: CellSwap,
 ) -> Model {
-    load_model_with(cache, renderer, path, fit, None, Some(swap), None)
+    load_model_with(cache, renderer, path, fit, None, Some(swap), None, None)
+}
+
+/// [`load_model`], every part of it coloured `black` (a car not to be driven
+/// yet, in the showroom, whose shape alone shows): its parts coloured per
+/// vertex uploaded again in that colour. A part with a texture keeps it, and
+/// is blacked out as it is drawn, by its material's base colour.
+pub(crate) fn load_blacked_out_model(
+    cache: &mut AssetCache,
+    renderer: &mut dyn Renderer,
+    path: &str,
+    fit: fn(&stickshift_assets::SceneAsset) -> Transform,
+    black: [f32; 3],
+) -> Model {
+    load_model_with(cache, renderer, path, fit, None, None, None, Some(black))
 }
 
 /// One of the city's models (see [`crate::city`]), at [`CITY_KIT_SCALE`] times
@@ -219,7 +233,7 @@ pub(crate) fn load_city_model(
     paint: Option<Paint>,
 ) -> Model {
     let city = colours.map(|colours| (colours, windows));
-    let mut model = load_model_with(cache, renderer, path, city_fit, paint, None, city);
+    let mut model = load_model_with(cache, renderer, path, city_fit, paint, None, city, None);
     if scale != 1.0 {
         // A prop drawn bigger or smaller than its kit.
         let resize = Mat4::from_scale(Vec3::splat(scale));
@@ -326,6 +340,7 @@ pub(crate) fn swap_cells(rgba8: &mut [u8], width: u32, swap: CellSwap) {
 /// and whether it has windows) draws with its kit's colour map instead of
 /// the placeholder it carries, its glass split off to glow as windows if it
 /// has them ([`load_city_model`]).
+#[allow(clippy::too_many_arguments)]
 fn load_model_with(
     cache: &mut AssetCache,
     renderer: &mut dyn Renderer,
@@ -334,6 +349,7 @@ fn load_model_with(
     paint: Option<Paint>,
     swap: Option<CellSwap>,
     city: Option<(&ColourMap, bool)>,
+    black: Option<[f32; 3]>,
 ) -> Model {
     let asset = cache
         .load(renderer, path)
@@ -400,10 +416,14 @@ fn load_model_with(
         } else {
             vec![LampPiece::whole(&points)]
         };
-        // A tail light coloured per vertex gets a red lens.
-        let lens = (glow == Glow::TailLight && texture.is_none())
-            .then(|| with_color(&mesh.vertices, &mesh.layout, TAIL_LENS_COLOR))
-            .flatten();
+        // A tail light coloured per vertex gets a red lens; blacked out,
+        // every part coloured per vertex is black.
+        let lens = match black {
+            Some(black) => with_color(&mesh.vertices, &mesh.layout, black),
+            None => (glow == Glow::TailLight && texture.is_none())
+                .then(|| with_color(&mesh.vertices, &mesh.layout, TAIL_LENS_COLOR))
+                .flatten(),
+        };
         // Bodywork coloured per vertex comes in each of the paint's colours.
         let paint = paint.filter(|paint| {
             texture.is_none() && mesh.material_name.as_deref() == Some(paint.material)
