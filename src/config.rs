@@ -668,13 +668,15 @@ pub(crate) const TRAFFIC_BRAKE: f32 = 8.0;
 /// The hardest a traffic car can brake, in world units per second².
 pub(crate) const TRAFFIC_BRAKE_MAX: f32 = 30.0;
 /// A traffic car taking an exit drives at the run's speed (the player's,
-/// unboosted) from this far short of its gore's nose to this far along its
-/// ramp past it: 100 feet either side, in world units (metres). So it never
-/// holds up a player following it off, nor dawdles in the exit's lane.
+/// unboosted) from its gore's nose (where the crash cushion's barrels stand)
+/// to this far along its ramp past it: 100 feet, in world units (metres). It
+/// speeds up to it from where its ramp starts leaving the road (the split,
+/// where the lane's yellow lines part in a V), so it is at it by the barrels.
+/// So it never holds up a player following it off the road.
 pub(crate) const RAMP_PACE_DISTANCE: f32 = 30.5;
-/// The hardest a traffic car speeds up to be at the run's speed by the nose,
-/// in world units per second²: as hard as that takes, up to this (the car
-/// ahead allowing).
+/// The hardest a traffic car speeds up to be at the run's speed by its
+/// gore's nose, in world units per second²: as hard as that takes, up to
+/// this (the car ahead allowing).
 pub(crate) const RAMP_PACE_ACCEL: f32 = 25.0;
 /// The time gap a traffic car keeps to the car ahead, in seconds.
 pub(crate) const TRAFFIC_HEADWAY: f32 = 0.8;

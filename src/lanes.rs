@@ -897,24 +897,26 @@ pub(crate) fn leaving(road: &Road, s: f64) -> Option<(Crossing, usize)> {
     }
 }
 
-/// The exit lane a car at `s` is nearing the gore's nose of, within
-/// `within` of it (the road's own exits), and how far it has left to go: a
-/// car in that lane there is about to take the exit.
-pub(crate) fn nearing_exit(road: &Road, s: f64, within: f64) -> Option<(usize, f64)> {
-    let nose = shape().nose_u();
+/// The exit lane a car at `s` is in as its ramp leaves the road, on the
+/// road's own exits, and how far it has left to the gore's nose (where the
+/// crash cushion's barrels stand): from the split, where the ramp starts
+/// leaving and the lane's yellow lines part in a V, to the nose. A car in
+/// that lane there is taking the exit.
+pub(crate) fn nearing_exit(road: &Road, s: f64) -> Option<(usize, f64)> {
+    let shape = shape();
+    let (diverge, nose) = (shape.diverge(), shape.nose_u());
     let (c, u) = around(road, s)?;
-    let left = nose - u;
-    (c.kind.has_exit() && left > 0.0 && left <= within).then_some((edge_lane(c.side), left))
+    (c.kind.has_exit() && u >= diverge && u < nose).then_some((edge_lane(c.side), nose - u))
 }
 
 /// [`nearing_exit`] for the traffic coming the other way on a two-way road's
 /// other carriageway, which leaves by the mirror of the road's entrance,
-/// driving back down the road toward its nose.
-pub(crate) fn oncoming_nearing_exit(road: &Road, s: f64, within: f64) -> Option<(usize, f64)> {
-    let nose = -shape().nose_u();
+/// driving back down the road: from the mirror of the split to its nose.
+pub(crate) fn oncoming_nearing_exit(road: &Road, s: f64) -> Option<(usize, f64)> {
+    let shape = shape();
+    let (diverge, nose) = (shape.diverge(), shape.nose_u());
     let (c, u) = around(road, s)?;
-    let left = u - nose;
-    (c.kind.has_entrance() && left > 0.0 && left <= within).then_some((edge_lane(c.side), left))
+    (c.kind.has_entrance() && u <= -diverge && u > -nose).then_some((edge_lane(c.side), u + nose))
 }
 
 /// The exit a car in its ramp's lane at `s` has just taken, and that lane:
