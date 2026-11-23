@@ -5,7 +5,10 @@
 //!
 //! The HUD looks like freeway signage: rounded green plates with a white border
 //! run in from the edge, a yellow warning plaque, key caps outlined like the
-//! keys they name, and a sign's arrow. The overlay only draws axis-aligned
+//! keys they name, and a sign's arrow; and on the bonus signs, pictures
+//! ([`Picture`]): a needle and its thread, a car side on and its stripe, a
+//! beacon, a crash's burst and a curved arrow, each a shape of its own laid
+//! over the others in a colour of its own. The overlay only draws axis-aligned
 //! quads, so every one of those shapes comes from a small **signed-distance
 //! atlas** sampled in the overlay's SDF mode: the same mode, and the same crisp
 //! edge at any size, as the font.
@@ -107,10 +110,12 @@ const RING: Cell = Cell {
 const FIRST_ARROW: usize = 2;
 /// The multiplication sign follows the arrows...
 const TIMES: usize = FIRST_ARROW + Arrow::ALL.len();
-/// ...and the heart, the spare life's, follows it.
+/// ...and the heart, the spare life's, follows it...
 const HEART: usize = TIMES + 1;
+/// ...and then the bonus signs' pictures, in [`Picture::ALL`] order.
+const FIRST_PICTURE: usize = HEART + 1;
 /// Number of cells in the field atlas.
-const FIELD_CELLS: usize = HEART + 1;
+const FIELD_CELLS: usize = FIRST_PICTURE + Picture::ALL.len();
 /// How many points the heart's outline is drawn through.
 const HEART_POINTS: usize = 72;
 
@@ -242,6 +247,210 @@ pub(crate) fn heart_points() -> [[f32; 2]; HEART_POINTS] {
     curve.map(|[x, y]| [(x - middle[0]) / size, (y - middle[1]) / size])
 }
 
+/// One of the shapes the bonus signs' pictures are drawn from, each in a
+/// colour of its own, laid over each other ([`SignKit::picture`]). Each is
+/// centred in a box 1 across (`x` right, `y` down), so drawn at a size it
+/// fills that much; the car's stripe lines up with the car drawn at the same
+/// centre and size.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Picture {
+    /// A sewing needle, its point bottom-left and its eye top-right.
+    Needle,
+    /// A thread through the needle's eye, curling away.
+    Thread,
+    /// A car, side on, facing right: its body and wheels, its windows and
+    /// hubs cut out.
+    Car,
+    /// A stripe along the car's side.
+    Stripe,
+    /// A beacon's dome.
+    Beacon,
+    /// A crash's jagged burst.
+    Burst,
+    /// A curved arrow, sweeping over from the left and down to the right.
+    Swoosh,
+}
+
+impl Picture {
+    /// Every picture, in the atlas's order.
+    pub(crate) const ALL: [Picture; 7] = [
+        Picture::Needle,
+        Picture::Thread,
+        Picture::Car,
+        Picture::Stripe,
+        Picture::Beacon,
+        Picture::Burst,
+        Picture::Swoosh,
+    ];
+
+    /// Its signed distance at `p`, positive inside, in its box's units.
+    pub(crate) fn distance(self, p: [f32; 2]) -> f32 {
+        match self {
+            Picture::Needle => {
+                // Along a line from the point to the head, its eye a slot.
+                let (tip, head) = ([-0.42, 0.42], [0.4, -0.4]);
+                let along = norm(sub(head, tip));
+                let across = [-along[1], along[0]];
+                let body = 0.075;
+                let start = add(tip, scale(along, 0.3));
+                let shank = capsule(p, start, head, body);
+                let point = polygon_distance(
+                    p,
+                    &[
+                        tip,
+                        add(start, scale(across, body)),
+                        add(start, scale(across, -body)),
+                    ],
+                );
+                let eye = capsule(
+                    p,
+                    add(head, scale(along, -0.25)),
+                    add(head, scale(along, -0.07)),
+                    0.028,
+                );
+                shank.max(point).min(-eye)
+            }
+            Picture::Thread => polyline(p, &THREAD_PATH, 0.032),
+            Picture::Car => {
+                let wheels = [[-0.27, 0.15], [0.27, 0.15]];
+                let body = polygon_distance(p, &CAR_BODY);
+                let tyres = wheels
+                    .iter()
+                    .map(|&c| disc(p, c, 0.105))
+                    .fold(f32::MIN, f32::max);
+                let windows = CAR_WINDOWS
+                    .iter()
+                    .map(|w| polygon_distance(p, w))
+                    .fold(f32::MIN, f32::max);
+                let hubs = wheels
+                    .iter()
+                    .map(|&c| disc(p, c, 0.035))
+                    .fold(f32::MIN, f32::max);
+                body.max(tyres).min(-windows).min(-hubs)
+            }
+            Picture::Stripe => polygon_distance(
+                p,
+                &[[-0.46, 0.015], [0.46, 0.015], [0.46, 0.06], [-0.46, 0.06]],
+            ),
+            Picture::Beacon => {
+                let dome = disc(p, [0.0, 0.1], 0.38).min(0.1 - p[1]);
+                let base =
+                    polygon_distance(p, &[[-0.46, 0.1], [0.46, 0.1], [0.46, 0.26], [-0.46, 0.26]]);
+                dome.max(base)
+            }
+            Picture::Burst => {
+                let points: [[f32; 2]; 2 * BURST_SPIKES] = std::array::from_fn(|i| {
+                    let angle = i as f32 / (2 * BURST_SPIKES) as f32 * std::f32::consts::TAU;
+                    let r = if i % 2 == 0 {
+                        0.48 * BURST_REACH[i / 2 % BURST_REACH.len()]
+                    } else {
+                        0.22
+                    };
+                    [r * angle.cos(), r * angle.sin()]
+                });
+                polygon_distance(p, &points)
+            }
+            Picture::Swoosh => {
+                let arc: [[f32; 2]; 9] = std::array::from_fn(|i| {
+                    let angle = (195.0 + 115.0 * i as f32 / 8.0).to_radians();
+                    [0.38 * angle.cos(), 0.22 + 0.38 * angle.sin()]
+                });
+                let line = polyline(p, &arc, 0.06);
+                let end = arc[8];
+                let before = arc[7];
+                let along = norm(sub(end, before));
+                let across = [-along[1], along[0]];
+                let head = polygon_distance(
+                    p,
+                    &[
+                        add(end, scale(along, 0.2)),
+                        add(end, scale(across, 0.14)),
+                        add(end, scale(across, -0.14)),
+                    ],
+                );
+                line.max(head)
+            }
+        }
+    }
+}
+
+/// The car's body, side on, facing right (`x` right, `y` down): its bonnet,
+/// cabin and boot.
+const CAR_BODY: [[f32; 2]; 10] = [
+    [-0.48, 0.14],
+    [-0.48, 0.0],
+    [-0.4, -0.04],
+    [-0.22, -0.07],
+    [-0.12, -0.24],
+    [0.14, -0.24],
+    [0.26, -0.07],
+    [0.44, -0.04],
+    [0.48, 0.02],
+    [0.48, 0.14],
+];
+/// Its two side windows.
+const CAR_WINDOWS: [[[f32; 2]; 4]; 2] = [
+    [[-0.09, -0.2], [0.0, -0.2], [0.0, -0.09], [-0.18, -0.09]],
+    [[0.04, -0.2], [0.12, -0.2], [0.21, -0.09], [0.04, -0.09]],
+];
+/// The thread's path: from over the needle, through its eye, and curling away.
+const THREAD_PATH: [[f32; 2]; 9] = [
+    [-0.06, -0.48],
+    [0.1, -0.4],
+    [0.29, -0.29],
+    [0.42, -0.2],
+    [0.47, -0.04],
+    [0.42, 0.12],
+    [0.3, 0.2],
+    [0.17, 0.17],
+    [0.13, 0.06],
+];
+/// How many spikes a crash's burst has, and how far each reaches, as a share
+/// of its longest, so it is jagged rather than a star.
+const BURST_SPIKES: usize = 9;
+const BURST_REACH: [f32; 5] = [1.0, 0.78, 0.92, 0.7, 0.86];
+
+fn add(a: [f32; 2], b: [f32; 2]) -> [f32; 2] {
+    [a[0] + b[0], a[1] + b[1]]
+}
+
+fn sub(a: [f32; 2], b: [f32; 2]) -> [f32; 2] {
+    [a[0] - b[0], a[1] - b[1]]
+}
+
+fn scale(a: [f32; 2], k: f32) -> [f32; 2] {
+    [a[0] * k, a[1] * k]
+}
+
+fn norm(a: [f32; 2]) -> [f32; 2] {
+    let length = (a[0] * a[0] + a[1] * a[1]).sqrt().max(f32::EPSILON);
+    scale(a, length.recip())
+}
+
+/// Signed distance from `p` to a disc at `centre` of `radius`.
+fn disc(p: [f32; 2], centre: [f32; 2], radius: f32) -> f32 {
+    let d = sub(p, centre);
+    radius - (d[0] * d[0] + d[1] * d[1]).sqrt()
+}
+
+/// Signed distance from `p` to a capsule: the segment `a`–`b`, `radius` thick
+/// either side.
+fn capsule(p: [f32; 2], a: [f32; 2], b: [f32; 2], radius: f32) -> f32 {
+    let (e, q) = (sub(b, a), sub(p, a));
+    let t = ((q[0] * e[0] + q[1] * e[1]) / (e[0] * e[0] + e[1] * e[1])).clamp(0.0, 1.0);
+    let d = sub(q, scale(e, t));
+    radius - (d[0] * d[0] + d[1] * d[1]).sqrt()
+}
+
+/// Signed distance from `p` to a line through `points`, `radius` thick either
+/// side.
+fn polyline(p: [f32; 2], points: &[[f32; 2]], radius: f32) -> f32 {
+    points
+        .windows(2)
+        .map(|pair| capsule(p, pair[0], pair[1], radius))
+        .fold(f32::MIN, f32::max)
+}
+
 /// Signed distance from `p` to the closed polygon `points`: positive inside,
 /// negative outside, in the polygon's own units.
 pub(crate) fn polygon_distance(p: [f32; 2], points: &[[f32; 2]]) -> f32 {
@@ -289,8 +498,8 @@ fn each_texel(cells: usize, mut visit: impl FnMut(usize, usize, [f32; 2])) {
 }
 
 /// The field atlas's RGBA pixels and size: one row of cells (disc, ring, each
-/// arrow, the multiplication sign, then the heart), signed distance in every
-/// channel, opaque.
+/// arrow, the multiplication sign, the heart, then the bonus signs'
+/// pictures), signed distance in every channel, opaque.
 pub(crate) fn field_pixels() -> (u32, u32, Vec<u8>) {
     let arrows = Arrow::ALL.map(arrow_points);
     let times = times_points();
@@ -306,6 +515,10 @@ pub(crate) fn field_pixels() -> (u32, u32, Vec<u8>) {
             }
             TIMES => polygon_distance([p[0] / ARROW_INK, p[1] / ARROW_INK], &times) * ARROW_INK,
             HEART => polygon_distance([p[0] / ARROW_INK, p[1] / ARROW_INK], &heart) * ARROW_INK,
+            c if c >= FIRST_PICTURE => {
+                let picture = Picture::ALL[c - FIRST_PICTURE];
+                picture.distance([p[0] / ARROW_INK, p[1] / ARROW_INK]) * ARROW_INK
+            }
             c => {
                 let arrow = &arrows[c - FIRST_ARROW];
                 polygon_distance([p[0] / ARROW_INK, p[1] / ARROW_INK], arrow) * ARROW_INK
@@ -501,6 +714,20 @@ impl SignKit {
     ) {
         let fill = OverlayFill::Sdf(self.field);
         emit_cell(fill, FIELD_CELLS, HEART, centre, size, color, emit);
+    }
+
+    /// A `picture` `size` across (its box's side), centred on `centre`.
+    pub(crate) fn picture(
+        &self,
+        picture: Picture,
+        centre: [f32; 2],
+        size: f32,
+        color: [f32; 4],
+        emit: &mut impl FnMut(OverlayQuad),
+    ) {
+        let fill = OverlayFill::Sdf(self.field);
+        let index = FIRST_PICTURE + picture as usize;
+        emit_cell(fill, FIELD_CELLS, index, centre, size, color, emit);
     }
 
     /// The glow around the exit arrow drawn by [`arrow`](Self::arrow) with the
