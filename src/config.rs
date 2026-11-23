@@ -865,7 +865,7 @@ pub(crate) const COMMERCIAL: CityKit = CityKit {
     colourways: &["colourway-a.glb", "colourway-b.glb"],
     shared_map: true,
 };
-/// City Kit (Suburban) 2.0: houses, and their trees.
+/// City Kit (Suburban) 2.0: houses.
 pub(crate) const SUBURBAN: CityKit = CityKit {
     dir: "city/suburban",
     colourways: &["colourway-a.glb", "colourway-b.glb", "colourway-c.glb"],
@@ -887,6 +887,15 @@ pub(crate) const RETRO: CityKit = CityKit {
     shared_map: false,
 };
 
+/// Nature Kit 2.1's leafy trees, the suburbs' street trees: an ordinary
+/// tree's shape, a brown trunk under a round green crown, recoloured from the
+/// kit's bright teal to a leaf's green. Their models carry their own colours.
+pub(crate) const TREES: CityKit = CityKit {
+    dir: "city/trees",
+    colourways: &[],
+    shared_map: false,
+};
+
 /// What one of the city's models is: a building, whose windows light at
 /// night, or a prop of a yard or a street, drawn this many times its kit's
 /// scale.
@@ -896,9 +905,8 @@ pub(crate) enum CityRole {
     Building,
     /// A prop, scaled by this against [`CITY_KIT_SCALE`].
     Prop(f32),
-    /// A street tree, scaled by this against [`CITY_KIT_SCALE`]: a prop, its
-    /// leaves the dark greens of [`STREET_TREE_LEAVES`] in place of the kit's
-    /// bright ones, in that one colourway.
+    /// A street tree, scaled by this against [`CITY_KIT_SCALE`]: a prop,
+    /// its leaves in the fall's colours ([`TREE_FALL`]), a colourway each.
     Tree(f32),
 }
 
@@ -945,8 +953,11 @@ pub(crate) const CITY_MODELS: &[(&CityKit, &str, CityRole)] = &[
     (&SUBURBAN, "building-type-s.glb", CityRole::Building),
     (&SUBURBAN, "building-type-t.glb", CityRole::Building),
     (&SUBURBAN, "building-type-u.glb", CityRole::Building),
-    (&SUBURBAN, "tree-large.glb", CityRole::Tree(1.6)),
-    (&SUBURBAN, "tree-small.glb", CityRole::Tree(1.6)),
+    // The street trees, about a house's height or a little over: no deeper
+    // than the room between the houses' front and the road's edge.
+    (&TREES, "tree_default.glb", CityRole::Tree(0.685)),
+    (&TREES, "tree_small.glb", CityRole::Tree(1.05)),
+    (&TREES, "tree_simple.glb", CityRole::Tree(0.87)),
     (&INDUSTRIAL, "building-a.glb", CityRole::Building),
     (&INDUSTRIAL, "building-b.glb", CityRole::Building),
     (&INDUSTRIAL, "building-c.glb", CityRole::Building),
@@ -1066,10 +1077,23 @@ pub(crate) const SUBURB_HOUSES: CityPicks = &[
     (&SUBURBAN, "building-type-t.glb", 1),
     (&SUBURBAN, "building-type-u.glb", 1),
 ];
+/// The suburbs' street trees in the fall: their leaves' colours (linear RGB,
+/// drawn in place of the leaf material's own) and how many of every 20 trees
+/// are each: most a deep green, a quarter gone yellow, a few red, and a few
+/// still a fresh green.
+pub(crate) const TREE_FALL: [([f32; 3], usize); 4] = [
+    ([0.030, 0.105, 0.032], 12),
+    ([0.62, 0.40, 0.025], 5),
+    ([0.14, 0.34, 0.07], 1),
+    ([0.46, 0.045, 0.022], 2),
+];
+/// The material a street tree's leaves are drawn with.
+pub(crate) const TREE_LEAF_MATERIAL: &str = "leafsGreen";
 /// The suburbs' street trees.
 pub(crate) const SUBURB_TREES: CityPicks = &[
-    (&SUBURBAN, "tree-large.glb", 2),
-    (&SUBURBAN, "tree-small.glb", 1),
+    (&TREES, "tree_default.glb", 2),
+    (&TREES, "tree_small.glb", 2),
+    (&TREES, "tree_simple.glb", 1),
 ];
 /// The industrial district's front row: every factory and warehouse.
 pub(crate) const INDUSTRY_FRONT: CityPicks = &[
@@ -1144,10 +1168,6 @@ pub(crate) const FIELD_NEAR: f32 = 11.0;
 pub(crate) const FIELD_GAP: f32 = 3.0;
 /// How far the dirt under a thing in the field reaches past it.
 pub(crate) const FIELD_DIRT_MARGIN: f32 = 0.8;
-/// The street trees' leaves, as the colour map's 8-bit sRGB: their darkest
-/// shade and their lightest, a northwest green to sit with the woods' firs,
-/// for the kit's bright teal greens (the darkest of those to the lightest).
-pub(crate) const STREET_TREE_LEAVES: [[u8; 3]; 2] = [[28, 60, 34], [58, 100, 50]];
 /// The colour of bare dirt, where the city's buildings have worn the grass
 /// away around them.
 pub(crate) const DIRT_COLOR: [f32; 3] = [0.25, 0.18, 0.11];

@@ -632,9 +632,10 @@ fn plot(lot: i64, side: u64, road: &Road, interval: f32, city: &CityModels) -> O
     // the row.
     if layout.trees {
         if let Some(model) = city.pick(SUBURB_TREES, roll(seed, lot, side, 10)) {
+            // In the fall's colours: which, by a roll of its own.
             place(
                 model,
-                0,
+                roll(seed, lot, side, 11),
                 layout.front_near - 0.1 - 2.0 * model.half.y,
                 0.5 * plot as f64 * interval,
                 0.0,
