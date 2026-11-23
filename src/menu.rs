@@ -1,8 +1,8 @@
 // Copyright (c) 2026 NoSlopWorks. All rights reserved.
 
-//! The menus: the main menu's choices (DRIVE, and DRIVING SCHOOL, which does
-//! nothing yet) on the title, and the pause menu's (RESUME and QUIT), and how
-//! the keys and the mouse move between them and press one.
+//! The menus: the main menu's choices (DRIVE, DRIVING SCHOOL, which does
+//! nothing yet, and UNLOCKABLES) on the title, and the pause menu's (RESUME
+//! and QUIT), and how the keys and the mouse move between them and press one.
 //!
 //! Each menu is its buttons one over another, one of them highlighted. Up and
 //! Down move the highlight; the cursor highlights a button as it moves over
@@ -18,6 +18,8 @@ pub(crate) enum MainChoice {
     Drive,
     /// Driving School: nothing yet.
     School,
+    /// The showroom of the cars to drive ([`crate::showroom`]).
+    Unlockables,
 }
 
 /// The pause menu's choices, top to bottom.
@@ -52,12 +54,13 @@ pub(crate) trait Choice: Copy + PartialEq + Sized + 'static {
 }
 
 impl Choice for MainChoice {
-    const ALL: &'static [Self] = &[Self::Drive, Self::School];
+    const ALL: &'static [Self] = &[Self::Drive, Self::School, Self::Unlockables];
 
     fn legend(self) -> &'static str {
         match self {
             Self::Drive => "DRIVE",
             Self::School => "DRIVING SCHOOL",
+            Self::Unlockables => "UNLOCKABLES",
         }
     }
 }
@@ -83,6 +86,8 @@ pub(crate) struct Pointer {
     pub(crate) moved: bool,
     /// Whether the left button went down this step.
     pub(crate) clicked: bool,
+    /// Whether the left button is down.
+    pub(crate) held: bool,
 }
 
 impl Pointer {
@@ -143,7 +148,11 @@ mod tests {
         let (now, pressed) = step(MainChoice::Drive, &RECTS, still, (false, true, false));
         assert_eq!((now, pressed), (MainChoice::School, None));
         let (now, _) = step(now, &RECTS, still, (false, true, false));
-        assert_eq!(now, MainChoice::School, "held at the bottom");
+        assert_eq!(now, MainChoice::Unlockables);
+        let (now, _) = step(now, &RECTS, still, (false, true, false));
+        assert_eq!(now, MainChoice::Unlockables, "held at the bottom");
+        let (now, _) = step(now, &RECTS, still, (true, false, false));
+        assert_eq!(now, MainChoice::School);
         let (now, _) = step(now, &RECTS, still, (true, false, false));
         assert_eq!(now, MainChoice::Drive);
         let (now, _) = step(now, &RECTS, still, (true, false, false));
@@ -157,7 +166,7 @@ mod tests {
         let over_school = Pointer {
             at: Some([150.0, 180.0]),
             moved: true,
-            clicked: false,
+            ..Pointer::default()
         };
         let (now, pressed) = step(
             MainChoice::Drive,
@@ -176,6 +185,7 @@ mod tests {
         // A click presses what it is over, and only that.
         let click = Pointer {
             clicked: true,
+            held: true,
             ..resting
         };
         let (now, pressed) = step(MainChoice::Drive, &RECTS, click, (false, false, false));
@@ -187,6 +197,7 @@ mod tests {
             at: Some([10.0, 10.0]),
             moved: true,
             clicked: true,
+            held: true,
         };
         let (now, pressed) = step(MainChoice::Drive, &RECTS, off, (false, false, false));
         assert_eq!(
@@ -195,6 +206,8 @@ mod tests {
             "a click off them is nothing"
         );
         assert_eq!(MainChoice::School.legend(), "DRIVING SCHOOL");
+        assert_eq!(MainChoice::ALL.last(), Some(&MainChoice::Unlockables));
+        assert_eq!(MainChoice::Unlockables.legend(), "UNLOCKABLES");
         assert_eq!(PauseChoice::ALL.len(), 2);
     }
 }

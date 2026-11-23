@@ -119,6 +119,11 @@ impl CarRunner {
                     if !self.player_shown() {
                         return None;
                     }
+                    // In the showroom, a type not to be driven yet stands in
+                    // its place, blacked out.
+                    if let Some(car) = self.blacked_out() {
+                        return Some((t.transform, PlacedModel::BlackedOut(car)));
+                    }
                     let lamps = Lamps {
                         braking: self.brake_lit,
                         ..Lamps::default()
@@ -315,6 +320,11 @@ impl CarRunner {
         let model = match model {
             PlacedModel::Player(_) => Some(&self.player_car),
             PlacedModel::Traffic(i, ..) => pick_model(&self.traffic_cars, i),
+            PlacedModel::BlackedOut(i) => self
+                .blacked_out_cars
+                .iter()
+                .find(|(variant, _)| *variant == i)
+                .map(|(_, model)| model),
             PlacedModel::Building(i, _) => pick_model(&self.buildings, i),
             PlacedModel::Wall(i) => pick_model(&self.walls, i),
             PlacedModel::Sign => self.sign.as_ref(),
@@ -331,6 +341,7 @@ impl PlacedModel {
             PlacedModel::Building(_, windows) => windows,
             PlacedModel::Player(_)
             | PlacedModel::Traffic(..)
+            | PlacedModel::BlackedOut(_)
             | PlacedModel::Wall(_)
             | PlacedModel::Sign => 0.0,
         }
@@ -342,6 +353,7 @@ impl PlacedModel {
         match self {
             PlacedModel::Traffic(_, paint, _) => paint,
             PlacedModel::Player(_)
+            | PlacedModel::BlackedOut(_)
             | PlacedModel::Building(..)
             | PlacedModel::Wall(_)
             | PlacedModel::Sign => 0,
@@ -354,9 +366,10 @@ impl PlacedModel {
     fn lamps(self) -> Lamps {
         match self {
             PlacedModel::Traffic(.., lamps) | PlacedModel::Player(lamps) => lamps,
-            PlacedModel::Building(..) | PlacedModel::Wall(_) | PlacedModel::Sign => {
-                Lamps::default()
-            }
+            PlacedModel::Building(..)
+            | PlacedModel::Wall(_)
+            | PlacedModel::Sign
+            | PlacedModel::BlackedOut(_) => Lamps::default(),
         }
     }
 }
@@ -392,6 +405,15 @@ impl Glows {
     /// The material `part` of a `model` is drawn with: its glow
     /// ([`Glows::glow`]) and its clear coat ([`ModelPart::clearcoat`]).
     fn material(&self, part: &ModelPart, model: PlacedModel) -> MaterialParams {
+        // Blacked out, all of it, its lamps too: only its shape shows.
+        if let PlacedModel::BlackedOut(_) = model {
+            let (base_color, clearcoat) = crate::config::SHOWROOM_BLACKED_OUT;
+            return MaterialParams {
+                base_color,
+                clearcoat,
+                ..MaterialParams::default()
+            };
+        }
         MaterialParams {
             clearcoat: part.clearcoat,
             ..self.glow(part, model)

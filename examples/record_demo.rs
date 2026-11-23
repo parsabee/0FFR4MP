@@ -75,6 +75,8 @@ mod rng;
 mod road;
 #[path = "../src/scenery.rs"]
 mod scenery;
+#[path = "../src/showroom.rs"]
+mod showroom;
 #[path = "../src/signs.rs"]
 mod signs;
 #[path = "../src/title.rs"]
@@ -85,6 +87,8 @@ mod traffic;
 mod vehicle;
 #[path = "../src/weather.rs"]
 mod weather;
+#[path = "../src/wheel.rs"]
+mod wheel;
 
 use std::path::PathBuf;
 

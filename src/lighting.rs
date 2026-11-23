@@ -75,10 +75,11 @@ impl CarRunner {
         let (focus, ahead) = self.light_focus();
 
         // 1. The player's headlights: a beam from each lamp, turned with the car
-        //    (none while it waits, out of sight, for the title's start key).
+        //    (none while it waits, out of sight, for the title's start key, nor
+        //    from a blacked-out car standing in for it in the showroom).
         let player = self.player_position();
         let turn = self.player_rotation();
-        let shown = !self.car_hidden();
+        let shown = !self.car_hidden() && self.blacked_out().is_none();
         lights.extend(
             self.player_car
                 .headlamps

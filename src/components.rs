@@ -189,6 +189,10 @@ pub(crate) enum PlacedModel {
     Wall(usize),
     /// An exit sign's gantry ([`crate::exit_signs`]).
     Sign,
+    /// In the player's car's place in the showroom, the stand-in for a type
+    /// of car not to be driven yet (by its row of the types), blacked out
+    /// ([`crate::game::CarRunner::blacked_out`]).
+    BlackedOut(usize),
 }
 
 /// A game-side ECS component for a wall section: which wall it is (a

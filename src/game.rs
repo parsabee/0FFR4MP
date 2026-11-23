@@ -35,9 +35,9 @@ use stickshift_scene::{Scene, StreamingConfig};
 
 use crate::asset_root::asset_path;
 use crate::assets::{
-    ambulance_fit, as_built_fit, color_layout, fit_transform, load_city_model, load_colour_map,
-    load_model, load_painted_model, load_recoloured_model, load_textured_mesh, pick_model,
-    sign_fit, wall_fit, CellSwap, ColourMap, Model,
+    ambulance_fit, as_built_fit, color_layout, fit_transform, load_blacked_out_model,
+    load_city_model, load_colour_map, load_model, load_painted_model, load_recoloured_model,
+    load_textured_mesh, pick_model, sign_fit, wall_fit, CellSwap, ColourMap, Model,
 };
 use crate::city::{roadside, CityModel, CityModels};
 use crate::components::{
@@ -49,7 +49,7 @@ use crate::cops::{self, CopSettings, Follow, Outcome, Pursuit};
 use crate::crash::{magnitude, touch, Spark, Struck, Touch, Who, Wreck, Wrecked};
 use crate::daytime::{DayClock, Look, TimeOfDay};
 use crate::lanes::{self, Ramp};
-use crate::menu::{self, MainChoice, PauseChoice, Pointer};
+use crate::menu::{self, Choice, MainChoice, PauseChoice, Pointer};
 use crate::rival::{self, Began, Move, Rage, Sight};
 use crate::rng::{civilian_for_slot, hash_u64, paint_for_slot, Rng};
 use crate::road::{ramp_progress, Crossing, Road};
@@ -57,10 +57,12 @@ use crate::scenery::{
     crossing_geometry, deck_geometry, exit_sign_legend, ground_geometry, rail_geometry,
     ramp_geometry, streetlight_geometry, terrain_geometry, wear_geometry, Geometry, Lot,
 };
+use crate::showroom::{Pick, Showroom};
 use crate::title::Title;
 use crate::traffic::{self, Car, Driver};
 use crate::vehicle::{reach, CarState, Footprint, Side};
 use crate::weather::{Weather, WeatherClock};
+use crate::wheel;
 
 /// The offramp game state.
 ///
@@ -172,6 +174,10 @@ pub(crate) struct CarRunner {
     /// one part per drawable mesh-node, fit to the road, plus where its headlamps
     /// are. Uploaded once and reused every frame.
     pub(crate) player_car: Model,
+    /// The models standing in, blacked out, for the types of car not to be
+    /// driven yet in the showroom ([`config::SHOWROOM_CARS`]), each by its
+    /// type's row.
+    pub(crate) blacked_out_cars: Vec<(usize, Model)>,
     /// The **traffic** car models — the CC0
     /// `assets/{car,car2,police_car,suv,sports_car2,taxi}.glb`
     /// ([`crate::config::TRAFFIC_CAR_ASSETS`]), each painted model's bodywork in
@@ -241,6 +247,14 @@ pub(crate) struct CarRunner {
     /// The title the session opens on ([`crate::title`]), until the player
     /// has the car: `None` once they do, and in a game built without it.
     pub(crate) title: Option<Title>,
+    /// The showroom ([`crate::showroom`]), from UNLOCKABLES on the main menu
+    /// until BACK has brought it back.
+    pub(crate) showroom: Option<Showroom>,
+    /// How many times the showroom has been gone to this session: each picks
+    /// a place of its own.
+    showroom_visits: u64,
+    /// The car driven, in its paint ([`config::SHOWROOM_CARS`]).
+    pub(crate) driven: Pick,
     /// Seconds still to go of the HUD's signs fading up, once the car has
     /// driven in from the title: the scene is in view by then, so the signs
     /// come up over it, not out of black.
@@ -1080,6 +1094,23 @@ fn unit_of(hash: u64) -> f32 {
     (hash >> 40) as f32 / (1u64 << 24) as f32
 }
 
+/// The way `look` points, as a heading (level, as [`Road::forward`] has it)
+/// and a pitch up from level, and how long it is.
+fn aim(look: Vec3) -> (f64, f32, f32) {
+    let level = Vec2::new(look.x, look.z).length();
+    (level_heading(look), look.y.atan2(level), look.length())
+}
+
+/// The way `look` points, level, as a heading ([`Road::forward`]).
+fn level_heading(look: Vec3) -> f64 {
+    f64::from(look.x).atan2(f64::from(-look.z))
+}
+
+/// The way along `heading`, pitched `pitch` up from level.
+fn look_along(heading: f64, pitch: f32) -> Vec3 {
+    Road::forward(heading) * pitch.cos() + Vec3::Y * pitch.sin()
+}
+
 /// Whether the traffic car drawn from `key` (a lot's, or its other
 /// carriageway's) is a long vehicle, and if so which, and the share of the
 /// player's speed it drives at: by a hash of the key, so nothing else drawn
@@ -1162,6 +1193,11 @@ pub(crate) enum GameState {
     /// its traffic moving, and once the main menu is up, DRIVE sends
     /// the car in ([`GameState::Arriving`]).
     Ready,
+    /// The showroom (UNLOCKABLES on the main menu, [`crate::showroom`]): the
+    /// camera going up into the sky from the drone and down to the car on a
+    /// road of its own, the car shown, and the camera going back up and down
+    /// to the main menu ([`GameState::Ready`], on the title).
+    Unlockables,
     /// The car driving in from the title: up its lane from back down the road
     /// past the drone, which falls in behind it. The player has it after
     /// [`config::TITLE_DRIVE_IN`], and the run begins ([`GameState::Playing`]).
@@ -1251,6 +1287,7 @@ impl CarRunner {
             ground_mesh: None,
             streetlamp_mesh: None,
             player_car: Model::default(),
+            blacked_out_cars: Vec::new(),
             traffic_cars: Vec::new(),
             buildings: Vec::new(),
             city: CityModels::default(),
@@ -1274,6 +1311,9 @@ impl CarRunner {
             crash_tier: None,
             fade_remaining: 0.0,
             title: None,
+            showroom: None,
+            showroom_visits: 0,
+            driven: Pick::default(),
             signs_fade: 0.0,
             pause_choice: PauseChoice::Resume,
             mouse_held: false,
@@ -1417,9 +1457,14 @@ impl CarRunner {
     }
 
     /// Whether the player's car is out of sight, waiting back down the road
-    /// for the title's start key.
+    /// for the title's start key: on the title, and in the showroom but while
+    /// the world is at the drone's.
     pub(crate) fn car_hidden(&self) -> bool {
-        self.state == GameState::Ready && self.title.is_some()
+        match self.state {
+            GameState::Ready => self.title.is_some(),
+            GameState::Unlockables => !self.showroom.is_some_and(|show| show.there),
+            _ => false,
+        }
     }
 
     /// Seconds of driving this session: what an ambulance's roof lamps flash
@@ -1860,6 +1905,10 @@ impl CarRunner {
                     },
                     shift: lanes::shift(road, driver.s),
                     hurry,
+                    closing: {
+                        let on = f64::from(driver.speed * config::TRAFFIC_CLOSING_LOOK);
+                        !lanes::open(road, driver.s + on)[driver.lane]
+                    },
                 })
             })
             .collect();
@@ -2471,6 +2520,7 @@ impl CarRunner {
                 joinable: lanes::joinable(road, driver.s),
                 shift: lanes::oncoming_shift(road, driver.s),
                 hurry,
+                closing: false,
             });
         }
         // The player, as far as they are concerned: nowhere near, at its speed
@@ -3382,6 +3432,9 @@ impl CarRunner {
     /// road at the lot's middle, `lot · interval` along it. Returns the deck's
     /// entity, whose despawn frees the lot's meshes.
     ///
+    /// Without `traffic` (the showroom's road), no car of any kind: none of
+    /// its own, none coming the other way and none up an entrance ramp.
+    ///
     /// Every entity is reported via
     /// [`SpawnCtx::spawned`](stickshift_scene::SpawnCtx::spawned) so the scene despawns
     /// it (and an obstacle's physics body) once it falls behind the player.
@@ -3397,6 +3450,7 @@ impl CarRunner {
         interval: f32,
         player_speed: f32,
         priming: bool,
+        traffic: bool,
         due: &mut Option<Chaser>,
         ambulance: &mut bool,
         cx: &mut stickshift_scene::SpawnCtx<'_>,
@@ -3550,7 +3604,7 @@ impl CarRunner {
             // player as traffic is, could never be got by.
             let ramp = road.taken().is_some_and(|t| s >= t.s && s < t.s + t.length);
             let open = lanes::open(road, s)[lane] && !ramp;
-            if room && open && (priming || traffic::spawns_at(lot)) {
+            if traffic && room && open && (priming || traffic::spawns_at(lot)) {
                 let at = road.world(
                     pose.beside(f64::from(offset)),
                     config::PLAYER_Y + road.rise(s),
@@ -3623,7 +3677,7 @@ impl CarRunner {
                                 > spawn_gap(half_length, length_of(Some(kind.0)))
                     },
                 );
-                if room && open {
+                if traffic && room && open {
                     let oncoming = Oncoming { driver };
                     let (position, rotation) = oncoming.pose(road, median);
                     let handle = cx
@@ -3650,7 +3704,7 @@ impl CarRunner {
 
         // Cars coming up an entrance ramp drawn from this lot, spread along it:
         // each with the driver it becomes once it joins the road.
-        if let Some(crossing) = meshes.entrance {
+        if let Some(crossing) = meshes.entrance.filter(|_| traffic) {
             let join = lanes::entrance_join();
             let count = 1 + (crossing.index % 2) as usize;
             for k in 0..count {
@@ -4027,6 +4081,8 @@ impl CarRunner {
             None
         };
         let wanted = due;
+        // The showroom's road has no traffic on it.
+        let traffic = !self.showroom.is_some_and(|show| show.there);
         // The ambulance, if it is due: whatever else is about.
         let mut ambulance = !priming && self.ambulance_due <= 0.0;
         let ambulance_wanted = ambulance;
@@ -4055,6 +4111,7 @@ impl CarRunner {
                     interval,
                     speed,
                     priming,
+                    traffic,
                     &mut due,
                     &mut ambulance,
                     cx,
@@ -4109,10 +4166,14 @@ impl CarRunner {
     /// ([`Self::rocked`]), and in a crash, thrown up and tipped over as the
     /// wreck has it.
     fn place_player(&self, ctx: &mut EngineCtx) {
-        let (position, rotation) = match self.wreck.as_ref().and_then(Wreck::player) {
+        let (mut position, rotation) = match self.wreck.as_ref().and_then(Wreck::player) {
             Some(car) => car.transform(&self.road),
             None => self.rocked(self.player_position(), self.player_rotation()),
         };
+        // In the showroom, floating a hair over the road.
+        if let Some(show) = self.showroom.filter(|show| show.there) {
+            position += Vec3::Y * show.lift();
+        }
         if let Some(p) = self.player {
             if let Ok(mut t) = ctx.world_mut().get::<&mut TransformComponent>(p) {
                 t.transform.position = position;
@@ -4138,7 +4199,8 @@ impl CarRunner {
     /// One step of the title before the start key: its clock, the traffic
     /// going by the drone (kept coming, [`Self::loop_title_traffic`]), the
     /// rain, and the drone's view. Once the main menu is up, its keys and the
-    /// mouse work it ([`menu::step`]), and DRIVE sends the car in.
+    /// mouse turn its wheel and press what is in its band ([`wheel::step`]),
+    /// and DRIVE sends the car in.
     fn title_step(&mut self, ctx: &mut EngineCtx, dt: f32, pointer: Pointer) {
         let rects = self.main_menu_rects(&*ctx.renderer()).unwrap_or_default();
         let keys = Self::menu_keys(ctx);
@@ -4146,15 +4208,22 @@ impl CarRunner {
             return;
         };
         title.clock += dt;
+        title.wheel.advance(dt);
         let clock = title.clock;
         // The main menu, once it is up: DRIVE sends the car in; DRIVING
-        // SCHOOL does nothing yet.
+        // SCHOOL does nothing yet; UNLOCKABLES goes to the showroom.
         if title.ready() {
-            let (now, pressed) = menu::step(title.choice, &rects, pointer, keys);
-            title.choice = now;
-            if pressed == Some(MainChoice::Drive) {
-                title.drive_in = Some(0.0);
-                self.send_the_car_in(ctx);
+            let pressed = wheel::step(&mut title.wheel, rects, pointer, keys);
+            match pressed.map(|i| MainChoice::ALL[i]) {
+                Some(MainChoice::Drive) => {
+                    title.drive_in = Some(0.0);
+                    self.send_the_car_in(ctx);
+                }
+                Some(MainChoice::Unlockables) => {
+                    self.go_to_the_showroom(ctx);
+                    return;
+                }
+                Some(MainChoice::School) | None => {}
             }
         }
         // The freeway's sound comes up out of nothing as the title opens, up by
@@ -4306,6 +4375,7 @@ impl CarRunner {
             at: at.map(|(x, y)| [(x * scale) as f32, (y * scale) as f32]),
             moved: at != self.cursor_was,
             clicked: held && !self.mouse_held,
+            held,
         };
         (self.mouse_held, self.cursor_was) = (held, at);
         pointer
@@ -4404,18 +4474,25 @@ impl CarRunner {
             ..CarState::default()
         };
         self.signs_fade = 0.0;
-        // On to it, a step at a time, each short of the stream's reach so the
-        // scene fills every slot it passes, with a car on every traffic lot.
+        // On to it, filled with a car on every traffic lot.
+        self.walk_to(ctx, title.entry_s());
+        self.clear_title_lane(ctx);
+        self.place_player(ctx);
+        self.drone_camera(ctx);
+    }
+
+    /// Walk the stream on to `s`, as the world moves somewhere new: a step at
+    /// a time, each short of the stream's reach so the scene fills every slot
+    /// it passes (as the session opened, with a car on every traffic lot, if
+    /// there is traffic), and lets go of the world behind as it goes.
+    fn walk_to(&mut self, ctx: &mut EngineCtx, s: f64) {
         let step = f64::from(ctx.scene().config().spawn_ahead) * 0.8;
-        while self.s < title.entry_s() {
-            self.s = (self.s + step).min(title.entry_s());
+        while self.s < s {
+            self.s = (self.s + step).min(s);
             self.keep_title_view(ctx);
             self.rebase(ctx);
             self.stream_road(ctx, true);
         }
-        self.clear_title_lane(ctx);
-        self.place_player(ctx);
-        self.drone_camera(ctx);
     }
 
     /// Where along the road a title quit back to begins its run: far enough
@@ -4423,8 +4500,16 @@ impl CarRunner {
     /// world is kept, past any ramp taken, and on past any interchange, so
     /// that none stands in its view, by its drone, or where its car comes in.
     fn title_start_ahead(&mut self) -> f64 {
+        self.title_start_from(self.s - f64::from(config::DRONE_ROOM))
+    }
+
+    /// Where along the road a title begins its run whose drone's view reaches
+    /// back no further than `far`: on past any ramp taken, and on past any
+    /// interchange, so that none stands in its view, by its drone, or where
+    /// its car comes in.
+    fn title_start_from(&mut self, far: f64) -> f64 {
         let back = f64::from(config::DRONE_VIEW + config::DRONE_PASS);
-        let mut start = self.s + back - f64::from(config::DRONE_ROOM);
+        let mut start = far + back;
         if let Some(taken) = self.road.taken() {
             start = start.max(taken.s + taken.length + back);
         }
@@ -4444,6 +4529,325 @@ impl CarRunner {
         }
     }
 
+    /// UNLOCKABLES on the main menu: to the showroom ([`crate::showroom`]),
+    /// further on along the road ([`Self::showroom_at`]). The camera begins
+    /// to look up from the drone's view, and the freeway's sound fades away
+    /// as it rises off it, gone by the top.
+    fn go_to_the_showroom(&mut self, ctx: &mut EngineCtx) {
+        let Some(title) = self.title else {
+            return;
+        };
+        let s = self.showroom_at(title.start);
+        let (hover, look) = self.drone(&title);
+        let mut show = Showroom::new(s, [level_heading(look - hover); 2], self.driven);
+        let (w, h) = ctx.renderer().surface_size();
+        show.aspect = w as f32 / (h as f32).max(1.0);
+        let (eye, car) = self.showroom_shot(&show);
+        show.headings[1] = level_heading(car - eye);
+        self.showroom = Some(show);
+        self.state = GameState::Unlockables;
+        if let Some(traffic) = self.traffic_layer {
+            let rise = Duration::from_secs_f32(Showroom::swap_at());
+            ctx.audio().set_layer_volume(traffic, Volume::SILENT, rise);
+        }
+    }
+
+    /// One step of the showroom: the way there, the car shown, or the way
+    /// back. At the top of the camera's rise, the world moves on under it
+    /// ([`Self::move_to_the_showroom`] there, [`Self::move_to_the_drone`]
+    /// back). While the world is at a drone's, its traffic goes by; while it
+    /// is at the showroom, the car turns. Once the car is shown, the keys and
+    /// the mouse work the showroom ([`Self::showroom_keys`]). Back on the
+    /// main menu, the title goes on from there.
+    fn showroom_step(&mut self, ctx: &mut EngineCtx, dt: f32, pointer: Pointer) {
+        let Some(mut show) = self.showroom else {
+            self.state = GameState::Ready;
+            return;
+        };
+        let (w, h) = ctx.renderer().surface_size();
+        show.aspect = w as f32 / (h as f32).max(1.0);
+        show.advance(dt);
+        // The drones sway on.
+        if let Some(title) = self.title.as_mut() {
+            title.clock += dt;
+        }
+        if let Some(next) = show.next.as_mut() {
+            next.clock += dt;
+        }
+        // The ways the camera turns between, each while its road is held: the
+        // drone's, the one it looks up from (on the way back, the next one,
+        // that it comes down to), and the showroom's.
+        let drone = if show.there { show.next } else { self.title };
+        if let Some(title) = drone {
+            let (hover, look) = self.drone(&title);
+            show.headings[0] = level_heading(look - hover);
+        }
+        if show.there || show.leaving.is_none() {
+            let (eye, car) = self.showroom_shot(&show);
+            show.headings[1] = level_heading(car - eye);
+        }
+        if show.ready() {
+            show = self.showroom_keys(ctx, show, pointer);
+        }
+        self.showroom = Some(show);
+        if show.due() {
+            if show.there {
+                self.move_to_the_drone(ctx);
+            } else {
+                self.move_to_the_showroom(ctx);
+            }
+        }
+        let Some(show) = self.showroom else {
+            return;
+        };
+        if show.gone() {
+            self.showroom = None;
+            self.state = GameState::Ready;
+        } else if show.there {
+            self.car.heading = show.car_heading();
+            self.place_player(ctx);
+        } else {
+            self.drive_traffic(ctx, dt);
+            self.drive_riders(ctx, dt);
+            self.drive_oncoming(ctx, dt);
+            self.loop_title_traffic(ctx);
+        }
+        self.rain_effects(ctx, 0.0);
+        self.drone_camera(ctx);
+    }
+
+    /// The showroom's keys and the mouse this step, once the car is shown:
+    /// Up and Down, or the mouse dragging or tapping it, turn the wheel of the
+    /// types of car ([`wheel::step`]); Left and Right, or the arrows either
+    /// side of its band, go through the paints of the one shown. The car shown, if it can be driven, is the
+    /// car driven. Escape, or the U-turn sign clicked, begins the way back
+    /// ([`Self::leave_the_showroom`]).
+    fn showroom_keys(
+        &mut self,
+        ctx: &mut EngineCtx,
+        mut show: Showroom,
+        pointer: Pointer,
+    ) -> Showroom {
+        let rects = self.showroom_rects(&*ctx.renderer());
+        let on =
+            |rect: Option<[f32; 4]>| rect.is_some_and(|rect| pointer.clicked && pointer.over(rect));
+        let wheel = rects.map(|r| r.cars).unwrap_or_default();
+        let (up, down, _) = Self::menu_keys(ctx);
+        wheel::step(&mut show.wheel, wheel, pointer, (up, down, false));
+        let input = ctx.input();
+        let pressed = |key: Key| isize::from(input.is_key_just_pressed(key));
+        let paints = pressed(Key::Right) + isize::from(on(rects.map(|r| r.paints[1])))
+            - pressed(Key::Left)
+            - isize::from(on(rects.map(|r| r.paints[0])));
+        let pick = show.shown.to(show.wheel.picked()).repainted(paints);
+        show.shown = pick;
+        if !pick.locked() {
+            self.driven = pick;
+        }
+        if input.is_key_just_pressed(Key::Escape) || on(rects.map(|r| r.back)) {
+            self.leave_the_showroom(ctx, &mut show);
+        }
+        show
+    }
+
+    /// While the showroom shows a type of car none of which can be driven
+    /// yet, that type (its row of [`config::SHOWROOM_CARS`]): its stand-in,
+    /// blacked out, is drawn in the car's place.
+    pub(crate) fn blacked_out(&self) -> Option<usize> {
+        self.showroom
+            .filter(|show| show.there)
+            .map(|show| show.shown)
+            .filter(|pick| pick.locked())
+            .map(|pick| pick.car)
+    }
+
+    /// The U-turn sign, or Escape, in the showroom: the way back begins. The main menu it
+    /// goes back to is picked now, further on along the road: its drone's view
+    /// begins past all that the showroom's road was streamed to, so that its
+    /// traffic fills it ([`Self::title_start_from`]). Up in the sky, the
+    /// camera turns to the way that drone looks.
+    fn leave_the_showroom(&mut self, ctx: &EngineCtx, show: &mut Showroom) {
+        let Some(title) = self.title else {
+            return;
+        };
+        let streaming = ctx.scene().config();
+        let far = show.s + f64::from(streaming.spawn_ahead + streaming.spawn_interval);
+        let start = self.title_start_from(far);
+        let lane = lanes::nearest_open(&self.road, start, 0.0);
+        let next = Title {
+            start,
+            lane,
+            drive_in: None,
+            whooshed: false,
+            ..title
+        };
+        let (hover, look) = self.drone(&next);
+        show.headings[0] = level_heading(look - hover);
+        show.next = Some(next);
+        show.leaving = Some(0.0);
+    }
+
+    /// At the top of the rise on the way there, out of the camera's sight,
+    /// the world moves on to the showroom: every car on the road goes, and
+    /// the stream walks on to the showroom's place ([`Self::walk_to`]), with
+    /// no traffic on any of it. The car is set down there in the middle lane,
+    /// to turn from where it is to be as the camera looks down at it.
+    fn move_to_the_showroom(&mut self, ctx: &mut EngineCtx) {
+        let Some(mut show) = self.showroom else {
+            return;
+        };
+        show.there = true;
+        self.showroom = Some(show);
+        self.clear_traffic(ctx);
+        self.walk_to(ctx, show.s);
+        self.car = CarState {
+            offset: Self::lane_x(config::LANES / 2),
+            heading: show.car_heading(),
+            ..CarState::default()
+        };
+        self.brake_lit = false;
+        self.place_player(ctx);
+    }
+
+    /// At the top of the rise on the way back, out of the camera's sight,
+    /// the world moves on to the main menu's drone, further on still
+    /// ([`Self::leave_the_showroom`]): the stream walks on to it, filled with
+    /// a car on every traffic lot, its car's lane cleared; and the freeway's
+    /// sound comes back up as the camera comes down to it.
+    fn move_to_the_drone(&mut self, ctx: &mut EngineCtx) {
+        let Some(mut show) = self.showroom else {
+            return;
+        };
+        let Some(title) = show.next.take() else {
+            return;
+        };
+        show.there = false;
+        self.showroom = Some(show);
+        self.title = Some(title);
+        self.car = CarState {
+            offset: Self::lane_x(title.lane),
+            ..CarState::default()
+        };
+        self.walk_to(ctx, title.entry_s());
+        self.clear_title_lane(ctx);
+        self.place_player(ctx);
+        if let Some(traffic) = self.traffic_layer {
+            let down = Duration::from_secs_f32(Showroom::swap_at());
+            ctx.audio()
+                .set_layer_volume(traffic, config::TITLE_TRAFFIC_VOLUME, down);
+        }
+    }
+
+    /// Every car on the road goes: its traffic, the cars coming the other
+    /// way and up the ramps, and any left on a road the player turned off.
+    fn clear_traffic(&mut self, ctx: &mut EngineCtx) {
+        let world = ctx.world();
+        let mut cars: Vec<Entity> = world.query::<&Driver>().iter().map(|(e, _)| e).collect();
+        cars.extend(world.query::<&Oncoming>().iter().map(|(e, _)| e));
+        cars.extend(world.query::<&RampRider>().iter().map(|(e, _)| e));
+        cars.extend(world.query::<&Ghost>().iter().map(|(e, _)| e));
+        cars.sort_unstable();
+        cars.dedup();
+        let scene = ctx.scene_mut();
+        for e in cars {
+            scene.despawn(e);
+        }
+    }
+
+    /// Where the showroom stands this time: [`config::SHOWROOM_AWAY`] on
+    /// along the road from `from`, how far picked at random (from the seed, a
+    /// pick of its own each time), and on from there, if need be, to a level
+    /// stretch of three lanes, each its own all the way (no lane leaving for
+    /// an exit or joining from an entrance), from [`config::SHOWROOM_CLEAR`]
+    /// back down the road from the car to past its camera, and no interchange
+    /// within [`config::INTERCHANGE_OPEN_BLEND`] of any of it.
+    fn showroom_at(&mut self, from: f64) -> f64 {
+        self.showroom_visits += 1;
+        let pick = self.showroom_visits.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        let unit = unit_of(hash_u64(self.seed ^ 0x5A0B_700A ^ pick));
+        let [near, far] = config::SHOWROOM_AWAY;
+        let mut s = from + f64::from(near + (far - near) * unit);
+        let (back, ahead) = (
+            f64::from(config::SHOWROOM_CLEAR),
+            f64::from(config::SHOWROOM_BACK_MOST),
+        );
+        let clear = f64::from(config::INTERCHANGE_OPEN_BLEND);
+        let progress = ramp_progress(self.session_time);
+        loop {
+            self.road.extend_to(s + ahead + clear, progress);
+            let (from, to) = (s - back, s + ahead);
+            let level = self.road.rise(s);
+            let along = (0..=((to - from) / 5.0) as usize).map(|k| from + 5.0 * k as f64);
+            let fits = self
+                .road
+                .crossings()
+                .all(|c| c.s < from - clear || c.s > to + clear)
+                && along
+                    .clone()
+                    .all(|at| lanes::joinable(&self.road, at) == [true; config::LANES])
+                && along
+                    .clone()
+                    .all(|at| (self.road.rise(at) - level).abs() < 0.3);
+            if fits {
+                return s;
+            }
+            s += 10.0;
+        }
+    }
+
+    /// How far from the car the showroom's camera stands: far enough that
+    /// the circle the car turns in fills [`config::SHOWROOM_FRAME`]'s share
+    /// of the view's width, never nearer than its least, nor further than
+    /// [`config::SHOWROOM_BACK_MOST`].
+    fn showroom_back(&self, show: &Showroom) -> f32 {
+        let [fill, nearest] = config::SHOWROOM_FRAME;
+        let radius = self.player_car.footprint.length().max(1.0);
+        let wide = (config::SHOWROOM_FOV_DEG * 0.5).to_radians().tan() * show.aspect;
+        (radius / (fill * wide)).clamp(nearest, config::SHOWROOM_BACK_MOST)
+    }
+
+    /// Where the showroom's camera stands at the car, and the point on the
+    /// car it looks at: in the middle lane in front of it
+    /// ([`Self::showroom_back`]), [`config::SHOWROOM_EYE`] over the road,
+    /// looking back down the road.
+    fn showroom_shot(&self, show: &Showroom) -> (Vec3, Vec3) {
+        let [high, look] = config::SHOWROOM_EYE;
+        let surface = |s: f64| ROAD_SURFACE_Y + self.road.rise(s);
+        let middle = f64::from(Self::lane_x(config::LANES / 2));
+        let back = show.s + f64::from(self.showroom_back(show));
+        let eye = self
+            .road
+            .world(self.road.pose(back).beside(middle), surface(back) + high);
+        let car = self.road.world(
+            self.road.pose(show.s).beside(middle),
+            surface(show.s) + look,
+        );
+        (eye, car)
+    }
+
+    /// Where the camera is through the showroom ([`crate::showroom`]), and
+    /// the point it looks at. At a drone's, its view looking up into the sky
+    /// and rising; at the showroom, coming down to the road in front of the
+    /// car still looking up, and looking down at it. Up in the sky it turns
+    /// from the drone's way to the showroom's ([`Showroom::looking`]).
+    /// Looking up, the two are the same: so is the world moving on under it
+    /// unseen.
+    fn showroom_view(&self, show: &Showroom) -> Option<(Vec3, Vec3)> {
+        let sky = config::SHOWROOM_SKY_PITCH_DEG.to_radians();
+        let up = Vec3::Y * config::SHOWROOM_SKY * show.risen();
+        let (eye, pitch, reach) = if show.there {
+            let (eye, car) = self.showroom_shot(show);
+            let (_, pitch, reach) = aim(car - eye);
+            (eye, sky + (pitch - sky) * show.looked_down(), reach)
+        } else {
+            let (hover, look) = self.drone(&self.title?);
+            let (_, pitch, reach) = aim(look - hover);
+            (hover, pitch + (sky - pitch) * show.looked_up(), reach)
+        };
+        let eye = eye + up;
+        Some((eye, eye + look_along(show.looking(), pitch) * reach))
+    }
+
     /// How opaque the HUD's signs are: fading up as the run begins from the
     /// title, otherwise all there.
     pub(crate) fn signs_alpha(&self) -> f32 {
@@ -4455,12 +4859,19 @@ impl CarRunner {
 
     /// While the title's drone looks back down the road, keep the world it
     /// sees standing: let nothing go that is nearer than the far end of its
-    /// view, however far that is behind the car. Otherwise the usual
-    /// [`config::DESPAWN_BEHIND`].
+    /// view, however far that is behind the car; and at the showroom, as far
+    /// back down the road from the car as the drone's view reaches. Otherwise
+    /// the usual [`config::DESPAWN_BEHIND`].
     fn keep_title_view(&self, ctx: &mut EngineCtx) {
-        let behind = self.title.map_or(config::DESPAWN_BEHIND, |title| {
-            ((self.s - title.far_s()) as f32 + config::DRONE_ROOM).max(config::DESPAWN_BEHIND)
-        });
+        let at_showroom = self.showroom.is_some_and(|show| show.there);
+        let behind = match self.title {
+            // At the showroom, its camera looks back down the road as far.
+            _ if at_showroom => config::DRONE_VIEW + config::DRONE_ROOM,
+            Some(title) => {
+                ((self.s - title.far_s()) as f32 + config::DRONE_ROOM).max(config::DESPAWN_BEHIND)
+            }
+            None => config::DESPAWN_BEHIND,
+        };
         let streaming = ctx.scene().config();
         if streaming.despawn_behind != behind {
             ctx.scene_mut().set_config(StreamingConfig {
@@ -4471,10 +4882,14 @@ impl CarRunner {
     }
 
     /// How far behind the car the terrain is kept: just past the chase camera
-    /// ([`config::TERRAIN_BEHIND`]), or while the title's drone looks back
-    /// down the road, as far past the far end of its view.
+    /// ([`config::TERRAIN_BEHIND`]), or while the title's drone or the
+    /// showroom's camera looks back down the road, as far past the far end of
+    /// its view.
     fn terrain_behind(&self) -> f64 {
         let usual = f64::from(config::TERRAIN_BEHIND);
+        if self.showroom.is_some_and(|show| show.there) {
+            return usual + f64::from(config::DRONE_VIEW);
+        }
         self.title
             .map_or(usual, |title| (self.s - title.far_s()).max(0.0) + usual)
     }
@@ -4635,6 +5050,14 @@ impl CarRunner {
     /// ([`config::CAMERA_FOV_DEG`]) as the car comes in ([`Title::widen`]).
     fn title_fov(&self) -> f32 {
         let drone_fov = config::DRONE_FOV_DEG;
+        if let Some(show) = &self.showroom {
+            let fov = config::SHOWROOM_FOV_DEG;
+            return if show.there {
+                fov
+            } else {
+                drone_fov + (fov - drone_fov) * show.looked_up()
+            };
+        }
         let widen = self
             .title
             .and_then(|title| title.progress())
@@ -4645,6 +5068,9 @@ impl CarRunner {
     /// Where the title's camera is and the point it looks at
     /// ([`Self::drone_camera`]), while there is a title.
     pub(crate) fn title_view(&self) -> Option<(Vec3, Vec3)> {
+        if let Some(show) = &self.showroom {
+            return self.showroom_view(show);
+        }
         let title = self.title?;
         let (hover, look) = self.drone(&title);
         Some(match title.progress() {
@@ -6631,6 +7057,24 @@ impl Game for CarRunner {
                 )
             })
             .collect();
+        // The showroom's stand-ins for the types of car not to be driven yet,
+        // each a shape of its own, blacked out.
+        let (black, _) = config::SHOWROOM_BLACKED_OUT;
+        self.blacked_out_cars = config::SHOWROOM_CARS
+            .iter()
+            .enumerate()
+            .filter_map(|(row, car)| car.locked.map(|asset| (row, asset)))
+            .map(|(row, asset)| {
+                let model = load_blacked_out_model(
+                    &mut cache,
+                    renderer,
+                    &asset_path(asset),
+                    fit_transform,
+                    [black[0], black[1], black[2]],
+                );
+                (row, model)
+            })
+            .collect();
         // The rival, after them: the player's car, black with a yellow stripe.
         debug_assert_eq!(self.traffic_cars.len(), config::RIVAL_CAR);
         self.traffic_cars.push(load_recoloured_model(
@@ -6829,6 +7273,11 @@ impl Game for CarRunner {
     fn update(&mut self, ctx: &mut EngineCtx, dt: f32) {
         // The mouse, every step, so a click is seen as it goes down.
         let pointer = self.pointer(ctx);
+        // In the showroom, or on the way there or back.
+        if self.state == GameState::Unlockables {
+            self.showroom_step(ctx, dt, pointer);
+            return;
+        }
         // Opening on the title: the logos, then the drone's view with its
         // traffic going by, until the start key sends the car in; then the
         // car driving in, until the player has it.
@@ -15377,12 +15826,33 @@ mod tests {
         assert_eq!(game.state, GameState::Playing);
     }
 
+    /// Put the cursor at `at` (drawable pixels), the mouse's left button
+    /// `held` or not, for one frame.
+    fn mouse(game: &mut CarRunner, h: &mut Headless, at: [f32; 2], held: bool) {
+        let scale = f64::from(h.renderer().surface_scale());
+        h.input_mut()
+            .set_cursor_position(f64::from(at[0]) / scale, f64::from(at[1]) / scale);
+        if held {
+            h.input_mut().press_mouse(MouseButton::Left);
+        } else {
+            h.input_mut().release_mouse(MouseButton::Left);
+        }
+        h.run(game, 1);
+    }
+
+    /// Tap the mouse at `at` (drawable pixels): down for a frame, then up.
+    fn tap_at(game: &mut CarRunner, h: &mut Headless, at: [f32; 2]) {
+        mouse(game, h, at, true);
+        mouse(game, h, at, false);
+    }
+
     #[test]
-    fn the_main_menus_drive_sends_the_car_in_and_driving_school_does_nothing() {
+    fn the_main_menus_wheel_turns_and_drive_sends_the_car_in_and_driving_school_does_nothing() {
         let (mut game, mut h) = on_the_title(7);
-        assert_eq!(game.title.map(|t| t.choice), Some(MainChoice::Drive));
+        let choice = |game: &CarRunner| game.title.map(|t| t.choice());
+        assert_eq!(choice(&game), Some(MainChoice::Drive));
         tap(&mut game, &mut h, Key::Down);
-        assert_eq!(game.title.map(|t| t.choice), Some(MainChoice::School));
+        assert_eq!(choice(&game), Some(MainChoice::School));
         tap(&mut game, &mut h, Key::Space);
         assert_eq!(
             game.state,
@@ -15390,22 +15860,31 @@ mod tests {
             "DRIVING SCHOOL does nothing yet"
         );
         assert!(game.title.is_some_and(|t| t.drive_in.is_none()));
-        let [drive, school] = game.main_menu_rects(h.renderer()).expect("its buttons");
-        click(&mut game, &mut h, school);
-        assert_eq!(game.state, GameState::Ready, "nor clicked");
-        // The cursor over DRIVE highlights it; a click on it drives.
-        let scale = f64::from(h.renderer().surface_scale());
-        let at = |r: [f32; 4]| {
-            (
-                f64::from(r[0] + r[2] * 0.5) / scale,
-                f64::from(r[1] + r[3] * 0.5) / scale,
-            )
-        };
-        let (x, y) = at(drive);
-        h.input_mut().set_cursor_position(x, y);
-        h.run(&mut game, 1);
-        assert_eq!(game.title.map(|t| t.choice), Some(MainChoice::Drive));
-        click(&mut game, &mut h, drive);
+        // A tap on the band presses what is in it: nothing, for DRIVING SCHOOL.
+        let wheel = game.main_menu_rects(h.renderer()).expect("its wheel");
+        let band = [
+            wheel.band[0] + wheel.band[2] * 0.5,
+            wheel.band[1] + wheel.band[3] * 0.5,
+        ];
+        tap_at(&mut game, &mut h, band);
+        assert_eq!(game.state, GameState::Ready, "nor tapped");
+        // Dragged up an item, the next comes up into the band: UNLOCKABLES.
+        mouse(&mut game, &mut h, band, true);
+        for k in 1..=5 {
+            let up = [band[0], band[1] - wheel.spacing * k as f32 / 5.0];
+            mouse(&mut game, &mut h, up, true);
+        }
+        mouse(&mut game, &mut h, [band[0], band[1] - wheel.spacing], false);
+        assert_eq!(choice(&game), Some(MainChoice::Unlockables));
+        h.run(&mut game, 30);
+        // Round from it, a tap on the item under the band: DRIVE, round the
+        // wheel from the last to the first.
+        tap_at(&mut game, &mut h, [band[0], band[1] + wheel.spacing]);
+        assert_eq!(choice(&game), Some(MainChoice::Drive));
+        assert_eq!(game.state, GameState::Ready, "turned, not pressed");
+        h.run(&mut game, 30);
+        // And a tap on the band drives.
+        tap_at(&mut game, &mut h, band);
         assert_eq!(game.state, GameState::Arriving, "DRIVE drives");
     }
 
@@ -15507,5 +15986,274 @@ mod tests {
             }
         }
         game.s = here;
+    }
+
+    /// From the main menu to the showroom: UNLOCKABLES, at the foot.
+    fn press_unlockables(game: &mut CarRunner, h: &mut Headless) {
+        while game
+            .title
+            .is_some_and(|t| t.choice() != MainChoice::Unlockables)
+        {
+            tap(game, h, Key::Down);
+        }
+        tap(game, h, Key::Space);
+        assert_eq!(game.state, GameState::Unlockables);
+    }
+
+    /// Every car on the road, of every kind.
+    fn cars_on(h: &Headless) -> usize {
+        let world = h.scene().world();
+        world.query::<&Driver>().iter().count()
+            + world.query::<&Oncoming>().iter().count()
+            + world.query::<&RampRider>().iter().count()
+    }
+
+    /// Run the showroom's move, there or back, a frame at a time, until
+    /// `done`: the camera never jumps nor swings, but where the world moves on
+    /// under it, at the top of its rise, looking up into the sky about the same
+    /// way just before as just after. How many times the world moved on.
+    fn fly(game: &mut CarRunner, h: &mut Headless, done: impl Fn(&CarRunner) -> bool) -> u32 {
+        let look = |h: &Headless| (h.camera().target() - h.camera().position()).normalize();
+        let there = |game: &CarRunner| game.showroom.map(|show| show.there);
+        let mut was = (h.camera().position(), look(h), there(game));
+        let (mut moved, mut frames) = (0, 0);
+        while !done(game) {
+            h.run(game, 1);
+            frames += 1;
+            assert!(frames < 400, "it gets there");
+            let now = (h.camera().position(), look(h), there(game));
+            let turn = was.1.angle_between(now.1).to_degrees();
+            if now.2.is_some() && was.2.is_some() && now.2 != was.2 {
+                moved += 1;
+                let show = game.showroom.expect("the showroom");
+                assert!(show.risen() > 0.99, "at the top: {}", show.risen());
+                for way in [was.1, now.1] {
+                    let up = way.y.asin().to_degrees();
+                    assert!(up > 55.0, "looking up into the sky: {up}°");
+                }
+                // Turning as it does up there from one frame to the next, no
+                // more.
+                assert!(turn < 3.0, "the same way: {turn}°");
+            } else {
+                let step = (now.0 - was.0).length();
+                assert!(step < 6.0, "frame {frames}: no jump ({step})");
+                assert!(turn < 6.0, "frame {frames}: no swing ({turn}°)");
+            }
+            was = now;
+        }
+        moved
+    }
+
+    #[test]
+    fn unlockables_flies_up_into_the_sky_and_down_to_the_car_turning_on_a_road_of_its_own() {
+        let (mut game, mut h) = on_the_title(7);
+        let title = game.title.expect("a title");
+        let traffic = game.traffic_layer.expect("the traffic");
+        assert!(cars_on(&h) > 0, "the freeway's traffic");
+        press_unlockables(&mut game, &mut h);
+        // The freeway's sound fades away as the camera rises off it.
+        assert_eq!(h.audio().layer_volume(traffic), Some(Volume::SILENT));
+        let frames = h.frames_run();
+        let moved = fly(&mut game, &mut h, |g| g.showroom.is_some_and(|s| s.ready()));
+        assert_eq!(moved, 1, "the world moved on once, at the top");
+        let seconds = (h.frames_run() - frames) as f32 * FIXED_DT;
+        assert!((seconds - 2.5).abs() < 0.05, "in {seconds} s");
+        // Further along, on a level road of three lanes, each its own, no
+        // interchange near, and no traffic.
+        let show = game.showroom.expect("the showroom");
+        assert!(show.there);
+        assert!(show.s >= title.start + f64::from(config::SHOWROOM_AWAY[0]));
+        for k in 0..=40 {
+            let at = show.s - f64::from(config::SHOWROOM_CLEAR) + f64::from(k) * 4.0;
+            assert_eq!(
+                lanes::joinable(&game.road, at),
+                [true; config::LANES],
+                "{at}"
+            );
+            assert!((game.road.rise(at) - game.road.rise(show.s)).abs() < 0.3);
+        }
+        assert!(game.road.crossing_near(show.s, 150.0).is_none());
+        assert_eq!(cars_on(&h), 0, "no traffic");
+        // The car, shown in the middle lane a hair over the road, and the
+        // camera low in front of it, looking back down the road at it.
+        assert!(game.player_shown() && !game.car_hidden());
+        let car = h
+            .scene()
+            .world()
+            .get::<&TransformComponent>(game.player.expect("the car"))
+            .expect("its transform")
+            .transform
+            .position;
+        let (along, across) = game.road.locate(game.road.plane(car), show.s);
+        assert!(
+            (along - show.s).abs() < 0.1 && across.abs() < 0.1,
+            "{along} {across}"
+        );
+        let over = car.y - (config::PLAYER_Y + game.road.rise(show.s));
+        assert!((0.05..0.2).contains(&over), "a hair over: {over}");
+        let camera = h.camera();
+        let (eye, _) = game.road.locate(game.road.plane(camera.position()), show.s);
+        assert!(eye > show.s + 5.0, "in front of it: {eye}");
+        assert!(camera.position().y - car.y < 2.0, "low");
+        let look = (camera.target() - camera.position()).normalize();
+        let at_car = (car - camera.position()).normalize();
+        assert!(
+            look.angle_between(at_car).to_degrees() < 5.0,
+            "looking at it"
+        );
+        // It turns slowly, and still no traffic comes.
+        let heading = game.car.heading;
+        h.run(&mut game, 120);
+        let turned = (game.car.heading - heading).rem_euclid(std::f32::consts::TAU);
+        assert!(
+            (turned - 2.0 * config::SHOWROOM_SPIN).abs() < 0.05,
+            "{turned}"
+        );
+        assert_eq!(cars_on(&h), 0);
+        // Down the wheel of the types of car from the muscle cars: the
+        // crossovers and the sports cars, none to be driven yet, each its
+        // stand-in blacked out in the car's place, no headlamps lit, the car
+        // driven still the muscle car; and round to the muscle cars again.
+        // Left and Right: only the one paint.
+        let lights =
+            |game: &CarRunner, h: &Headless| game.night_lights(h.scene().world(), 1.0).len();
+        let lit = lights(&game, &h);
+        let stand_ins = [None, Some(2), Some(0), None];
+        for (step, stand_in) in stand_ins.into_iter().enumerate() {
+            if step > 0 {
+                tap(&mut game, &mut h, Key::Down);
+            }
+            for key in [Key::Left, Key::Right, Key::Space] {
+                tap(&mut game, &mut h, key);
+            }
+            assert_eq!(game.blacked_out(), stand_in, "step {step}");
+            assert_eq!(game.driven, Pick::default());
+            let headlamps = game.player_car.headlamps.len();
+            let less = if stand_in.is_some() { headlamps } else { 0 };
+            assert_eq!(lights(&game, &h), lit - less, "step {step}");
+        }
+        // Down, to the crossovers: the SUV, drawn flat black in the car's
+        // place, its own meshes coloured black, no clear coat, nothing lit.
+        tap(&mut game, &mut h, Key::Down);
+        assert_eq!(game.showroom.map(|s| s.shown.car), Some(2));
+        let player = game.player.expect("the car");
+        let at = h
+            .scene()
+            .world()
+            .get::<&TransformComponent>(player)
+            .expect("placed")
+            .transform;
+        let crossover = game
+            .blacked_out_cars
+            .iter()
+            .find(|(row, _)| *row == 2)
+            .map(|(_, model)| model.clone())
+            .expect("the SUV, blacked out");
+        assert!(crossover.parts.len() > 10, "its shape");
+        let draws = next_frame_draws(&mut game, &mut h);
+        // Its meshes, wherever on it.
+        let ours: Vec<_> = crossover.parts.iter().map(|part| part.mesh_in(0)).collect();
+        let mut drawn = draws.iter().filter(|d| ours.contains(&d.mesh));
+        assert!(
+            drawn
+                .clone()
+                .all(|d| (d.model.w_axis.truncate() - at.position).length() < 3.0),
+            "in the car's place"
+        );
+        let (black, coat) = config::SHOWROOM_BLACKED_OUT;
+        assert_eq!((black, coat), ([0.0, 0.0, 0.0, 1.0], 0.0), "flat black");
+        assert!(crossover.parts.iter().all(|part| drawn
+            .clone()
+            .any(|d| d.mesh == part.mesh_in(0)
+                && d.material.base_color == black
+                && d.material.clearcoat == coat)));
+        assert!(
+            drawn.all(|d| d.material.emissive == [0.0; 3]),
+            "nothing lit"
+        );
+        // A tap on the item over the band: the muscle car again, driven.
+        let wheel = game.showroom_rects(h.renderer()).expect("its wheel").cars;
+        let band = [
+            wheel.band[0] + wheel.band[2] * 0.5,
+            wheel.band[1] + wheel.band[3] * 0.5,
+        ];
+        h.run(&mut game, 30);
+        tap_at(&mut game, &mut h, [band[0], band[1] - wheel.spacing]);
+        assert_eq!(game.showroom.map(|s| s.shown.car), Some(1));
+        assert_eq!(game.blacked_out(), None);
+        assert_eq!(game.state, GameState::Unlockables);
+        assert_eq!(game.driven, Pick::default());
+    }
+
+    #[test]
+    fn the_u_turn_sign_flies_back_to_a_main_menu_further_on_with_its_traffic() {
+        let (mut game, mut h) = on_the_title(11);
+        let traffic = game.traffic_layer.expect("the traffic");
+        press_unlockables(&mut game, &mut h);
+        fly(&mut game, &mut h, |g| g.showroom.is_some_and(|s| s.ready()));
+        let show = game.showroom.expect("the showroom");
+        // The U-turn sign stands where the pause button does while driving.
+        let rects = game.showroom_rects(h.renderer()).expect("its buttons");
+        assert_eq!(Some(rects.back), game.pause_button_rect(h.renderer()));
+        click(&mut game, &mut h, rects.back);
+        assert!(
+            game.showroom.is_some_and(|s| s.leaving.is_some()),
+            "going back"
+        );
+        let moved = fly(&mut game, &mut h, |g| g.showroom.is_none());
+        assert_eq!(moved, 1, "the world moved on once, at the top");
+        // The main menu, UNLOCKABLES highlighted, taking its keys: its drone's
+        // view on past all the showroom streamed, the car waiting back down the
+        // road out of sight, the camera the drone's.
+        assert_eq!(game.state, GameState::Ready);
+        let title = game.title.expect("a title");
+        assert!(title.ready());
+        assert_eq!(title.choice(), MainChoice::Unlockables);
+        let reach = f64::from(h.scene().config().spawn_ahead);
+        assert!(title.far_s() >= show.s + reach, "on past the showroom");
+        assert_eq!(game.s, title.entry_s());
+        assert!(game.car_hidden());
+        let (eye, _) = game.title_view().expect("the drone's view");
+        assert!((h.camera().position() - eye).length() < 1e-3);
+        // Its traffic coming up the drone's view, its car's lane clear, and
+        // the freeway's sound back up.
+        let view = title.far_s()..title.drone_s();
+        let coming = traffic_on(&h)
+            .iter()
+            .filter(|(_, _, s)| view.contains(s))
+            .count();
+        assert!(coming >= 4, "{coming} cars coming");
+        let open = title.far_s()..title.drone_s() + f64::from(config::DRONE_LANE_CLEAR) - 0.5;
+        assert!(traffic_on(&h)
+            .iter()
+            .all(|&(_, lane, s)| lane != title.lane || !open.contains(&s)));
+        assert_eq!(
+            h.audio().layer_volume(traffic),
+            Some(config::TITLE_TRAFFIC_VOLUME)
+        );
+        h.run(&mut game, 30);
+        assert!(cars_on(&h) > 0);
+        // Escape goes back from the showroom too, and from the menu after,
+        // DRIVE drives.
+        press_unlockables(&mut game, &mut h);
+        fly(&mut game, &mut h, |g| g.showroom.is_some_and(|s| s.ready()));
+        assert_ne!(
+            game.showroom.map(|s| s.s),
+            Some(show.s),
+            "a place of its own"
+        );
+        tap(&mut game, &mut h, Key::Escape);
+        fly(&mut game, &mut h, |g| g.showroom.is_none());
+        tap(&mut game, &mut h, Key::Up);
+        tap(&mut game, &mut h, Key::Up);
+        tap(&mut game, &mut h, Key::Space);
+        assert_eq!(game.state, GameState::Arriving);
+        h.run(&mut game, 70);
+        assert_eq!(game.state, GameState::Playing);
+        assert_eq!(
+            h.audio().looping(),
+            game.sounds.as_ref().map(|s| s.music),
+            "the music"
+        );
     }
 }

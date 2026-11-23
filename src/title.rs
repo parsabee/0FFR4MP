@@ -26,7 +26,8 @@
 //! straight away, as it always has; and the tests and the smoke run, which
 //! want a run at once, are built without it.
 
-use crate::menu::MainChoice;
+use crate::menu::{Choice, MainChoice};
+use crate::wheel::Wheel;
 
 use crate::config::{
     DRONE_ENTRY, DRONE_FOLLOW_FROM, DRONE_PASS, DRONE_SWAY, DRONE_VIEW, TITLE_BETWEEN,
@@ -45,7 +46,7 @@ const REVEAL: f32 = SIGN_UP + TITLE_LOGO_IN + TITLE_REVEAL[0];
 const PROMPT: f32 = REVEAL + TITLE_REVEAL[1] + TITLE_PROMPT[0];
 
 /// `0` before `from`, `1` from `over` after it, easing in and out between.
-fn rise(time: f32, from: f32, over: f32) -> f32 {
+pub(crate) fn rise(time: f32, from: f32, over: f32) -> f32 {
     if over <= 0.0 {
         return if time >= from { 1.0 } else { 0.0 };
     }
@@ -71,8 +72,8 @@ pub(crate) struct Title {
     pub(crate) loops: u64,
     /// Whether the whoosh of the car going by the drone has been played.
     pub(crate) whooshed: bool,
-    /// The main menu's highlighted button.
-    pub(crate) choice: MainChoice,
+    /// The main menu: a wheel of its choices ([`crate::wheel`]).
+    pub(crate) wheel: Wheel,
 }
 
 impl Title {
@@ -85,8 +86,14 @@ impl Title {
             drive_in: None,
             loops: 0,
             whooshed: false,
-            choice: MainChoice::Drive,
+            wheel: Wheel::new(MainChoice::ALL.len(), 0),
         }
+    }
+
+    /// The main menu's choice picked: the one in its wheel's band.
+    #[cfg(test)]
+    pub(crate) fn choice(&self) -> MainChoice {
+        MainChoice::ALL[self.wheel.picked()]
     }
 
     /// Where along the road the drone hovers: [`DRONE_PASS`] short of where

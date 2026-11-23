@@ -169,6 +169,11 @@
 //!   frame, the guardrails, and the footprints the crash test compares.
 //! - [`title`] — the title a session opens on: the engine's logo, the game's
 //!   sign, the freeway from a drone beside it, and the car driving in.
+//! - [`showroom`] — UNLOCKABLES: the camera up into the sky from the drone,
+//!   down to the car turning on a road of its own with no traffic, and back.
+//! - [`wheel`] — a menu as a wheel: its items round a drum turning through a
+//!   band, turned by the keys and dragged by the mouse (the main menu, and the
+//!   showroom's types of car).
 //! - [`hud`] — the title screen, the live score and the game-over screen,
 //!   drawn as freeway signs through the engine's 2D overlay seam.
 //! - [`signs`] — the sign kit the HUD is built from: rounded plates, key caps
@@ -218,11 +223,13 @@ mod rival;
 mod rng;
 mod road;
 mod scenery;
+mod showroom;
 mod signs;
 mod title;
 mod traffic;
 mod vehicle;
 mod weather;
+mod wheel;
 
 // The tests' and the demo recorder's driver; the game itself never uses it.
 #[cfg(test)]
