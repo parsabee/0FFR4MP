@@ -964,6 +964,47 @@ and dusk suns stand far off to the side of the view. Turning the sun into view (
 camera) brings both the disc and the shading round together, since the two share one direction
 vector.
 
+### The weather
+
+[weather.rs](../src/weather.rs) holds the weather as a `WeatherClock`, advanced on driving time
+from the `Playing` branch like the day clock, drawn from the session's seed. It is a chain of
+spells: clear (`CLEAR_SECONDS`, five to seven minutes), then cloudy (`CLOUDY_SECONDS`, one to
+five), then rain (`RAIN_SECONDS`, two to three) with `RAIN_CHANCE` or clear again, rain always
+clearing. Every run begins with `begin_run`: a clear spell, the weather clearing to it over
+`RUN_CLEARS_SECONDS` from wherever the last run left it (`--weather` begins in a given weather,
+already set in, instead). A revive carries the weather on.
+
+The spells only set targets. Three levels move toward them at steady paces: `cloud`
+(`CLOUD_ROLL_SECONDS`), `rain` (`RAIN_BUILD_SECONDS`, and only from a fully grey sky, while the
+sky clears only once the rain has stopped) and the road's `wet` (`ROAD_WETS_SECONDS` up,
+`ROAD_DRIES_SECONDS` down), each eased where it is read. `CarRunner::look` is the day clock's look
+under the weather (`WeatherClock::look`): cloud greys and flattens the sky toward its horizon's
+brightness, dims the sun and raises the fill; rain darkens it all and raises the night-lights level
+(`RAIN_LIGHTS`), so headlights, lamps and windows come up on a dark wet day; a lightning flash adds
+to the sky colours and the fill. `CarRunner::atmosphere` is the rest, pushed with
+`set_atmosphere`: a shorter visibility under cloud and rain, the rainbow and the bolt.
+
+**Lightning** strikes only in hard rain at night, every `LIGHTNING_EVERY`, within
+`LIGHTNING_SPREAD_DEG` of where the camera looks, its brightness the `LIGHTNING_FLICKER` table's.
+The chase camera sees only a few degrees of sky, so it is the flash over the whole scene that tells
+of it most; the bolt shows where the sky does. **The rainbow** stands after rain, once it has
+stopped and while the sun is out, for `RAINBOW_SECONDS`: its centre on the bearing the camera looked
+along when it first showed, and as far below the horizon as the sun is above it, but always with its
+top within `RAINBOW_TOP_DEG` of the horizon, so it is a low arc over the road ahead. (A real rainbow
+stands opposite the sun; one there would mostly stand off to the side of the chase camera's view.)
+
+**The wet road**: the asphalt is drawn darker (`WET_ROAD_DARKEN`) with a clear coat
+(`WET_ROAD_COAT`) that mirrors the sky; the rain is one alpha emitter of streaks
+(`rain_params`), placed ahead of and above the camera facing down the road so the drops lean back at
+it; two more throw spray off the rear tyres as the road is wet and the car fast (`spray_params`);
+and a wet road takes no tyre marks and the tyres do not squeal. On a wet road the car slides
+(`vehicle.rs`): its `slide` is how far the way it goes is turned from the way it points. It opens as
+the car turns and closes over a time constant growing with the wetness and the square of the speed
+(`WET_SLIDE_SECONDS`, to `WET_SLIDE_MAX_SECONDS`), the tail swinging the car further by a share of
+the closing past a speed (`WET_SWING`, `WET_SWING_SPEEDS`), always below one so it settles; the wet
+front tyres also narrow full lock (`WET_LOCK_LOSS`). Puddles every `PUDDLE_EVERY`, hashed from
+where they lie, nudge the slide (`PUDDLE_KICK_DEG`). A dry road is the plain model, bit for bit.
+
 ### Night lights
 
 Everything below is scaled by the look's `night` level, so the lights come up through dusk and go

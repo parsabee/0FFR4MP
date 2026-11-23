@@ -1918,6 +1918,145 @@ pub(crate) const NIGHT: Look = Look {
 };
 
 // ---------------------------------------------------------------------------
+// Weather
+// ---------------------------------------------------------------------------
+//
+// The Pacific Northwest: as often cloudy or raining as not ([`crate::weather`]).
+// Every length is driving time.
+
+/// How long a clear spell lasts, at least and at most: five to seven minutes.
+/// Every run begins with one.
+pub(crate) const CLEAR_SECONDS: (f32, f32) = (300.0, 420.0);
+/// How long a cloudy spell lasts: one to five minutes.
+pub(crate) const CLOUDY_SECONDS: (f32, f32) = (60.0, 300.0);
+/// How long rain lasts: two to three minutes.
+pub(crate) const RAIN_SECONDS: (f32, f32) = (120.0, 180.0);
+/// The chance a cloudy spell turns to rain rather than clearing.
+pub(crate) const RAIN_CHANCE: f32 = 0.6;
+/// How long clouds take to roll in, or to clear.
+pub(crate) const CLOUD_ROLL_SECONDS: f32 = 40.0;
+/// How long rain takes to build, or to ease off.
+pub(crate) const RAIN_BUILD_SECONDS: f32 = 20.0;
+/// How long the road takes to soak in rain, and to dry after it.
+pub(crate) const ROAD_WETS_SECONDS: f32 = 15.0;
+pub(crate) const ROAD_DRIES_SECONDS: f32 = 60.0;
+/// How long the weather takes to clear to fine as a run begins, from whatever
+/// it was: quickly, but not at a stroke.
+pub(crate) const RUN_CLEARS_SECONDS: f32 = 8.0;
+
+/// Under full cloud: the sky's horizon and zenith, as shares of the clear
+/// horizon's brightness (an overcast sky is nearly as bright overhead as
+/// along the horizon); the sun's light left through the cloud; and the sky's
+/// fill, times the clear sky's (the cloud lights the scene evenly).
+pub(crate) const OVERCAST_HORIZON: f32 = 0.8;
+pub(crate) const OVERCAST_ZENITH: f32 = 0.68;
+pub(crate) const OVERCAST_SUN: f32 = 0.15;
+pub(crate) const OVERCAST_FILL: f32 = 1.4;
+/// In full rain, on top of the cloud: how much darker the sky is, the sun's
+/// light and the sky's fill left, and how far the night lights come on (cars'
+/// headlights, lamps and windows on a dark wet day).
+pub(crate) const RAIN_DARKEN: f32 = 0.45;
+pub(crate) const RAIN_SUN: f32 = 0.5;
+pub(crate) const RAIN_FILL: f32 = 0.8;
+pub(crate) const RAIN_LIGHTS: f32 = 0.5;
+/// How far one sees, as a share of the draw distance, under full cloud and in
+/// full rain (on top of the cloud's): the distance fog draws in.
+pub(crate) const OVERCAST_VISIBILITY: f32 = 0.8;
+pub(crate) const RAIN_VISIBILITY: f32 = 0.6;
+
+/// How long lightning waits between strikes, in hard rain at night, at least
+/// and at most; how far either side of where the camera looks it strikes, in
+/// degrees; and how high above the horizon its bolts reach, in degrees.
+pub(crate) const LIGHTNING_EVERY: (f32, f32) = (5.0, 16.0);
+pub(crate) const LIGHTNING_SPREAD_DEG: f32 = 25.0;
+pub(crate) const LIGHTNING_HEIGHT_DEG: (f32, f32) = (10.0, 24.0);
+/// A strike's flicker: its brightness (`0` to `1`) at each time (seconds)
+/// since it struck, straight between them, and over at the last.
+pub(crate) const LIGHTNING_FLICKER: [(f32, f32); 7] = [
+    (0.0, 0.0),
+    (0.02, 1.0),
+    (0.08, 0.3),
+    (0.13, 0.95),
+    (0.2, 0.25),
+    (0.28, 0.6),
+    (0.75, 0.0),
+];
+/// A bolt's light at its brightest (linear RGB, glowing white-blue), and how
+/// much a flash at its brightest adds to the sky's colour (its horizon; four
+/// fifths of it overhead) and to the sky's fill.
+pub(crate) const LIGHTNING_LIGHT: [f32; 3] = [5.0, 5.3, 7.0];
+pub(crate) const LIGHTNING_FLASH_SKY: [f32; 3] = [0.30, 0.33, 0.45];
+pub(crate) const LIGHTNING_FLASH_FILL: f32 = 0.3;
+
+/// On a soaked road the car slides: where it goes lags where it points. The
+/// lag's time constant at [`SPEED_MAX`] (growing with the square of the
+/// speed, so barely anything slowly and twice this boosted hard, up to
+/// [`WET_SLIDE_MAX_SECONDS`]), scaled down as the road is less wet.
+pub(crate) const WET_SLIDE_SECONDS: f32 = 0.7;
+pub(crate) const WET_SLIDE_MAX_SECONDS: f32 = 1.4;
+/// How far the tail swings out with a slide, at its most: the share of the
+/// slide's catching up that turns the car further instead (below `1`, so it
+/// always settles), reached between the speeds of [`WET_SWING_SPEEDS`]
+/// (none below the first, all of it past the second).
+pub(crate) const WET_SWING: f32 = 0.7;
+pub(crate) const WET_SWING_SPEEDS: (f32, f32) = (18.0, 70.0);
+/// How much of the tyres' grip ([`GRIP`]) the front wheels lose on a soaked
+/// road, so the steering is less sharp at speed.
+pub(crate) const WET_LOCK_LOSS: f32 = 0.3;
+/// Puddles on a wet road: how far apart along it, at least and at most, and
+/// the slide each gives the car at [`SPEED_MAX`] on a soaked road, at least
+/// and at most, in degrees (growing with the square of the speed, up to
+/// [`PUDDLE_KICK_MAX_DEG`]), either way.
+pub(crate) const PUDDLE_EVERY: (f32, f32) = (25.0, 70.0);
+pub(crate) const PUDDLE_KICK_DEG: (f32, f32) = (0.5, 1.8);
+pub(crate) const PUDDLE_KICK_MAX_DEG: f32 = 3.0;
+
+/// The rain's drops in full rain: how many fall a second; how long each lives
+/// and how fast it falls, at least and at most; how far back toward the
+/// camera it leans, for its fall straight down; how wide its streak is and
+/// how many seconds of its fall the streak spans; and where they fall: in a
+/// ball this wide, centred this far ahead of the camera and this high above
+/// it.
+pub(crate) const RAIN_DROPS: f32 = 7000.0;
+pub(crate) const RAIN_DROP_LIFETIME: [f32; 2] = [0.9, 1.3];
+pub(crate) const RAIN_DROP_SPEED: [f32; 2] = [20.0, 26.0];
+pub(crate) const RAIN_SLANT: f32 = 0.2;
+pub(crate) const RAIN_DROP_WIDTH: f32 = 0.03;
+pub(crate) const RAIN_STRETCH: f32 = 0.045;
+pub(crate) const RAIN_RADIUS: f32 = 22.0;
+pub(crate) const RAIN_AHEAD: f32 = 16.0;
+pub(crate) const RAIN_ABOVE: f32 = 6.0;
+/// How bright the drops are, times the sky's horizon (and never less than
+/// [`RAIN_LEAST_LIGHT`] of it, so they still show at night), and how much
+/// they cover.
+pub(crate) const RAIN_LIGHT: f32 = 1.35;
+pub(crate) const RAIN_LEAST_LIGHT: f32 = 0.06;
+pub(crate) const RAIN_ALPHA: f32 = 0.32;
+/// The spray off each rear tyre on a soaked road at [`SPEED_MAX`]: how many
+/// puffs a second; how long each lives, how fast it leaves and how much of
+/// the car's speed it keeps; how big it is as it leaves and as it fades; its
+/// height off the road; and how much of the rain's cover it starts with.
+pub(crate) const SPRAY_RATE: f32 = 70.0;
+pub(crate) const SPRAY_LIFETIME: [f32; 2] = [0.35, 0.7];
+pub(crate) const SPRAY_SPEED: [f32; 2] = [1.5, 4.0];
+pub(crate) const SPRAY_INHERIT: f32 = 0.55;
+pub(crate) const SPRAY_SIZE: [f32; 2] = [0.35, 1.7];
+pub(crate) const SPRAY_HEIGHT: f32 = 0.15;
+pub(crate) const SPRAY_ALPHA: f32 = 1.4;
+/// How a soaked road looks: how much darker it is, and its clear coat (the
+/// water on it mirrors the sky).
+pub(crate) const WET_ROAD_DARKEN: f32 = 0.35;
+pub(crate) const WET_ROAD_COAT: f32 = 0.6;
+
+/// How long the rainbow stands after rain (fading in and out over
+/// [`RAINBOW_FADE_SECONDS`] more), and how high its top stands above the
+/// horizon, at least and at most, in degrees: a little rainbow along the
+/// horizon.
+pub(crate) const RAINBOW_SECONDS: f32 = 75.0;
+pub(crate) const RAINBOW_FADE_SECONDS: f32 = 10.0;
+pub(crate) const RAINBOW_TOP_DEG: (f32, f32) = (2.5, 3.5);
+
+// ---------------------------------------------------------------------------
 // Cops
 // ---------------------------------------------------------------------------
 //
