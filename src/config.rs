@@ -2012,17 +2012,20 @@ pub(crate) const PUDDLE_KICK_DEG: (f32, f32) = (0.5, 1.8);
 pub(crate) const PUDDLE_KICK_MAX_DEG: f32 = 3.0;
 
 /// The rain's drops in full rain: how many fall a second; how long each lives
-/// and how fast it falls, at least and at most; how far back toward the
-/// camera it leans, for its fall straight down; how wide its streak is and
-/// how many seconds of its fall the streak spans; and where they fall: in a
-/// ball this wide, centred this far ahead of the camera and this high above
-/// it.
+/// and how fast it falls, at least and at most; how wide its streak is and how
+/// many seconds of its fall the streak spans; and where they fall: in a ball
+/// this wide, centred this far ahead of the camera and this high above it.
 pub(crate) const RAIN_DROPS: f32 = 7000.0;
 pub(crate) const RAIN_DROP_LIFETIME: [f32; 2] = [0.9, 1.3];
 pub(crate) const RAIN_DROP_SPEED: [f32; 2] = [20.0, 26.0];
-pub(crate) const RAIN_SLANT: f32 = 0.2;
 pub(crate) const RAIN_DROP_WIDTH: f32 = 0.03;
 pub(crate) const RAIN_STRETCH: f32 = 0.045;
+/// How far the drops lean back toward the camera as they fall, for their
+/// fall straight down, at the car's speed as a share of the run's: standing
+/// still (`0`: crashed, say), cruising (`1`) and accelerating flat out
+/// ([`BOOST_MAX`]), straight between them. The car drives into the rain, so
+/// the faster it goes, the more the rain comes at it.
+pub(crate) const RAIN_SLANTS: [(f32, f32); 3] = [(0.0, 0.2), (1.0, 0.45), (BOOST_MAX, 0.9)];
 pub(crate) const RAIN_RADIUS: f32 = 22.0;
 pub(crate) const RAIN_AHEAD: f32 = 16.0;
 pub(crate) const RAIN_ABOVE: f32 = 6.0;

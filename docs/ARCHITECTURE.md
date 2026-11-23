@@ -995,8 +995,9 @@ stands opposite the sun; one there would mostly stand off to the side of the cha
 
 **The wet road**: the asphalt is drawn darker (`WET_ROAD_DARKEN`) with a clear coat
 (`WET_ROAD_COAT`) that mirrors the sky; the rain is one alpha emitter of streaks
-(`rain_params`), placed ahead of and above the camera facing down the road so the drops lean back at
-it; two more throw spray off the rear tyres as the road is wet and the car fast (`spray_params`);
+(`rain_params`), placed ahead of and above the camera facing down the road, the drops leaning back
+at it the faster the car goes against the run's speed (`RAIN_SLANTS`: a little standing still, more
+cruising, most accelerating flat out); two more throw spray off the rear tyres as the road is wet and the car fast (`spray_params`);
 and a wet road takes no tyre marks and the tyres do not squeal. On a wet road the car slides
 (`vehicle.rs`): its `slide` is how far the way it goes is turned from the way it points. It opens as
 the car turns and closes over a time constant growing with the wetness and the square of the speed

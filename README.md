@@ -428,7 +428,7 @@ comes in spells, each of a length of its own:
   shadows fade, and the distance draws in a little.
 - Then **rain**, more often than not, for two to three minutes, or **clear** again. The
   sky darkens and the mist closes in, the cars put their headlights on, the rain falls
-  in streaks, the road goes dark and shines with the sky, and the tyres throw up spray
+  in streaks (coming at you the faster you go), the road goes dark and shines with the sky, and the tyres throw up spray
   instead of laying marks. At night, lightning flashes in the distance, lighting up the
   sky and everything under it.
 - After rain, **clear** again, and if the sun is out, a little rainbow stands along the

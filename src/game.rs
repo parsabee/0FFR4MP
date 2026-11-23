@@ -321,9 +321,9 @@ pub(crate) struct CarRunner {
     weather_begin: Option<Weather>,
     /// The rain: its drops, and the spray off each rear tyre on a wet road.
     rain_fx: Option<RainFx>,
-    /// The drops' and the spray's rates and colour as last set, so they are
-    /// only set again when they change.
-    rain_rates: (f32, f32, [f32; 4]),
+    /// The drops' and the spray's rates, colour and the drops' slant as last
+    /// set, so they are only set again when they change.
+    rain_rates: (f32, f32, [f32; 4], f32),
     /// How far along the road the next puddle lies, on a wet road.
     next_puddle: f64,
     /// Begun short of an exit ([`Self::at_ramp`]): its lane, and how far along
@@ -534,14 +534,15 @@ fn smoke_params(rate: f32) -> EmitterParams {
 }
 
 /// The rain's drops' params, `rate` a second: thin streaks of `color`
-/// falling hard, a little back toward the camera (a placed emitter faces down
-/// the road, `-Z`), anywhere in a wide ball over the road ahead.
-fn rain_params(rate: f32, color: [f32; 4]) -> EmitterParams {
+/// falling hard, leaning back toward the camera by `slant` for their fall (a
+/// placed emitter faces down the road, `-Z`), anywhere in a wide ball over the
+/// road ahead.
+fn rain_params(rate: f32, color: [f32; 4], slant: f32) -> EmitterParams {
     EmitterParams {
         rate,
         lifetime: config::RAIN_DROP_LIFETIME,
         speed: config::RAIN_DROP_SPEED,
-        direction: Vec3::new(0.0, -1.0, config::RAIN_SLANT),
+        direction: Vec3::new(0.0, -1.0, slant),
         spread_deg: 3.0,
         radius: config::RAIN_RADIUS,
         inherit: 0.0,
@@ -554,6 +555,23 @@ fn rain_params(rate: f32, color: [f32; 4]) -> EmitterParams {
         blend: ParticleBlend::Alpha,
         facing: ParticleFacing::Camera,
     }
+}
+
+/// How far the rain's drops lean back toward the camera when the car goes at
+/// `pace` times the run's speed: [`config::RAIN_SLANTS`], straight between its
+/// points and held past either end.
+fn rain_slant(pace: f32) -> f32 {
+    let points = &config::RAIN_SLANTS;
+    if pace <= points[0].0 {
+        return points[0].1;
+    }
+    for pair in points.windows(2) {
+        let ((p0, s0), (p1, s1)) = (pair[0], pair[1]);
+        if pace <= p1 {
+            return s0 + (s1 - s0) * (pace - p0) / (p1 - p0);
+        }
+    }
+    points[points.len() - 1].1
 }
 
 /// The tyre spray's params, `rate` a second: mist of `color` thrown back and
@@ -1227,7 +1245,7 @@ impl CarRunner {
             weather: WeatherClock::new(config::SEED, None),
             weather_begin: None,
             rain_fx: None,
-            rain_rates: (0.0, 0.0, [0.0; 4]),
+            rain_rates: (0.0, 0.0, [0.0; 4], 0.0),
             next_puddle: 0.0,
             ramp_start: None,
             kept_ramp: None,
@@ -4312,8 +4330,9 @@ impl CarRunner {
     }
 
     /// The rain: its drops over the road ahead of the camera, as many as it
-    /// rains and lit as the sky is, and the spray thrown up behind the rear
-    /// tyres, as much as the road is wet and the car is fast.
+    /// rains, lit as the sky is and coming at the camera the more the faster
+    /// the car is going (`speed`, `0` standing still), and the spray thrown up
+    /// behind the rear tyres, as much as the road is wet and the car is fast.
     fn rain_effects(&mut self, ctx: &mut EngineCtx, speed: f32) {
         let Some(rain_fx) = self.rain_fx else {
             return;
@@ -4328,6 +4347,10 @@ impl CarRunner {
             .max(config::RAIN_LEAST_LIGHT)
             * config::RAIN_LIGHT;
         let color = [light, light, light * 1.04, config::RAIN_ALPHA];
+        // Leaning back at the camera by the car's speed against the run's, in
+        // steps too small to see, so it is not set again every frame.
+        let slant =
+            (rain_slant(speed / self.run_speed().max(f32::EPSILON)) * 100.0).round() / 100.0;
 
         // Over the road ahead of the camera, facing down it, so the drops come
         // back at the camera as the car drives into them.
@@ -4354,13 +4377,13 @@ impl CarRunner {
         }
         // Set again only when they change: the colour in steps it is not seen
         // to take.
-        let (was_drops, was_spray, was_color) = self.rain_rates;
+        let (was_drops, was_spray, was_color, was_slant) = self.rain_rates;
         let moved = color
             .iter()
             .zip(was_color)
             .any(|(a, b)| (a - b).abs() > 0.01 * b.max(0.05));
-        if drops != was_drops || moved {
-            renderer.set_emitter(rain_fx.drops, &rain_params(drops, color));
+        if drops != was_drops || moved || slant != was_slant {
+            renderer.set_emitter(rain_fx.drops, &rain_params(drops, color, slant));
         }
         if spray != was_spray || moved {
             for emitter in rain_fx.spray {
@@ -4368,7 +4391,7 @@ impl CarRunner {
             }
         }
         let color = if moved { color } else { was_color };
-        self.rain_rates = (drops, spray, color);
+        self.rain_rates = (drops, spray, color, slant);
     }
 
     /// Set the tyre smoke's and marks' rates, if they changed.
@@ -5812,7 +5835,7 @@ impl Game for CarRunner {
         });
         // The rain: its drops and the tyres' spray, off until it rains.
         self.rain_fx = Some(RainFx {
-            drops: make(&rain_params(0.0, [0.0; 4])),
+            drops: make(&rain_params(0.0, [0.0; 4], config::RAIN_SLANTS[0].1)),
             spray: [
                 make(&spray_params(0.0, [0.0; 4])),
                 make(&spray_params(0.0, [0.0; 4])),
@@ -6108,6 +6131,8 @@ impl Game for CarRunner {
         // Crashing: the crash plays out until the wreck comes to rest; the start
         // key skips the rest of it.
         if self.state == GameState::Crashing {
+            // The rain falls on the stopped car as it does on a still one.
+            self.rain_effects(ctx, 0.0);
             if ctx.input().is_key_just_pressed(Key::Space) {
                 // Skipped before the lens cracked, it has cracked by now.
                 if let Some(ram) = &mut self.ram {
@@ -6128,6 +6153,7 @@ impl Game for CarRunner {
         // Game over: the world is frozen; wait for the replay key and do nothing
         // else. The camera stays where the crash left it.
         if self.state == GameState::GameOver {
+            self.rain_effects(ctx, 0.0);
             if ctx.input().is_key_just_pressed(Key::Space) {
                 self.start_new_run(ctx);
             }
@@ -10467,6 +10493,41 @@ mod tests {
                 assert_eq!(h.renderer().emitter(mark).expect("live").params.rate, 0.0);
             }
         }
+    }
+
+    #[test]
+    fn the_rain_comes_at_the_camera_the_faster_the_car_goes() {
+        let (mut game, mut h) = start(CarRunner::new().with_weather(Some(Weather::Rain)));
+        let fx = game.rain_fx.expect("rain emitters");
+        let lean = |h: &Headless| {
+            let drops = h.renderer().emitter(fx.drops).expect("live").params;
+            drops.direction.z / -drops.direction.y
+        };
+        // Cruising: slightly toward the camera.
+        h.run(&mut game, 30);
+        let cruising = lean(&h);
+        assert!(
+            (cruising - config::RAIN_SLANTS[1].1).abs() < 0.02,
+            "{cruising}"
+        );
+        // Accelerating flat out: more.
+        h.input_mut().press_key(Key::Up);
+        h.run(&mut game, 120);
+        let boosted = lean(&h);
+        h.input_mut().release_key(Key::Up);
+        assert!(boosted > cruising + 0.2, "{boosted} vs {cruising}");
+        // Stopped by a crash: as it falls on a still car.
+        game.state = GameState::GameOver;
+        h.run(&mut game, 1);
+        assert_eq!(lean(&h), config::RAIN_SLANTS[0].1);
+        assert!(lean(&h) < cruising);
+        // And the slant runs straight between its points.
+        assert_eq!(rain_slant(0.0), config::RAIN_SLANTS[0].1);
+        assert_eq!(rain_slant(-1.0), config::RAIN_SLANTS[0].1);
+        assert_eq!(rain_slant(1.0), config::RAIN_SLANTS[1].1);
+        assert_eq!(rain_slant(9.0), config::RAIN_SLANTS[2].1);
+        let half = rain_slant(0.5);
+        assert!((half - (config::RAIN_SLANTS[0].1 + config::RAIN_SLANTS[1].1) / 2.0).abs() < 1e-6);
     }
 
     #[test]
