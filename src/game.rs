@@ -1750,9 +1750,8 @@ impl CarRunner {
                 if driver.wrecked || !road.holds(driver.s) {
                     return None;
                 }
-                // About to take an exit (a cop never does): how far to go.
-                let pace = f64::from(config::RAMP_PACE_DISTANCE);
-                let hurry = lanes::nearing_exit(road, driver.s, pace)
+                // Taking an exit (a cop never does): how far to the split.
+                let hurry = lanes::nearing_exit(road, driver.s)
                     .filter(|&(lane, _)| driver.exits && cop.is_none() && driver.lane == lane)
                     .map(|(_, left)| left as f32);
                 entities.push(entity);
@@ -2359,8 +2358,7 @@ impl CarRunner {
                 continue;
             };
             entities.push(entity);
-            let pace = f64::from(config::RAMP_PACE_DISTANCE);
-            let hurry = lanes::oncoming_nearing_exit(road, driver.s, pace)
+            let hurry = lanes::oncoming_nearing_exit(road, driver.s)
                 .filter(|&(lane, _)| driver.exits && driver.lane == lane)
                 .map(|(_, left)| left as f32);
             cars.push(Car {
@@ -12147,16 +12145,21 @@ mod tests {
     }
 
     #[test]
-    fn a_car_taking_an_exit_keeps_the_runs_speed_for_100_feet_either_side_of_the_gore() {
-        // Along a drive past many exits: every car leaving the road does so at
-        // about the run's speed, holds it for the first 100 feet of its ramp,
-        // and only then eases off along it.
+    fn a_car_taking_an_exit_speeds_up_from_the_split_to_the_runs_speed_by_the_barrels() {
+        // Along a drive past many exits: a car in an exit's lane comes to the
+        // split (where the lane's yellow lines part in a V) at its own speed,
+        // speeds up from there to be at the run's speed by the gore's nose,
+        // where the crash cushion's barrels stand, holds it for the first 100
+        // feet of its ramp, and only then eases off along it.
         let (mut game, mut h) = start(CarRunner::new().with_cops(CopSettings {
             most: 0,
             every: 600.0,
         }));
         let mut pilot = Autopilot::new();
         let window = f64::from(config::RAMP_PACE_DISTANCE);
+        let shape = lanes::shape();
+        let stretch = shape.nose_u() - shape.diverge();
+        let (mut at_split, mut slow_at_split) = (0, 0);
         let (mut taken, mut held, mut eased) = (0, 0, 0);
         let mut seen: HashSet<Entity> = HashSet::new();
         for _ in 0..60 * 150 {
@@ -12166,13 +12169,24 @@ mod tests {
                 continue;
             }
             let pace = game.run_speed();
+            for (_, driver) in h.world().query::<&Driver>().without::<&Cop>().iter() {
+                let Some((lane, left)) = lanes::nearing_exit(&game.road, driver.s) else {
+                    continue;
+                };
+                if driver.lane == lane && driver.exits && left > stretch - 3.0 {
+                    at_split += 1;
+                    if driver.speed < 0.85 * pace {
+                        slow_at_split += 1;
+                    }
+                }
+            }
             for (entity, rider) in h.world().query::<&RampRider>().iter() {
                 if rider.ramp != Ramp::Exit || rider.mirrored {
                     continue;
                 }
                 let along = rider.t - rider.from;
                 if seen.insert(entity) {
-                    // Just taken: at about the run's speed.
+                    // Just past the barrels: at about the run's speed.
                     assert!(
                         rider.speed > 0.9 * pace,
                         "left at {} of {pace}",
@@ -12191,6 +12205,10 @@ mod tests {
                 }
             }
         }
+        assert!(
+            at_split > 0 && slow_at_split > 0,
+            "came to the split at its own speed: {slow_at_split} of {at_split}"
+        );
         assert!(taken > 3, "cars took exits: {taken}");
         assert!(held > 0 && eased > 0, "held {held}, eased {eased}");
     }
