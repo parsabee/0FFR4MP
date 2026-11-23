@@ -77,6 +77,21 @@ it rises above them, and everything shrinks together if even that does not fit. 
 board and its prompt fit the same way. A test checks every device, upright and on its side, on the
 title, while driving and on game over: everything inside its safe area, nothing overlapping.
 
+While driving, the signs along the top (the score plate, the spare life's sign, the "×2" and the
+POLICE PURSUIT or ROAD RAGE sign) keep off the road ahead, so you can always see it out to the
+horizon, and they never move. Every screen gets the one layout the narrowest phone needs, scaled up
+with the screen: the score plate in the top-left corner of the safe area (clear of the notch or
+Dynamic Island) with the spare life's sign and the "×2" in a row under it, and the alert sign in the
+top-right. It is worked out once for each screen size, against where the road runs with the camera
+at rest down a straight road, whichever lane you are in, and only where the signs at their size
+would reach the road are they made smaller (on a phone held upright, a little). They make room for
+every sign whether it is up or not, and for a six-digit score, so nothing jumps while you drive:
+not when a sign comes or goes, nor as the camera lags you speeding up or swings through a curve,
+nor in a crash. Resize the window and they settle once for the new size. A test checks every device
+and windows from a narrow strip to an ultra-wide one, at either scale, for overlaps and for the road
+ahead under any sign, and another drives a phone through curves, braking, boosts and crashes to
+check they never move.
+
 On top of that, `HUD_DEVICE_TUNING` in [`config.rs`](src/config.rs) tunes it for particular devices
 by their `--device` name: each part's size (`title`, `hints`, `score`, `board`, and all of it,
 `scale`) times a factor. The 13 mini (the narrowest) and the Duo, closed and open, have a start.

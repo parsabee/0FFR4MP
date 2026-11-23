@@ -1155,6 +1155,24 @@ window reports zeros; an iOS host (planned for v0.9) would report real insets. T
 at `inset + HUD_MARGIN`, and the title and game-over signs are centred in the *safe* rectangle, not
 the raw drawable ([hud.rs:750](../src/hud.rs#L750)).
 
+**Clear of the road.** While driving, the signs along the top keep off the road ahead, so the player
+can see it out to the horizon on any screen, and they never move. One layout serves every screen,
+the one the narrowest phone upright needs: the score plate top-left with the spare life's sign and
+the "×2" in a row under it, the alert sign top-right, scaled with the rest of the HUD. Only its size
+is fitted, once per screen: `HudAssets::top_layout` caches a `TopLayout` (the score's signs' scale
+and the alert sign's) in a `Cell` keyed by the surface size, safe area and pixels per point, and
+works it out again only when one of those changes. To fit it, `CarRunner::resting_road_view` builds
+the chase camera at rest (`ChaseController::desired_position`/`desired_target` with the game's
+chase settings, the engine camera's 45° field of view and the game's clip planes) behind a car on a
+straight road heading `-Z`, and projects the road's edges (`HUD_ROAD_HALF` either side of its
+centreline, the left one with the car in the right lane and the right with it in the left) from
+`HUD_ROAD_REACH`'s near end to its far one: a wedge narrowing to the horizon (`RoadView`). The
+score's signs take the biggest of `HUD_FIT_STEP`'s steps (down to `HUD_FIT_LEAST`) that stands them
+left of it by `HUD_ROAD_CLEAR` inside the safe area, room kept for a six-digit score
+(`HUD_SCORE_ROOM`); then the alert sign the biggest that stands it right of it and of them. The live
+camera never enters into it, so the signs stay put as it lags the car, swings through a curve or
+drifts in a crash.
+
 The HUD also carries the demo's full-screen washes, recorded first so everything composites over
 them: opaque black on `Ready` (the title screen), that black retiring over `HUD_FADE_SECONDS`
 once a run starts, and a partial dim behind the game-over signs.
