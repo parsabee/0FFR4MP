@@ -115,8 +115,9 @@
 //!   longer than 0.3 s, the chase camera (which does not brake) runs into the
 //!   car, its lens cracks, and the run is over; braking again before the speed
 //!   is back leaves less time before it does.
-//! - **Space** — start the run from the title screen, skip the rest of a crash,
-//!   and replay after one.
+//! - **Space** — start the run once the title's instructions are up (the car
+//!   drives in, and a second later it is yours), skip the rest of a crash, and
+//!   replay after one.
 //!   It is ignored mid-run, so a stray press cannot throw away a good score.
 //! - **Escape** — quit (handled by the engine's windowed entry).
 //! - **Graphics menu** (menu bar) — shadows, shadow distance, draw distance,
@@ -163,6 +164,8 @@
 //!   the player.
 //! - [`vehicle`] — the car in motion: a kinematic bicycle model in the road's
 //!   frame, the guardrails, and the footprints the crash test compares.
+//! - [`title`] — the title a session opens on: the engine's logo, the game's
+//!   sign, the freeway from a drone beside it, and the car driving in.
 //! - [`hud`] — the title screen, the live score and the game-over screen,
 //!   drawn as freeway signs through the engine's 2D overlay seam.
 //! - [`signs`] — the sign kit the HUD is built from: rounded plates, key caps
@@ -212,6 +215,7 @@ mod rng;
 mod road;
 mod scenery;
 mod signs;
+mod title;
 mod traffic;
 mod vehicle;
 mod weather;
@@ -627,7 +631,10 @@ fn main() {
     // Metal backend. The backend is constructed below the render seam by
     // `stickshift-render` and injected via a factory, so `stickshift-core` never depends on
     // `metal` (ARCHITECTURE §2).
-    let mut game = cli.game();
+    // Opening on the title: the logos, the drone's view of the freeway and
+    // the car driving in (`title.rs`). The smoke run and the tests start at
+    // once.
+    let mut game = cli.game().with_intro();
     run_windowed(
         &mut game,
         stickshift_core::RunConfig {

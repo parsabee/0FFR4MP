@@ -294,8 +294,8 @@ becomes a wreck on that road (`old_wrecks`, stepped against the road left): boun
 cushion as off a guardrail and punched as a square hit at its speed would be
 (`Wrecked::crash_into`), with the sound and fire to match, for the crash bonus.
 
-**Begun in a chase** (`--chase`, `CarRunner::with_chase`). As each run starts (the first, off the
-title screen, and every replay), the game sends a cop after the player
+**Begun in a chase** (`--chase`, `CarRunner::with_chase`). As each run starts (the first, as the
+player takes the car from the title's drive-in, and every replay), the game sends a cop after the player
 (`send_a_cop_after_the_player`): a police car `COP_TRAIL_GAP` behind it in its line, at its speed,
 whose next step's look ([`spot`](../src/game.rs#L4266)) sees it and starts the chase. The stream never
 spawned it, so the scene doesn't free it: the game does, once it is out of the chase and
@@ -1108,7 +1108,9 @@ scene's tonemap), so the HUD's colours are the brand's sRGB hex values divided b
 
 **It looks like freeway signage.** Each screen is a few signs: on `Ready` the logo (a green guide
 sign reading OFF-RAMP with an exit arrow) over the black title screen, a "PRESS [SPACE] TO START"
-prompt with the key drawn as a key cap, and a "← → STEER  ↑ ACCELERATE" hint; while `Playing`, and while a crash
+prompt with the key drawn as a key cap, and a "← → STEER  ↑ ACCELERATE" hint (opening on the
+title, [below](#the-title), the engine's logo first, then the sign high over the drone's view and the
+prompt and hint low, on dark bands, each at the opacity the title gives it); while `Playing`, and while a crash
 plays out, the score on a green plate in the top-left corner, like a mile marker (under it, two
 squares side by side, each in a place of its own: a blue motorist-services sign with a white heart
 while the player holds a spare life, easing in over `HUD_LIFE_IN` and out over `HUD_LIFE_OUT`
@@ -1192,7 +1194,59 @@ drifts in a crash.
 
 The HUD also carries the demo's full-screen washes, recorded first so everything composites over
 them: opaque black on `Ready` (the title screen), that black retiring over `HUD_FADE_SECONDS`
-once a run starts, and a partial dim behind the game-over signs.
+once a run starts, and a partial dim behind the game-over signs. Opening on the title, the black
+lifts on the drone's view instead (`Title::black`), nothing is washed over the car driving in, and
+as the player takes it the signs fade up over the scene over `HUD_FADE_SECONDS`
+(`CarRunner::signs_alpha`), there being no black for them to come out of.
+
+### The title
+
+The windowed launch opens on a title ([`title.rs`](../src/title.rs), `CarRunner::with_intro`); the
+`--smoke` run and the tests are built without one, so they start a run at once as before. It is a
+`Title` held by the game until the player has the car, and two states: `Ready` until the start key,
+`Arriving` while the car drives in. `title.rs` is its timing and motion, pure functions of the
+title's clock: the stages one after another (`TITLE_LEAD`, `TITLE_ENGINE`, `TITLE_BETWEEN`,
+`TITLE_LOGO_IN`, `TITLE_REVEAL`, `TITLE_PROMPT`, about six seconds), how opaque each part is at
+the moment, and the drive-in. The start key is taken only once the instructions begin to come up
+(`Title::ready`): nothing skips it.
+
+**The drone.** It hovers `DRONE_OUT` beyond the right guardrail, `DRONE_HEIGHT` up, swaying on
+three slow sines (`DRONE_SWAY`), `DRONE_PASS` short of where the run begins, looking `DRONE_LOOK`
+back down the road through a long lens (`DRONE_FOV_DEG`, against the chase camera's
+`CAMERA_FOV_DEG`), which draws the traffic coming up it in close. Its pass is about the chase
+camera's distance, so through the drive-in it mostly rises and swings in over the road. Where a run
+begins at the road's start, that also puts a streetlight on its side just behind it rather than in
+front of it.
+
+**Its world.** The scene fills only ahead of its focus and lets go of anything `DESPAWN_BEHIND`
+behind it, but the drone looks back past the far end of the fog (`DRONE_VIEW`). So while there is
+a title, `init` primes twice: from the far end of the view, then from the car, which waits there
+out of sight `DRONE_ENTRY` back from the drone (`CarRunner::car_hidden`: not drawn, its lamps not
+lit). `keep_title_view` holds `despawn_behind` out to the far end of the view, as far behind the car
+as that is, and `terrain_behind` the ground; both go back to their usual reach as the player takes
+the car, and what was kept goes on the next stream. The night lights are picked from in front of
+the title's camera along its look (`light_focus`), and the rain falls ahead of where it looks
+(`view_heading`); as the player takes the car that is where the car is, so nothing jumps.
+
+**Its traffic.** The car's lane is opened down the view at `init` (`clear_title_lane`: each car
+there moves over to a lane beside it with room, or goes), and until the player has the car the
+traffic keeps to its lanes (each car's `joinable` lanes are its own) and makes no way for the
+waiting car, so the lane stays open. The traffic still drives, so to keep it coming however long
+the title is up, `loop_title_traffic` brings each car that drives out past the streamed world ahead
+back in at the far end of the view, out of the fog, in its lane with room (`DRONE_ROOM`) and at a
+fresh pace of its own; one in the car's lane comes back in out of the drone's sight ahead of it
+(`DRONE_LANE_CLEAR`), and an oncoming car goes round the other way.
+
+**The drive-in.** The start key does what starting a run did (the weather, which the title has been
+in since `init`; the music and the freeway's sound, so the title is silent; the engine, roaring),
+and the car comes in: from where it waited to where the run begins in `TITLE_DRIVE_IN`, slowing
+evenly to the run's speed (`Title::car`), braking from `DRONE_BRAKE_FROM`, the world streaming with
+it. The camera turns onto the car (`Title::on_the_car`), its lens widens from early on
+(`Title::widen`) so the car is never drawn huge as it comes by, and from `DRONE_FOLLOW_FROM` it
+goes over to the chase camera's place behind the car (`Title::follow`), easing in to arrive moving
+with it. At the end (counted in steps, snapped to exactly the end) `take_control` begins the run:
+the title goes, the camera is set where the chase camera wants it (it is there already), and a
+chaser is sent if the flags ask.
 
 ### Sound
 
@@ -1210,8 +1264,9 @@ error handling and no availability check at these call sites *on purpose*: the l
 and never requires an audio device, so the same code is audible in the windowed build and a silent
 no-op headlessly.
 
-**The music starts when the player does, and never restarts.** It comes up on the
-`Ready → Playing` edge — the first `Space` — so the title screen is silent, and then it keeps
+**The music starts when the player does, and never restarts.** It comes up on the first `Space`
+— the title's start key, which sends the car in, or `Ready → Playing` in a game built without a
+title — so the title screen is silent, and then it keeps
 looping for the rest of the session: a crash does not stop it and a replay does not restart it. The
 alternative (stop on crash, restart on replay) cuts the track mid-phrase and restarts it from the
 top on every retry, which in a game you retry constantly is far more noticeable than a bed that
@@ -1281,7 +1336,7 @@ building is drawn beside them.
 **The `--smoke` oracle.** `cargo run -p offramp -- --smoke` boots the same `Game` under the
 headless driver, runs **120 frames** against a `NullRenderer` with no GPU and no Metal device,
 asserts the driver ran exactly that many frames, prints `smoke: 120 frames OK`, and exits 0
-([main.rs:219](../src/main.rs#L219)). It taps `Space` on the first frame —
+([main.rs:219](../src/main.rs#L219)). Like the tests, it is built without the title. It taps `Space` on the first frame —
 without that it would replay 120 frames of a motionless title screen and assert nothing — then
 releases it, so the car runs straight down the middle lane on empty input, on the straight every
 session opens with. It is the game's
@@ -1305,7 +1360,11 @@ no place across the road (rails and lane lines included) that traffic never driv
 the curving road late in a session (the player, every traffic car and every building standing
 where the road puts them and turned with it, each lot's meshes freed as it falls behind and none
 drawn after, the camera looking down the road through curves and lane changes), the frozen title state and the
-opening fade retiring on the fixed timestep, the difficulty ramp and its cap (including that the
+opening fade retiring on the fixed timestep, the title's opening (the start key taken only once its
+instructions are up; a second later the car come in past the drone, down an open lane touching
+nothing, to where the run begins at its speed and the camera the chase camera; the drone's traffic
+coming for minutes, none lost, and its world standing to the far end of its view until the player
+has the car), the difficulty ramp and its cap (including that the
 cap, accelerating flat out on top of it, keeps per-step motion below the footprints' overlap
 window, so collisions cannot tunnel), accelerating (twice the speed over a second held and back in
 half once let go, scoring faster, traffic cruising at the run's pace regardless, a bump knocking it
@@ -1432,7 +1491,7 @@ cargo run -p offramp -- --time-of-day dusk  # hold dawn, morning, noon, afternoo
 |---|---|
 | `Left` / `Right` | Steer left / right, for as long as the key is held |
 | `Up` | Accelerate, for as long as the key is held |
-| `Space` | Start the run from the title screen; replay after a crash |
+| `Space` | Start the run, once the title's instructions are up; replay after a crash |
 | `Escape` | Quit |
 
 Controls are handled at [game.rs:769](../src/game.rs#L769) (steering),

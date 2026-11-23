@@ -56,6 +56,7 @@ use crate::scenery::{
     crossing_geometry, deck_geometry, exit_sign_legend, ground_geometry, rail_geometry,
     ramp_geometry, streetlight_geometry, terrain_geometry, wear_geometry, Geometry, Lot,
 };
+use crate::title::Title;
 use crate::traffic::{self, Car, Driver};
 use crate::vehicle::{reach, CarState, Footprint, Side};
 use crate::weather::{Weather, WeatherClock};
@@ -236,6 +237,13 @@ pub(crate) struct CarRunner {
     /// on the fixed timestep, fading the black away to reveal the scene. Purely
     /// cosmetic — it never gates simulation, so determinism is unaffected.
     fade_remaining: f32,
+    /// The title the session opens on ([`crate::title`]), until the player
+    /// has the car: `None` once they do, and in a game built without it.
+    pub(crate) title: Option<Title>,
+    /// Seconds still to go of the HUD's signs fading up, once the car has
+    /// driven in from the title: the scene is in view by then, so the signs
+    /// come up over it, not out of black.
+    signs_fade: f32,
     /// Seconds of driving elapsed in the **current run**, accumulated on the fixed
     /// timestep. Drives the difficulty ramp ([`Self::current_speed`]) and resets
     /// to zero on replay, so every run starts at the base speed.
@@ -1132,9 +1140,18 @@ pub(crate) fn beats_best(score: u64, previous_best: u64) -> bool {
 /// The demo's tiny game-state machine: drive until you crash, then replay.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum GameState {
-    /// The opening state: the world is built and framed but frozen, waiting for
-    /// the player to start. The start key begins the run.
+    /// The opening state, waiting for the player to start.
+    ///
+    /// Without a [`Title`], the world is built and framed but frozen behind a
+    /// black title screen, and the start key begins the run. With one, the
+    /// logos play over black, then the drone's view of the freeway comes up,
+    /// its traffic moving, and once the instructions are up the start key sends
+    /// the car in ([`GameState::Arriving`]).
     Ready,
+    /// The car driving in from the title: up its lane from back down the road
+    /// past the drone, which falls in behind it. The player has it after
+    /// [`config::TITLE_DRIVE_IN`], and the run begins ([`GameState::Playing`]).
+    Arriving,
     /// Driving: the world scrolls, Left/Right steer, collisions end the run.
     Playing,
     /// Crashing: the run has ended against a car or a guardrail, and the crash
@@ -1236,6 +1253,8 @@ impl CarRunner {
             wreck_fx: None,
             crash_tier: None,
             fade_remaining: 0.0,
+            title: None,
+            signs_fade: 0.0,
             run_time: 0.0,
             ramp_lost: 0.0,
             head_start: 0.0,
@@ -1360,17 +1379,39 @@ impl CarRunner {
         self
     }
 
+    /// The same game opening on its title ([`crate::title`]): the logos, the
+    /// drone's view of the freeway, and the car driving in to where the run
+    /// begins. Built last, from where the others have the run begin: the car
+    /// waits back down the road from there, unseen, until the start key.
+    pub(crate) fn with_intro(mut self) -> Self {
+        let lane = lanes::nearest_open(&self.road, self.s, self.car.offset);
+        let title = Title::new(self.s, lane);
+        self.s = title.entry_s();
+        self.car.offset = Self::lane_x(lane);
+        self.title = Some(title);
+        self
+    }
+
+    /// Whether the player's car is out of sight, waiting back down the road
+    /// for the title's start key.
+    pub(crate) fn car_hidden(&self) -> bool {
+        self.state == GameState::Ready && self.title.is_some()
+    }
+
     /// Seconds of driving this session: what an ambulance's roof lamps flash
     /// to.
     pub(crate) fn session_seconds(&self) -> f32 {
         self.session_time
     }
 
-    /// Whether the player's car is drawn this frame: always, but while it has
+    /// Whether the player's car is drawn this frame: always, but while it
+    /// waits for the title's start key ([`Self::car_hidden`]), and while it has
     /// just been revived, when it flickers on and off
     /// ([`config::REVIVE_FLICKER`]).
     pub(crate) fn player_shown(&self) -> bool {
-        self.revived <= 0.0 || ((self.revived / config::REVIVE_FLICKER) as u32).is_multiple_of(2)
+        !self.car_hidden()
+            && (self.revived <= 0.0
+                || ((self.revived / config::REVIVE_FLICKER) as u32).is_multiple_of(2))
     }
 
     /// The same game with a rival due every `every` seconds on average
@@ -1757,6 +1798,10 @@ impl CarRunner {
         self.take_exits(ctx);
         let mut entities = Vec::new();
         let (road, here) = (&self.road, self.s);
+        // Until the player has the car, the title's traffic keeps to its lanes,
+        // so the car's stays open; and while the car waits out of sight back
+        // down the road, nothing makes way for it.
+        let holding = self.title.is_some();
         let mut cars: Vec<Car> = ctx
             .world()
             .query::<(&TrafficVariant, &Driver, Option<&Cop>)>()
@@ -1784,7 +1829,11 @@ impl CarRunner {
                     },
                     curvature: road.curvature(driver.s) as f32,
                     rails: lanes::rails(road, driver.s),
-                    joinable: lanes::joinable(road, driver.s),
+                    joinable: if holding {
+                        std::array::from_fn(|lane| lane == driver.lane)
+                    } else {
+                        lanes::joinable(road, driver.s)
+                    },
                     shift: lanes::shift(road, driver.s),
                     hurry,
                 })
@@ -1794,13 +1843,15 @@ impl CarRunner {
         // traffic's way like any car, but drive themselves.
         let mut obstacles = self.wrecked_bodies(ctx);
         obstacles.extend(self.chaser_bodies(ctx));
-        traffic::drive(
-            &mut cars,
-            &self.player_body(),
-            &obstacles,
-            self.run_speed(),
-            dt,
-        );
+        let player = if self.car_hidden() {
+            traffic::Body {
+                at: Vec2::new(0.0, f32::MAX),
+                ..self.player_body()
+            }
+        } else {
+            self.player_body()
+        };
+        traffic::drive(&mut cars, &player, &obstacles, self.run_speed(), dt);
 
         let mut bodies = Vec::new();
         for car in cars {
@@ -3837,7 +3888,7 @@ impl CarRunner {
 
         // The terrain: chunks from just behind the camera to past the far band.
         let chunk = f64::from(config::TERRAIN_CHUNK);
-        let first = ((self.s - f64::from(config::TERRAIN_BEHIND)) / chunk).floor() as i64;
+        let first = ((self.s - self.terrain_behind()) / chunk).floor() as i64;
         let last = ((self.s + f64::from(config::TERRAIN_AHEAD)) / chunk).floor() as i64;
         while self.terrain.front().is_some_and(|c| c.index < first) {
             if let Some(gone) = self.terrain.pop_front() {
@@ -4037,6 +4088,379 @@ impl CarRunner {
             .with_look_at_height(config::CHASE_LOOK_AT_HEIGHT)
             .with_half_life(config::CHASE_HALF_LIFE);
         chase.follow(ctx.camera_mut(), at, forward, dt);
+    }
+
+    /// One step of the title before the start key: its clock, the traffic
+    /// going by the drone (kept coming, [`Self::loop_title_traffic`]), the
+    /// rain, and the drone's view. Once the instructions are up, the start key
+    /// sends the car in.
+    fn title_step(&mut self, ctx: &mut EngineCtx, dt: f32) {
+        let Some(title) = self.title.as_mut() else {
+            return;
+        };
+        title.clock += dt;
+        if title.ready() && ctx.input().is_key_just_pressed(Key::Space) {
+            title.drive_in = Some(0.0);
+            self.send_the_car_in(ctx);
+        }
+        self.drive_traffic(ctx, dt);
+        self.drive_riders(ctx, dt);
+        self.drive_oncoming(ctx, dt);
+        self.loop_title_traffic(ctx);
+        self.rain_effects(ctx, 0.0);
+        self.drone_camera(ctx);
+    }
+
+    /// The title's start key: the car comes in ([`GameState::Arriving`]). The
+    /// weather clears to fine for the run, the music and the freeway's sound
+    /// come up (the title is silent until now), and the engine starts,
+    /// roaring as the car comes in fast; it dies away to the hum as the player
+    /// takes it, unless Up is held.
+    fn send_the_car_in(&mut self, ctx: &mut EngineCtx) {
+        self.state = GameState::Arriving;
+        self.begin_weather();
+        self.start_music(ctx);
+        self.start_engine(ctx);
+        if let Some(engine) = self.engine {
+            let rise = Duration::from_secs_f32(config::ENGINE_ROAR_FADE.0);
+            ctx.audio()
+                .set_layer_volume(engine.roar, config::ENGINE_ROAR_VOLUME, rise);
+            self.roaring = true;
+        }
+    }
+
+    /// One step of the car driving in from the title: up its lane to where
+    /// the run begins ([`Title::car`]), braking as it slows, the world
+    /// streaming with it, the traffic still going by, and the camera going
+    /// over from the drone to the chase ([`Self::drone_camera`]). After
+    /// [`config::TITLE_DRIVE_IN`] the player has it ([`Self::take_control`]).
+    fn arrive_step(&mut self, ctx: &mut EngineCtx, dt: f32) {
+        let run_speed = self.current_speed();
+        let Some(title) = self.title.as_mut() else {
+            self.state = GameState::Playing;
+            return;
+        };
+        title.clock += dt;
+        // Counted in steps, so a second of them always gets there, exactly.
+        let seconds = title.drive_in.unwrap_or(0.0) + dt;
+        let done = seconds >= config::TITLE_DRIVE_IN - 1e-4;
+        title.drive_in = Some(if done {
+            config::TITLE_DRIVE_IN
+        } else {
+            seconds
+        });
+        let progress = title.progress().unwrap_or(1.0);
+        let (s, speed) = title.car(progress, run_speed);
+        self.s = s;
+        self.brake_lit = progress >= config::DRONE_BRAKE_FROM;
+        self.rebase(ctx);
+        self.place_player(ctx);
+        self.keep_title_view(ctx);
+        self.stream_road(ctx, false);
+        self.drive_traffic(ctx, dt);
+        self.drive_riders(ctx, dt);
+        self.drive_oncoming(ctx, dt);
+        self.rain_effects(ctx, speed);
+        if done {
+            self.take_control(ctx);
+        } else {
+            self.drone_camera(ctx);
+        }
+    }
+
+    /// The car has driven in: the run begins, the player has it, and the
+    /// title is over. The world behind is let go as usual, the camera is the
+    /// chase camera from here (it is already where that would be), the HUD's
+    /// signs fade up over the scene, and a chaser is sent if the flags ask.
+    fn take_control(&mut self, ctx: &mut EngineCtx) {
+        self.state = GameState::Playing;
+        self.title = None;
+        self.brake_lit = false;
+        self.keep_title_view(ctx);
+        let (at, forward) = (self.player_position(), Road::forward(self.camera_heading()));
+        let (position, target) = (
+            self.chase.desired_position(at, forward),
+            self.chase.desired_target(at),
+        );
+        let camera = ctx.camera_mut();
+        camera.set_position(position);
+        camera.set_target(target);
+        camera.set_fov_y(config::CAMERA_FOV_DEG.to_radians());
+        self.signs_fade = config::HUD_FADE_SECONDS;
+        self.send_chaser(ctx);
+    }
+
+    /// How opaque the HUD's signs are: fading up as the run begins from the
+    /// title, otherwise all there.
+    pub(crate) fn signs_alpha(&self) -> f32 {
+        if config::HUD_FADE_SECONDS <= 0.0 {
+            return 1.0;
+        }
+        1.0 - (self.signs_fade / config::HUD_FADE_SECONDS).clamp(0.0, 1.0)
+    }
+
+    /// While the title's drone looks back down the road, keep the world it
+    /// sees standing: let nothing go that is nearer than the far end of its
+    /// view, however far that is behind the car. Otherwise the usual
+    /// [`config::DESPAWN_BEHIND`].
+    fn keep_title_view(&self, ctx: &mut EngineCtx) {
+        let behind = self.title.map_or(config::DESPAWN_BEHIND, |title| {
+            ((self.s - title.far_s()) as f32 + config::DRONE_ROOM).max(config::DESPAWN_BEHIND)
+        });
+        let streaming = ctx.scene().config();
+        if streaming.despawn_behind != behind {
+            ctx.scene_mut().set_config(StreamingConfig {
+                despawn_behind: behind,
+                ..streaming
+            });
+        }
+    }
+
+    /// How far behind the car the terrain is kept: just past the chase camera
+    /// ([`config::TERRAIN_BEHIND`]), or while the title's drone looks back
+    /// down the road, as far past the far end of its view.
+    fn terrain_behind(&self) -> f64 {
+        let usual = f64::from(config::TERRAIN_BEHIND);
+        self.title
+            .map_or(usual, |title| (self.s - title.far_s()).max(0.0) + usual)
+    }
+
+    /// Clear the title's car's lane of traffic down the drone's view, from
+    /// its far end to [`config::DRONE_LANE_CLEAR`] ahead of the drone, so the
+    /// car comes in down an open lane: each car there moves over to a lane
+    /// beside it with room for it, or goes. The traffic keeps to its lanes
+    /// until the player has the car, so the lane stays open.
+    fn clear_title_lane(&mut self, ctx: &mut EngineCtx) {
+        let Some(title) = self.title else {
+            return;
+        };
+        let open = title.far_s() - f64::from(config::DRONE_ROOM)
+            ..=title.drone_s() + f64::from(config::DRONE_LANE_CLEAR);
+        let mut cars: Vec<(Entity, usize, f64)> = ctx
+            .world()
+            .query::<(&Driver, &Obstacle)>()
+            .iter()
+            .map(|(e, (driver, _))| (e, driver.lane, driver.s))
+            .collect();
+        let room = f64::from(config::DRONE_ROOM);
+        let mut gone = Vec::new();
+        for i in 0..cars.len() {
+            let (entity, lane, s) = cars[i];
+            if lane != title.lane || !open.contains(&s) {
+                continue;
+            }
+            let beside = [lane.wrapping_sub(1), lane + 1]
+                .into_iter()
+                .filter(|&to| to < config::LANES && lanes::open(&self.road, s)[to])
+                .find(|&to| {
+                    cars.iter().all(|&(other, at_lane, at)| {
+                        other == entity || at_lane != to || (at - s).abs() > room
+                    })
+                });
+            let moved = beside.and_then(|to| {
+                let mut driver = ctx.world_mut().get::<&mut Driver>(entity).ok()?;
+                driver.settle_in(to);
+                driver.car.offset = driver.line(to);
+                Some(to)
+            });
+            match moved {
+                Some(to) => cars[i].1 = to,
+                None => gone.push(entity),
+            }
+        }
+        let scene = ctx.scene_mut();
+        for e in gone {
+            scene.despawn(e);
+        }
+    }
+
+    /// Keep the title's traffic coming past the drone however long it
+    /// hovers: a car that has driven out to the far end of the streamed world
+    /// ahead comes back in at the far end of the drone's view, out of the fog,
+    /// in its lane and at a pace of its own. One in the car's lane comes back
+    /// in ahead of the drone instead, out of its sight, so that lane stays open
+    /// down the view. An oncoming car driven out past the far end of the view
+    /// comes back in at the far end of the world ahead. Each waits until there
+    /// is room in its lane ([`config::DRONE_ROOM`]).
+    fn loop_title_traffic(&mut self, ctx: &mut EngineCtx) {
+        let Some(mut title) = self.title else {
+            return;
+        };
+        let ahead = self.s + f64::from(ctx.scene().config().spawn_ahead - config::DRONE_ROOM);
+        let room = f64::from(config::DRONE_ROOM);
+        let has_room = |cars: &[(Entity, usize, f64)], entity: Entity, lane: usize, to: f64| {
+            cars.iter().all(|&(other, at_lane, at)| {
+                other == entity || at_lane != lane || (at - to).abs() > room
+            })
+        };
+
+        let mut cars: Vec<(Entity, usize, f64)> = ctx
+            .world()
+            .query::<&Driver>()
+            .without::<&Chasing>()
+            .iter()
+            .map(|(e, driver)| (e, driver.lane, driver.s))
+            .collect();
+        let mut back = Vec::new();
+        for i in 0..cars.len() {
+            let (entity, lane, s) = cars[i];
+            if s <= ahead {
+                continue;
+            }
+            let to = if lane == title.lane {
+                title.drone_s() + f64::from(config::DRONE_LANE_CLEAR)
+            } else {
+                title.far_s()
+            };
+            if has_room(&cars, entity, lane, to) {
+                cars[i].2 = to;
+                back.push((entity, to));
+            }
+        }
+        let speed = self.run_speed();
+        for (entity, to) in back {
+            title.loops += 1;
+            let unit = unit_of(hash_u64(
+                self.seed ^ title.loops.wrapping_mul(0x9E37_79B9_7F4A_7C15),
+            ));
+            let share = config::TRAFFIC_SHARE_MIN
+                + (config::TRAFFIC_SHARE_MAX - config::TRAFFIC_SHARE_MIN) * unit;
+            if let Ok(mut driver) = ctx.world_mut().get::<&mut Driver>(entity) {
+                driver.s = to;
+                // A long vehicle keeps its own slow pace.
+                if driver.exits {
+                    driver.share = share;
+                }
+                driver.speed = driver.share * speed;
+                driver.car.heading = 0.0;
+                let lane = driver.lane;
+                driver.settle_in(lane);
+            }
+        }
+
+        // The other carriageway's, the other way.
+        let mut oncoming: Vec<(Entity, usize, f64)> = ctx
+            .world()
+            .query::<&Oncoming>()
+            .iter()
+            .map(|(e, car)| (e, car.driver.lane, car.driver.s))
+            .collect();
+        let far = title.far_s();
+        let mut round = Vec::new();
+        for i in 0..oncoming.len() {
+            let (entity, lane, s) = oncoming[i];
+            if s < far && has_room(&oncoming, entity, lane, ahead) {
+                oncoming[i].2 = ahead;
+                round.push(entity);
+            }
+        }
+        for entity in round {
+            if let Ok(mut car) = ctx.world_mut().get::<&mut Oncoming>(entity) {
+                car.driver.s = ahead;
+            }
+        }
+        self.title = Some(title);
+    }
+
+    /// Point the camera for the title: the drone where it hovers, looking back
+    /// down the road ([`Self::drone`]); once the car is coming in, its look
+    /// turning onto the car, and from [`config::DRONE_FOLLOW_FROM`] of the way
+    /// on, going over to the chase camera's place behind it ([`Title::follow`]),
+    /// to be there, moving with it, as the player takes it.
+    fn drone_camera(&self, ctx: &mut EngineCtx) {
+        if let Some((position, target)) = self.title_view() {
+            let camera = ctx.camera_mut();
+            camera.set_position(position);
+            camera.set_target(target);
+            camera.set_fov_y(self.title_fov().to_radians());
+        }
+    }
+
+    /// The title camera's vertical field of view, in degrees: the drone's
+    /// long lens ([`config::DRONE_FOV_DEG`]), widening to the chase camera's
+    /// ([`config::CAMERA_FOV_DEG`]) as the car comes in ([`Title::widen`]).
+    fn title_fov(&self) -> f32 {
+        let drone_fov = config::DRONE_FOV_DEG;
+        let widen = self
+            .title
+            .and_then(|title| title.progress())
+            .map_or(0.0, Title::widen);
+        drone_fov + (config::CAMERA_FOV_DEG - drone_fov) * widen
+    }
+
+    /// Where the title's camera is and the point it looks at
+    /// ([`Self::drone_camera`]), while there is a title.
+    pub(crate) fn title_view(&self) -> Option<(Vec3, Vec3)> {
+        let title = self.title?;
+        let (hover, look) = self.drone(&title);
+        Some(match title.progress() {
+            None => (hover, look),
+            Some(progress) => {
+                let car = self.player_position();
+                let forward = Road::forward(self.camera_heading());
+                let behind = self.chase.desired_position(car, forward);
+                let ahead = self.chase.desired_target(car);
+                let follow = Title::follow(progress);
+                let on_car = look.lerp(
+                    car + Vec3::Y * config::DRONE_LOOK[2],
+                    Title::on_the_car(progress),
+                );
+                (hover.lerp(behind, follow), on_car.lerp(ahead, follow))
+            }
+        })
+    }
+
+    /// The way the camera looks, level, as a heading: the title's camera's
+    /// own while there is a title, otherwise the chase camera's
+    /// ([`Self::camera_heading`]).
+    fn view_heading(&self) -> f64 {
+        match self.title_view() {
+            Some((eye, target)) => {
+                let look = target - eye;
+                f64::from(look.x).atan2(f64::from(-look.z))
+            }
+            None => self.camera_heading(),
+        }
+    }
+
+    /// Where the night lights are picked from, nearest first, and the way
+    /// their far-ahead fade is measured: the car and the way it points; or
+    /// while there is a title, a chase camera's distance on from its camera
+    /// along its level look, at the car's height. As the player takes the car
+    /// that is where the car is.
+    pub(crate) fn light_focus(&self) -> (Vec3, Vec3) {
+        let (car, forward) = (self.player_position(), self.player_forward());
+        match self.title_view() {
+            Some((eye, target)) => {
+                let look = Vec3::new(target.x - eye.x, 0.0, target.z - eye.z)
+                    .try_normalize()
+                    .unwrap_or(forward);
+                let at = eye + look * config::CHASE_DISTANCE;
+                (Vec3::new(at.x, car.y, at.z), look)
+            }
+            None => (car, forward),
+        }
+    }
+
+    /// Where the title's drone is now, swaying as it hovers
+    /// ([`Title::sway`]) [`config::DRONE_OUT`] beyond the right guardrail and
+    /// [`config::DRONE_HEIGHT`] over the road, and the point it looks at back
+    /// down the road ([`config::DRONE_LOOK`]).
+    pub(crate) fn drone(&self, title: &Title) -> (Vec3, Vec3) {
+        let [along, across, up] = title.sway();
+        let surface = |s: f64| ROAD_SURFACE_Y + self.road.rise(s);
+        let s = title.drone_s() + f64::from(along);
+        let out = lanes::rails(&self.road, s).right + config::DRONE_OUT + across;
+        let hover = self.road.world(
+            self.road.pose(s).beside(f64::from(out)),
+            surface(s) + config::DRONE_HEIGHT + up,
+        );
+        let [back, side, high] = config::DRONE_LOOK;
+        let s = title.drone_s() - f64::from(back);
+        let look = self
+            .road
+            .world(self.road.pose(s).beside(f64::from(side)), surface(s) + high);
+        (hover, look)
     }
 
     /// The way the chase camera looks: down the road, or where an exit's ramp
@@ -4385,8 +4809,9 @@ impl CarRunner {
             (rain_slant(speed / self.run_speed().max(f32::EPSILON)) * 100.0).round() / 100.0;
 
         // Over the road ahead of the camera, facing down it, so the drops come
-        // back at the camera as the car drives into them.
-        let heading = self.camera_heading();
+        // back at the camera as the car drives into them: ahead of the way it
+        // looks, through the title.
+        let heading = self.view_heading();
         let ahead = Road::forward(heading);
         let at =
             ctx.camera().position() + ahead * config::RAIN_AHEAD + Vec3::Y * config::RAIN_ABOVE;
@@ -5821,6 +6246,8 @@ impl Game for CarRunner {
         // ...and let the chase camera see that far (see `config::CAMERA_FAR`).
         ctx.camera_mut()
             .set_clip_planes(config::CAMERA_NEAR, config::CAMERA_FAR);
+        ctx.camera_mut()
+            .set_fov_y(config::CAMERA_FOV_DEG.to_radians());
 
         let start = self.player_position();
         let scene = ctx.scene_mut();
@@ -6065,6 +6492,7 @@ impl Game for CarRunner {
         self.hud = Some(crate::hud::HudAssets::load(
             renderer,
             &asset_path(config::FONT_ASSET),
+            &asset_path(config::ENGINE_LOGO_ASSET),
         ));
         // The cracked lens, ready for the camera to run into the car.
         let size = config::CRACK_TEXTURE_SIZE;
@@ -6088,10 +6516,30 @@ impl Game for CarRunner {
             let interval = f64::from(ctx.scene().config().spawn_interval);
             self.next_lot = (self.s / interval).floor() as i64;
         }
+        // Opening on the title, the drone looks back down the road from past
+        // where the car waits, so the world it sees begins further back: fill
+        // it from the far end of the drone's view first, then on from the car.
+        // The scene fills only ahead of its focus, so each pass is from there.
+        if let Some(title) = self.title {
+            let interval = f64::from(ctx.scene().config().spawn_interval);
+            let waiting = self.s;
+            self.s = title.far_s() - interval;
+            self.next_lot = (self.s / interval).floor() as i64;
+            self.stream_road(ctx, true);
+            self.s = waiting;
+            self.keep_title_view(ctx);
+            // The drone's view is in the run's weather from the first: fine, or
+            // `--weather`'s.
+            self.begin_weather();
+        }
         // Prime the road ahead so the first frame is not empty: lay it, build
         // the meshes of its lots and the terrain, and fill it out to the full
         // reach, with a traffic car on every traffic lot.
         self.stream_road(ctx, true);
+        if self.title.is_some() {
+            self.clear_title_lane(ctx);
+            self.drone_camera(ctx);
+        }
         // Begun short of an exit: none right where the car is, nor in the
         // way to the ramp, nor beside that way, from where one might move
         // into it to take the exit too.
@@ -6115,6 +6563,17 @@ impl Game for CarRunner {
     }
 
     fn update(&mut self, ctx: &mut EngineCtx, dt: f32) {
+        // Opening on the title: the logos, then the drone's view with its
+        // traffic going by, until the start key sends the car in; then the
+        // car driving in, until the player has it.
+        if self.state == GameState::Ready && self.title.is_some() {
+            self.title_step(ctx, dt);
+            return;
+        }
+        if self.state == GameState::Arriving {
+            self.arrive_step(ctx, dt);
+            return;
+        }
         // Ready: the scene is built and framed but nothing moves yet — the world
         // holds still behind the "press to start" prompt until the player commits.
         // Pressing the start key begins the run from this frame.
@@ -6196,6 +6655,7 @@ impl Game for CarRunner {
         // Retire the opening fade on the fixed timestep, so it takes the same
         // wall-clock time regardless of framerate (and stays deterministic).
         self.fade_remaining = (self.fade_remaining - dt).max(0.0);
+        self.signs_fade = (self.signs_fade - dt).max(0.0);
 
         // Advance the car one fixed step. `dt` is always `FIXED_DT`, so the
         // simulation is framerate-independent — no wall-clock is read.
@@ -14144,5 +14604,253 @@ mod tests {
         assert!(json.contains("\"seed\": \"9\""), "{json}");
         assert!(json.contains("\"game\": \"Offramp\""));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Boot a game opening on its title (with `seed`'s road) and run it to
+    /// where its start key is first taken.
+    fn on_the_title(seed: u64) -> (CarRunner, Headless) {
+        let mut game = CarRunner::new().with_seed(seed).with_intro();
+        let mut h = Headless::new();
+        let frames = (Title::prompt_at() / FIXED_DT).ceil() as u32 + 1;
+        h.run(&mut game, frames);
+        assert!(
+            game.title.is_some_and(|t| t.ready()),
+            "the start key is taken"
+        );
+        (game, h)
+    }
+
+    /// Tap the start key for one frame.
+    fn tap_start(game: &mut CarRunner, h: &mut Headless) {
+        h.input_mut().press_key(Key::Space);
+        h.run(game, 1);
+        h.input_mut().release_key(Key::Space);
+    }
+
+    /// The traffic on the road: each car's entity, lane and how far along.
+    fn traffic_on(h: &Headless) -> Vec<(Entity, usize, f64)> {
+        h.scene()
+            .world()
+            .query::<&Driver>()
+            .iter()
+            .map(|(e, driver)| (e, driver.lane, driver.s))
+            .collect()
+    }
+
+    #[test]
+    fn the_title_takes_the_start_key_only_once_its_instructions_are_up() {
+        let mut game = CarRunner::new()
+            .with_time_of_day(TimeOfDay::Fixed(Phase::Night))
+            .with_intro();
+        let mut h = Headless::new();
+        let title = game.title.expect("a title");
+        assert_eq!(game.s, title.entry_s(), "the car waits back down the road");
+        // Pressed through the logos and as the view comes up: nothing.
+        let mut seconds = 0.0;
+        for at in [0.5, 2.0, 3.5, 5.0, Title::prompt_at() - 0.1] {
+            let frames = ((at - seconds) / FIXED_DT).round() as u32;
+            h.run(&mut game, frames);
+            tap_start(&mut game, &mut h);
+            seconds = at + FIXED_DT;
+            assert_eq!(game.state, GameState::Ready, "at {at}s: nothing skips it");
+            assert!(game.title.is_some_and(|t| t.drive_in.is_none()));
+            // The car waits out of sight: not drawn, and its lamps not lit.
+            assert!(game.car_hidden() && !game.player_shown());
+            let (car, turn) = (game.player_position(), game.player_rotation());
+            let lights = game.night_lights(h.scene().world(), 1.0);
+            for lamp in &game.player_car.headlamps {
+                let at = car + turn * *lamp;
+                assert!(
+                    lights.iter().all(|l| l.position.distance(at) > 1e-3),
+                    "at {at}s: its headlamps are lit",
+                );
+            }
+        }
+        // Once the instructions are up, the start key sends the car in.
+        h.run(&mut game, 20);
+        tap_start(&mut game, &mut h);
+        assert_eq!(game.state, GameState::Arriving);
+        assert!(
+            !game.car_hidden() && game.player_shown(),
+            "the car is in sight"
+        );
+    }
+
+    #[test]
+    fn a_second_after_the_start_key_the_car_has_come_in_past_the_drone_and_the_player_has_it() {
+        let (mut game, mut h) = on_the_title(7);
+        let title = game.title.expect("a title");
+        tap_start(&mut game, &mut h);
+        assert_eq!(game.state, GameState::Arriving);
+        let mut along = vec![game.s];
+        let mut steps = 0;
+        while game.state == GameState::Arriving {
+            h.run(&mut game, 1);
+            steps += 1;
+            along.push(game.s);
+            assert!(steps <= 60, "still coming in after a second");
+            assert_eq!(game.distance, 0.0, "nothing scores until the run begins");
+        }
+        // One second of steps from the key, and the player has it.
+        assert_eq!(steps, 60);
+        assert_eq!(game.state, GameState::Playing);
+        assert!(game.title.is_none(), "the title is over");
+        // From back down the road, up past the drone, to where the run begins.
+        assert!(
+            (along[0] - title.entry_s()).abs() < 1e-9,
+            "from where it waited"
+        );
+        assert!(along.windows(2).all(|w| w[1] > w[0]), "forward all the way");
+        assert!(
+            along.iter().any(|&s| s < title.drone_s() - 50.0),
+            "from far back"
+        );
+        assert!(
+            (game.s - title.start).abs() < 1e-9,
+            "to where the run begins"
+        );
+        assert!((game.current_speed() - game.run_speed()).abs() < 1e-6);
+        assert_eq!((game.points, game.run_time), (0.0, 0.0));
+        // The camera is the chase camera, where it would be, its lens its own.
+        let car = game.player_position();
+        let forward = Road::forward(game.camera_heading());
+        let camera = h.camera();
+        let position = game.chase.desired_position(car, forward);
+        assert!(
+            camera.position().distance(position) < 0.05,
+            "{:?}",
+            camera.position()
+        );
+        assert!(camera.target().distance(game.chase.desired_target(car)) < 0.05);
+        assert!((camera.fov_y() - config::CAMERA_FOV_DEG.to_radians()).abs() < 1e-6);
+        // The signs fade up, and the world behind is let go as usual again.
+        assert!(game.signs_alpha() < 1.0);
+        h.run(&mut game, 1);
+        assert_eq!(h.scene().config().despawn_behind, config::DESPAWN_BEHIND);
+        h.run(&mut game, (config::HUD_FADE_SECONDS / FIXED_DT) as u32 + 1);
+        assert_eq!(game.signs_alpha(), 1.0);
+        assert_eq!(game.state, GameState::Playing, "and the run goes on");
+    }
+
+    #[test]
+    fn the_car_comes_in_down_an_open_lane_and_touches_nothing() {
+        for seed in [1, 7, 42, 99, 2026, 31337] {
+            let (mut game, mut h) = on_the_title(seed);
+            tap_start(&mut game, &mut h);
+            while game.state == GameState::Arriving {
+                h.run(&mut game, 1);
+                let me = Footprint::at(game.car.offset, 0.0, game.player_car.footprint, 0.0);
+                let world = h.scene().world();
+                for (_, (driver, variant)) in world.query::<(&Driver, &TrafficVariant)>().iter() {
+                    let half = pick_model(&game.traffic_cars, variant.0).expect("a model");
+                    let ahead = (driver.s - game.s) as f32;
+                    let it =
+                        Footprint::at(driver.car.offset, ahead, half.footprint, driver.car.heading);
+                    assert!(!it.overlaps(&me), "seed {seed}: through a car at {ahead}");
+                }
+            }
+            assert_eq!(game.state, GameState::Playing, "seed {seed}");
+        }
+    }
+
+    #[test]
+    fn the_drones_view_keeps_traffic_coming_up_the_lanes_beside_the_cars_and_its_own_open() {
+        let mut game = CarRunner::new().with_intro();
+        let mut h = Headless::new();
+        h.run(&mut game, 1);
+        let title = game.title.expect("a title");
+        let count = traffic_on(&h).len();
+        let mut was: HashMap<Entity, f64> = HashMap::new();
+        let (mut passed, mut least) = (0, usize::MAX);
+        for _ in 0..90 * 60 {
+            h.run(&mut game, 1);
+            let cars = traffic_on(&h);
+            for &(entity, lane, s) in &cars {
+                // The car's lane open from the far end of the view to past the
+                // drone, where its lane's cars come back in.
+                let open =
+                    title.far_s()..title.drone_s() + f64::from(config::DRONE_LANE_CLEAR) - 0.5;
+                assert!(
+                    lane != title.lane || !open.contains(&s),
+                    "a car in its lane at {s}"
+                );
+                if was
+                    .get(&entity)
+                    .is_some_and(|&before| before < title.drone_s() && s >= title.drone_s())
+                {
+                    passed += 1;
+                }
+                was.insert(entity, s);
+            }
+            assert_eq!(cars.len(), count, "none lost, none gained");
+            let in_view = cars
+                .iter()
+                .filter(|&&(_, _, s)| (title.far_s()..title.drone_s()).contains(&s))
+                .count();
+            least = least.min(in_view);
+        }
+        assert!(least >= 5, "only {least} cars in the drone's view at times");
+        assert!(
+            passed >= 30,
+            "only {passed} cars went by the drone in 90 seconds"
+        );
+        assert_eq!(game.state, GameState::Ready, "still on the title");
+    }
+
+    #[test]
+    fn the_drones_view_stands_back_to_its_far_end_until_the_player_has_the_car() {
+        let (mut game, mut h) = on_the_title(7);
+        let title = game.title.expect("a title");
+        let interval = f64::from(h.scene().config().spawn_interval);
+        // The nearest end of the road's decks, back down the road.
+        let back = |game: &CarRunner, h: &Headless| -> f64 {
+            h.scene()
+                .world()
+                .query::<(&TransformComponent, &RoadTag)>()
+                .iter()
+                .map(|(_, (t, _))| game.road.plane(t.transform.position).y)
+                .fold(f64::MAX, f64::min)
+        };
+        let chunk = f64::from(config::TERRAIN_CHUNK);
+        let ground = |game: &CarRunner| {
+            game.terrain
+                .front()
+                .map_or(f64::MAX, |c| c.index as f64 * chunk)
+        };
+        assert!(
+            back(&game, &h) <= title.far_s() + interval,
+            "{}",
+            back(&game, &h)
+        );
+        assert!(ground(&game) <= title.far_s(), "{}", ground(&game));
+        assert!(h.scene().config().despawn_behind > config::DESPAWN_BEHIND);
+        // While the car comes in and the drone still looks back, it stands.
+        tap_start(&mut game, &mut h);
+        h.run(&mut game, 40);
+        assert_eq!(game.state, GameState::Arriving);
+        assert!(back(&game, &h) <= title.far_s() + interval);
+        // Once the player has it, it goes as usual.
+        h.run(&mut game, 30);
+        assert_eq!(game.state, GameState::Playing);
+        let kept = game.s - f64::from(config::DESPAWN_BEHIND) - interval;
+        assert!(
+            back(&game, &h) >= kept,
+            "{} behind {}",
+            back(&game, &h),
+            game.s
+        );
+        assert!(ground(&game) >= game.s - f64::from(config::TERRAIN_BEHIND) - chunk);
+    }
+
+    #[test]
+    fn a_replay_after_the_title_starts_at_once() {
+        let (mut game, mut h) = on_the_title(7);
+        tap_start(&mut game, &mut h);
+        h.run(&mut game, 60);
+        assert_eq!(game.state, GameState::Playing);
+        game.state = GameState::GameOver;
+        tap_start(&mut game, &mut h);
+        assert_eq!(game.state, GameState::Playing, "no title, no drive-in");
+        assert!(game.title.is_none());
     }
 }

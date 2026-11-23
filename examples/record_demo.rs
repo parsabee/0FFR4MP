@@ -75,6 +75,8 @@ mod road;
 mod scenery;
 #[path = "../src/signs.rs"]
 mod signs;
+#[path = "../src/title.rs"]
+mod title;
 #[path = "../src/traffic.rs"]
 mod traffic;
 #[path = "../src/vehicle.rs"]
