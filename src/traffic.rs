@@ -235,9 +235,9 @@ pub(crate) struct Car {
     /// How far each lane's line is moved across where it stands: an exit
     /// lane's, out along its ramp leaving the road ([`crate::lanes::shift`]).
     pub(crate) shift: [Shift; LANES],
-    /// If it is about to take an exit, how far it has left to the gore's
-    /// nose: it speeds up to be at the run's own speed by then
-    /// ([`crate::config::RAMP_PACE_DISTANCE`]).
+    /// If it is taking an exit, its ramp leaving the road, how far it has left
+    /// to the gore's nose: it speeds up to be at the run's own speed by then
+    /// ([`crate::lanes::nearing_exit`]).
     pub(crate) hurry: Option<f32>,
 }
 
@@ -727,17 +727,22 @@ fn step(car: &mut Car, others: &[Body], player: &Body, pace: f32, dt: f32) {
     let everyone: Vec<Body> = others.iter().copied().chain([*player]).collect();
 
     // Follow the slower of the cars ahead in the lanes the car is in: while it
-    // moves over, both. About to take an exit, it cruises at the run's own
-    // speed, and speeds up as hard as it takes to be at it by the gore's nose
-    // (up to `RAMP_PACE_ACCEL`), unless the car ahead says otherwise.
+    // moves over, both. Taking an exit, its ramp leaving, it cruises at the
+    // run's own speed, and speeds up as hard as it takes to be at it by the
+    // gore's nose (up to `RAMP_PACE_ACCEL`), unless the car ahead says
+    // otherwise.
     let cruise = if car.hurry.is_some() {
         pace
     } else {
         driver.cruise(pace)
     };
+    // (Taking an exit, only its own lane: the one it is leaving is no longer
+    // its way, and the lane bending off along the ramp keeps it moving over
+    // all the way to the gore. The hard rule below still keeps it off any car
+    // it would touch.)
     let ahead = [driver.from, driver.lane]
         .into_iter()
-        .filter(|&lane| lane == driver.lane || driver.moving())
+        .filter(|&lane| lane == driver.lane || (driver.moving() && car.hurry.is_none()))
         .filter_map(|lane| ahead_in(&me, lane, driver.line(lane) + car.shift[lane].by, &everyone))
         .min_by(|a, b| a.0.total_cmp(&b.0));
     let mut accel = idm(me.speed, cruise, ahead);
@@ -951,12 +956,14 @@ mod tests {
                 ..car(2, -9.0, 0.3, false, 0.3 * pace)
             },
         ];
+        // (In an exit's lane, the others closed to it, so it cannot pass.)
         for car in &mut queue {
             car.driver.whim = 100.0;
+            car.joinable = [false, false, true];
         }
         for _ in 0..60 {
             for car in &mut queue {
-                car.hurry = (car.id == 0).then_some(20.0);
+                car.hurry = (car.id == 0 && car.driver.lane == 2).then_some(20.0);
             }
             drive(&mut queue, &player, &[], pace, FIXED_DT);
         }
