@@ -79,6 +79,8 @@ mod signs;
 mod traffic;
 #[path = "../src/vehicle.rs"]
 mod vehicle;
+#[path = "../src/weather.rs"]
+mod weather;
 
 use std::path::PathBuf;
 

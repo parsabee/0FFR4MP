@@ -203,7 +203,16 @@ impl CarRunner {
         // The time of day: this frame's sun and sky, how far the night lights are
         // on, and the lights themselves (none by day).
         let look = self.look();
+        let atmosphere = self.atmosphere();
         let glows = Glows::at(look.night);
+        // A wet road is darker, and the water on it mirrors the sky.
+        let wet = self.weather.wet();
+        let shade = 1.0 - crate::config::WET_ROAD_DARKEN * wet;
+        let road = MaterialParams {
+            base_color: [shade, shade, shade, 1.0],
+            clearcoat: crate::config::WET_ROAD_COAT * wet,
+            ..MaterialParams::default()
+        };
         let lights = self.night_lights(ctx.world(), look.night);
 
         let textured_pipeline = self.textured_pipeline.expect("textured pipeline in init");
@@ -218,6 +227,7 @@ impl CarRunner {
         // lights it (the sky pass, the shading and the shadow fit alike), so push
         // the clock's before anything is drawn. Lights last this frame only.
         renderer.set_sun_sky(&look.sky);
+        renderer.set_atmosphere(&atmosphere);
         renderer.begin_frame();
         for light in &lights {
             renderer.add_light(light);
@@ -229,12 +239,12 @@ impl CarRunner {
         // every textured model part (each binds its own base-color texture).
         renderer.bind_texture(asphalt);
         for (transform, mesh) in &road_draws {
-            renderer.draw_mesh(*mesh, transform, &MaterialParams::default());
+            renderer.draw_mesh(*mesh, transform, &road);
         }
         if !wear_draws.is_empty() {
             renderer.bind_texture(road_wear);
             for (transform, mesh) in &wear_draws {
-                renderer.draw_mesh(*mesh, transform, &MaterialParams::default());
+                renderer.draw_mesh(*mesh, transform, &road);
             }
         }
         for (entity_transform, model) in &model_draws {

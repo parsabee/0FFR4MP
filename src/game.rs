@@ -27,8 +27,9 @@ use stickshift_ecs::{
 use stickshift_math::glam::{DQuat, DVec2, Quat, Vec2, Vec3};
 use stickshift_math::Transform;
 use stickshift_render_api::{
-    ColorSpace, EmitterHandle, EmitterParams, Floor, MeshData, MeshHandle, ParticleBlend,
-    ParticleFacing, PipelineDescriptor, PipelineHandle, PipelineKind, TextureData, TextureHandle,
+    Atmosphere, ColorSpace, EmitterHandle, EmitterParams, Floor, MeshData, MeshHandle,
+    ParticleBlend, ParticleFacing, PipelineDescriptor, PipelineHandle, PipelineKind, TextureData,
+    TextureHandle,
 };
 use stickshift_scene::{Scene, StreamingConfig};
 
@@ -57,6 +58,7 @@ use crate::scenery::{
 };
 use crate::traffic::{self, Car, Driver};
 use crate::vehicle::{reach, CarState, Footprint, Side};
+use crate::weather::{Weather, WeatherClock};
 
 /// The offramp game state.
 ///
@@ -311,6 +313,19 @@ pub(crate) struct CarRunner {
     /// driving time only, so it carries on across crashes and stands still on the
     /// title and game-over screens. Purely cosmetic: it never gates simulation.
     pub(crate) day: DayClock,
+    /// The weather ([`crate::weather`]): clear, cloudy or raining, on driving
+    /// time like the day, clearing as each run begins. Rain wets the road,
+    /// and on a wet road the car slides.
+    pub(crate) weather: WeatherClock,
+    /// What every run begins in instead of clearing to fine (`--weather`).
+    weather_begin: Option<Weather>,
+    /// The rain: its drops, and the spray off each rear tyre on a wet road.
+    rain_fx: Option<RainFx>,
+    /// The drops' and the spray's rates, colour and the drops' slant as last
+    /// set, so they are only set again when they change.
+    rain_rates: (f32, f32, [f32; 4], f32),
+    /// How far along the road the next puddle lies, on a wet road.
+    next_puddle: f64,
     /// Begun short of an exit ([`Self::at_ramp`]): its lane, and how far along
     /// the road it runs to the nose of its gore. The traffic primed there is
     /// cleared from around the car, as a replay's is, and from that lane up to
@@ -512,6 +527,72 @@ fn smoke_params(rate: f32) -> EmitterParams {
         floor: None,
         size: config::SMOKE_SIZE,
         color: config::SMOKE_COLOR,
+        stretch: 0.0,
+        blend: ParticleBlend::Alpha,
+        facing: ParticleFacing::Camera,
+    }
+}
+
+/// The rain's drops' params, `rate` a second: thin streaks of `color`
+/// falling hard, leaning back toward the camera by `slant` for their fall (a
+/// placed emitter faces down the road, `-Z`), anywhere in a wide ball over the
+/// road ahead.
+fn rain_params(rate: f32, color: [f32; 4], slant: f32) -> EmitterParams {
+    EmitterParams {
+        rate,
+        lifetime: config::RAIN_DROP_LIFETIME,
+        speed: config::RAIN_DROP_SPEED,
+        direction: Vec3::new(0.0, -1.0, slant),
+        spread_deg: 3.0,
+        radius: config::RAIN_RADIUS,
+        inherit: 0.0,
+        gravity: Vec3::ZERO,
+        drag: 0.0,
+        floor: None,
+        size: [config::RAIN_DROP_WIDTH; 2],
+        color: [color, color],
+        stretch: config::RAIN_STRETCH,
+        blend: ParticleBlend::Alpha,
+        facing: ParticleFacing::Camera,
+    }
+}
+
+/// How far the rain's drops lean back toward the camera when the car goes at
+/// `pace` times the run's speed: [`config::RAIN_SLANTS`], straight between its
+/// points and held past either end.
+fn rain_slant(pace: f32) -> f32 {
+    let points = &config::RAIN_SLANTS;
+    if pace <= points[0].0 {
+        return points[0].1;
+    }
+    for pair in points.windows(2) {
+        let ((p0, s0), (p1, s1)) = (pair[0], pair[1]);
+        if pace <= p1 {
+            return s0 + (s1 - s0) * (pace - p0) / (p1 - p0);
+        }
+    }
+    points[points.len() - 1].1
+}
+
+/// The tyre spray's params, `rate` a second: mist of `color` thrown back and
+/// up off a rear tyre, hanging back as the car goes on and spreading as it
+/// thins out.
+fn spray_params(rate: f32, color: [f32; 4]) -> EmitterParams {
+    let [r, g, b, a] = color;
+    EmitterParams {
+        rate,
+        lifetime: config::SPRAY_LIFETIME,
+        speed: config::SPRAY_SPEED,
+        // Back (a fitted car faces `-Z`) and up.
+        direction: Vec3::new(0.0, 0.45, 1.0),
+        spread_deg: 25.0,
+        radius: 0.15,
+        inherit: config::SPRAY_INHERIT,
+        gravity: Vec3::new(0.0, -2.0, 0.0),
+        drag: 1.5,
+        floor: None,
+        size: config::SPRAY_SIZE,
+        color: [[r, g, b, a * config::SPRAY_ALPHA], [r, g, b, 0.0]],
         stretch: 0.0,
         blend: ParticleBlend::Alpha,
         facing: ParticleFacing::Camera,
@@ -776,6 +857,15 @@ pub(crate) struct Tyres {
     pub(crate) smoke: [EmitterHandle; 2],
     /// The marks each rear tyre lays as the car steers hard.
     pub(crate) marks: [EmitterHandle; 2],
+}
+
+/// The rain's emitters.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct RainFx {
+    /// The drops, falling over the road ahead of the camera.
+    pub(crate) drops: EmitterHandle,
+    /// The spray thrown up behind each rear tyre on a wet road.
+    pub(crate) spray: [EmitterHandle; 2],
 }
 
 /// A traffic car left on a road the player turned off by a ramp: it drives
@@ -1152,6 +1242,11 @@ impl CarRunner {
             skid_held: 0.0,
             tyre_rates: (0.0, 0.0),
             day: DayClock::new(TimeOfDay::Cycle),
+            weather: WeatherClock::new(config::SEED, None),
+            weather_begin: None,
+            rain_fx: None,
+            rain_rates: (0.0, 0.0, [0.0; 4], 0.0),
+            next_puddle: 0.0,
             ramp_start: None,
             kept_ramp: None,
             cops: CopSettings::default(),
@@ -1204,6 +1299,16 @@ impl CarRunner {
         self.rng = Rng::new(seed);
         self.cop_due = self.cops.gap(seed);
         self.rival_due = rival::gap(self.rival_every, seed);
+        self.weather = WeatherClock::new(seed, self.weather_begin);
+        self
+    }
+
+    /// The same game with every run begun in `weather`, already set in,
+    /// rather than clearing to fine (`--weather`), if given. The weather
+    /// moves on from there as ever.
+    pub(crate) fn with_weather(mut self, weather: Option<Weather>) -> Self {
+        self.weather_begin = weather;
+        self.weather = WeatherClock::new(self.seed, weather);
         self
     }
 
@@ -1391,9 +1496,22 @@ impl CarRunner {
     }
 
     /// This frame's look: the sun or moon and sky, and how far the night lights
-    /// are on.
+    /// are on: the day's, under the weather.
     pub(crate) fn look(&self) -> Look {
-        self.day.look()
+        self.weather.look(self.day.look())
+    }
+
+    /// This frame's air and sky beyond the sun: how far one sees through the
+    /// weather, a rainbow after rain, a bolt of lightning.
+    pub(crate) fn atmosphere(&self) -> Atmosphere {
+        self.weather.atmosphere(&self.day.look())
+    }
+
+    /// The bearing the camera looks along, in degrees from north (`-Z`)
+    /// toward east (`+X`): down the road.
+    fn view_azimuth(&self) -> f32 {
+        let ahead = Road::forward(self.camera_heading());
+        ahead.x.atan2(-ahead.z).to_degrees().rem_euclid(360.0)
     }
 
     /// The car's forward speed this frame, in world units per second: the
@@ -3115,6 +3233,7 @@ impl CarRunner {
             driver.speed = driver.speed.min(speed);
         }
         self.state = GameState::Playing;
+        self.begin_weather();
         (self.chase_sign, self.rage_sign) = (0.0, 0.0);
         if let Some(sent) = self.sent.take() {
             ctx.scene_mut().despawn(sent);
@@ -4132,7 +4251,9 @@ impl CarRunner {
         } else {
             0.0
         };
-        let mark_rate = steer_rate.max(brake_rate);
+        // A wet road takes no marks: the water between tyre and road.
+        let dry = 1.0 - self.weather.wet();
+        let mark_rate = steer_rate.max(brake_rate) * dry;
         let building = Self::accelerating(ctx) && self.boost < 1.0;
         let smoke_rate = if building {
             config::SMOKE_WISPS * (1.0 - self.boost)
@@ -4167,10 +4288,110 @@ impl CarRunner {
         }
         // The tyres squeal as the marks begin (the brakes screech of their
         // own, [`Self::brake_sounds`]).
-        if steer_rate > 0.0 && self.tyre_rates.1 == 0.0 && !braking {
+        if steer_rate > 0.0 && self.tyre_rates.1 == 0.0 && !braking && dry > 0.5 {
             self.play_variant(ctx, |sounds| &sounds.skids, config::SKID_VOLUME);
         }
         self.set_tyre_rates(ctx, smoke_rate, mark_rate);
+    }
+
+    /// A run begins: the weather clears to fine (or is `--weather`'s), and the
+    /// first puddle lies a little way on.
+    fn begin_weather(&mut self) {
+        self.weather.begin_run();
+        self.next_puddle = self.s + f64::from(config::PUDDLE_EVERY.0);
+    }
+
+    /// On a wet road, the puddles the car reaches each nudge it into a slide
+    /// ([`CarState::nudge`]), harder the faster it goes and the wetter the
+    /// road: a random way, a random amount, each from where it lies, so the
+    /// same road splashes the same.
+    fn splash_through_puddles(&mut self, speed: f32) {
+        let (near, far) = config::PUDDLE_EVERY;
+        if self.next_puddle > self.s + f64::from(far) {
+            // The road changed under the car (a ramp taken): the next is near.
+            self.next_puddle = self.s + f64::from(near);
+        }
+        if self.s < self.next_puddle {
+            return;
+        }
+        let unit = |h: u64| (h >> 40) as f32 / (1u64 << 24) as f32;
+        let roll = hash_u64(self.seed ^ (self.next_puddle as u64) ^ 0x9DD1_E50F_C0DE);
+        self.next_puddle = self.s + f64::from(near + (far - near) * unit(roll));
+        let wet = self.weather.wet();
+        if wet <= 0.0 {
+            return;
+        }
+        let (least, most) = config::PUDDLE_KICK_DEG;
+        let fast = speed / config::SPEED_MAX;
+        let kick = ((least + (most - least) * unit(hash_u64(roll))) * fast * fast * wet)
+            .min(config::PUDDLE_KICK_MAX_DEG);
+        let way = if roll & 1 == 0 { 1.0 } else { -1.0 };
+        self.car.nudge(way * kick.to_radians());
+    }
+
+    /// The rain: its drops over the road ahead of the camera, as many as it
+    /// rains, lit as the sky is and coming at the camera the more the faster
+    /// the car is going (`speed`, `0` standing still), and the spray thrown up
+    /// behind the rear tyres, as much as the road is wet and the car is fast.
+    fn rain_effects(&mut self, ctx: &mut EngineCtx, speed: f32) {
+        let Some(rain_fx) = self.rain_fx else {
+            return;
+        };
+        let rain = self.weather.rain();
+        let wet = self.weather.wet();
+        let drops = config::RAIN_DROPS * rain;
+        let spray = config::SPRAY_RATE * wet * (speed / config::SPEED_MAX).min(1.0);
+        // Lit as the sky is: brighter by day, faint at night.
+        let sky = self.look().sky.sky_horizon_color;
+        let light = (0.2126 * sky[0] + 0.7152 * sky[1] + 0.0722 * sky[2])
+            .max(config::RAIN_LEAST_LIGHT)
+            * config::RAIN_LIGHT;
+        let color = [light, light, light * 1.04, config::RAIN_ALPHA];
+        // Leaning back at the camera by the car's speed against the run's, in
+        // steps too small to see, so it is not set again every frame.
+        let slant =
+            (rain_slant(speed / self.run_speed().max(f32::EPSILON)) * 100.0).round() / 100.0;
+
+        // Over the road ahead of the camera, facing down it, so the drops come
+        // back at the camera as the car drives into them.
+        let heading = self.camera_heading();
+        let ahead = Road::forward(heading);
+        let at =
+            ctx.camera().position() + ahead * config::RAIN_AHEAD + Vec3::Y * config::RAIN_ABOVE;
+        let facing = Road::rotation(heading);
+        let rotation = self.player_rotation();
+        let tyres = self.rear_tyres(config::SPRAY_HEIGHT);
+        let velocity = self.player_forward() * speed;
+        let renderer = ctx.renderer();
+        renderer.place_emitter(
+            rain_fx.drops,
+            &Transform::from_position_rotation(at, facing),
+            velocity,
+        );
+        for (emitter, at) in rain_fx.spray.into_iter().zip(tyres) {
+            renderer.place_emitter(
+                emitter,
+                &Transform::from_position_rotation(at, rotation),
+                velocity,
+            );
+        }
+        // Set again only when they change: the colour in steps it is not seen
+        // to take.
+        let (was_drops, was_spray, was_color, was_slant) = self.rain_rates;
+        let moved = color
+            .iter()
+            .zip(was_color)
+            .any(|(a, b)| (a - b).abs() > 0.01 * b.max(0.05));
+        if drops != was_drops || moved || slant != was_slant {
+            renderer.set_emitter(rain_fx.drops, &rain_params(drops, color, slant));
+        }
+        if spray != was_spray || moved {
+            for emitter in rain_fx.spray {
+                renderer.set_emitter(emitter, &spray_params(spray, color));
+            }
+        }
+        let color = if moved { color } else { was_color };
+        self.rain_rates = (drops, spray, color, slant);
     }
 
     /// Set the tyre smoke's and marks' rates, if they changed.
@@ -5612,6 +5833,14 @@ impl Game for CarRunner {
             smoke: [make(&smoke_params(0.0)), make(&smoke_params(0.0))],
             marks: [make(&mark_params(0.0)), make(&mark_params(0.0))],
         });
+        // The rain: its drops and the tyres' spray, off until it rains.
+        self.rain_fx = Some(RainFx {
+            drops: make(&rain_params(0.0, [0.0; 4], config::RAIN_SLANTS[0].1)),
+            spray: [
+                make(&spray_params(0.0, [0.0; 4])),
+                make(&spray_params(0.0, [0.0; 4])),
+            ],
+        });
         // The wreck: steam, smoke and flames, off until a crash.
         self.wreck_fx = Some(WreckFx {
             steam: make(&steam_params(0.0)),
@@ -5859,6 +6088,7 @@ impl Game for CarRunner {
         if self.state == GameState::Ready {
             if ctx.input().is_key_just_pressed(Key::Space) {
                 self.state = GameState::Playing;
+                self.begin_weather();
                 // Start the opening fade: the black title screen dissolves into
                 // the running game over the next fraction of a second.
                 self.fade_remaining = config::HUD_FADE_SECONDS;
@@ -5901,6 +6131,8 @@ impl Game for CarRunner {
         // Crashing: the crash plays out until the wreck comes to rest; the start
         // key skips the rest of it.
         if self.state == GameState::Crashing {
+            // The rain falls on the stopped car as it does on a still one.
+            self.rain_effects(ctx, 0.0);
             if ctx.input().is_key_just_pressed(Key::Space) {
                 // Skipped before the lens cracked, it has cracked by now.
                 if let Some(ram) = &mut self.ram {
@@ -5921,6 +6153,7 @@ impl Game for CarRunner {
         // Game over: the world is frozen; wait for the replay key and do nothing
         // else. The camera stays where the crash left it.
         if self.state == GameState::GameOver {
+            self.rain_effects(ctx, 0.0);
             if ctx.input().is_key_just_pressed(Key::Space) {
                 self.start_new_run(ctx);
             }
@@ -5945,6 +6178,8 @@ impl Game for CarRunner {
         // they stand still while the run is frozen and carry on across a crash
         // and a replay.
         self.day.advance(dt);
+        let (day, azimuth) = (self.day.look(), self.view_azimuth());
+        self.weather.advance(dt, &day, azimuth);
         self.session_time += dt;
         // Playing: Up accelerates, and Left/Right steer the car (a kinematic
         // bicycle model, game code, no physics solver) on the road's curvature
@@ -5968,6 +6203,7 @@ impl Game for CarRunner {
         let before = (self.s, self.car);
         let curvature = self.road.curvature(self.s) as f32;
         let aim = lanes::aim(&self.road, self.s, self.car.offset);
+        self.splash_through_puddles(speed);
         let step = self.car.step_aiming(
             steer,
             aim,
@@ -5975,6 +6211,7 @@ impl Game for CarRunner {
             curvature,
             self.player_car.footprint,
             lanes::rails(&self.road, self.s),
+            self.weather.wet(),
             dt,
         );
         self.s += f64::from(step.progress);
@@ -6018,6 +6255,7 @@ impl Game for CarRunner {
         // steers hard or brakes, from where they now are; the brakes screech.
         let pressed = Self::accelerating(ctx) && ctx.input().is_key_just_pressed(Key::Up);
         self.tyre_effects(ctx, steer, pressed, braking, speed, dt);
+        self.rain_effects(ctx, speed);
         self.engine_sounds(ctx, pressed);
         self.brake_sounds(ctx, braking);
 
@@ -6146,6 +6384,13 @@ impl Game for CarRunner {
         sample.set("ambulance_due", format!("{:.1}", self.ambulance_due));
         sample.set("time_of_day", format!("{phase:?}"));
         sample.set("night", format!("{:.2}", self.look().night));
+        sample.set("weather", format!("{:?}", self.weather.weather()));
+        sample.set("weather_left", format!("{:.1}", self.weather.left()));
+        sample.set("flash", format!("{:.2}", self.weather.flash()));
+        sample.set("cloud", format!("{:.2}", self.weather.cloud()));
+        sample.set("rain", format!("{:.2}", self.weather.rain()));
+        sample.set("wet", format!("{:.2}", self.weather.wet()));
+        sample.set("slide_deg", format!("{:.2}", self.car.slide.to_degrees()));
     }
 
     /// A diagnostics capture's facts about the game: its version, the road's
@@ -6155,6 +6400,11 @@ impl Game for CarRunner {
         info.set("version", env!("CARGO_PKG_VERSION"));
         info.set("seed", self.seed);
         info.set("time_of_day", format!("{:?}", self.day.time_of_day()));
+        info.set(
+            "weather",
+            self.weather_begin
+                .map_or("cycle".to_string(), |w| format!("{w:?}")),
+        );
         info.set("cops_most", self.cops.most);
         info.set("cop_every", self.cops.every);
         info.set("rival_every", self.rival_every);
@@ -9982,6 +10232,7 @@ mod tests {
             offset: x - side * apart,
             heading: side * 0.1,
             wheel: side,
+            ..CarState::default()
         };
         let key = if side > 0.0 { Key::Right } else { Key::Left };
         h.input_mut().press_key(key);
@@ -10140,6 +10391,236 @@ mod tests {
             .expect("lanes");
         driver.car.offset = game.car.offset;
         car
+    }
+
+    #[test]
+    fn every_run_begins_with_the_weather_clearing_to_fine() {
+        let (mut game, mut h) = started();
+        assert_eq!(game.weather.weather(), Weather::Clear);
+        // Rain set in mid-run stays: only a new run clears it.
+        game.weather.set_in(Weather::Rain);
+        h.run(&mut game, 60);
+        assert_eq!(game.weather.weather(), Weather::Rain);
+        assert_eq!(game.weather.rain(), 1.0);
+        // The run ends; the next clears to fine, smoothly, over a few seconds.
+        game.state = GameState::GameOver;
+        h.input_mut().press_key(Key::Space);
+        h.run(&mut game, 1);
+        h.input_mut().release_key(Key::Space);
+        assert_eq!(game.state, GameState::Playing);
+        assert_eq!(game.weather.weather(), Weather::Clear);
+        assert!(game.weather.rain() > 0.99, "not at a stroke");
+        let mut pilot = Autopilot::new();
+        let mut last = game.weather.rain();
+        for _ in 0..((config::RUN_CLEARS_SECONDS + 0.5) * 60.0) as usize {
+            take_the_wheel(&game, &mut h, &mut pilot);
+            h.run(&mut game, 1);
+            if game.state != GameState::Playing {
+                break;
+            }
+            assert!(game.weather.rain() <= last, "it only clears");
+            last = game.weather.rain();
+        }
+        if game.state == GameState::Playing {
+            let w = &game.weather;
+            assert_eq!((w.cloud(), w.rain(), w.wet()), (0.0, 0.0, 0.0));
+        }
+    }
+
+    #[test]
+    fn the_renderer_draws_the_weathers_sky_and_air() {
+        // Clear: the sky as the day has it, and clear air.
+        let (mut game, mut h) = started();
+        h.run(&mut game, 2);
+        assert_eq!(h.renderer().atmosphere(), Some(Atmosphere::default()));
+        assert_eq!(h.renderer().sun_sky(), Some(game.day.look().sky));
+        // Rain: a darker sky, the fog drawn in.
+        let (mut game, mut h) = start(CarRunner::new().with_weather(Some(Weather::Rain)));
+        h.run(&mut game, 2);
+        let sun = h.renderer().sun_sky().expect("pushed");
+        assert_eq!(sun, game.look().sky);
+        assert!(sun.sun_intensity < 0.5 * game.day.look().sky.sun_intensity);
+        let air = h.renderer().atmosphere().expect("pushed");
+        assert!(air.visibility < 0.6, "the fog draws in: {}", air.visibility);
+        assert!(h.renderer().protocol_violations().is_empty());
+    }
+
+    #[test]
+    fn a_wet_road_shines_the_rain_falls_and_the_tyres_spray_but_mark_nothing() {
+        let road_coats = |game: &mut CarRunner, h: &mut Headless| {
+            let asphalt = game.asphalt;
+            next_frame_draws(game, h)
+                .into_iter()
+                .filter(|d| d.texture == asphalt)
+                .map(|d| (d.material.clearcoat, d.material.base_color[0]))
+                .collect::<Vec<_>>()
+        };
+        let (mut game, mut h) = started();
+        h.run(&mut game, 30);
+        let dry = road_coats(&mut game, &mut h);
+        assert!(
+            !dry.is_empty() && dry.iter().all(|&c| c == (0.0, 1.0)),
+            "dry"
+        );
+        let fx = game.rain_fx.expect("rain emitters");
+        let rate =
+            |h: &Headless, e: EmitterHandle| h.renderer().emitter(e).expect("live").params.rate;
+        assert_eq!(rate(&h, fx.drops), 0.0);
+        assert_eq!(rate(&h, fx.spray[0]), 0.0);
+
+        let (mut game, mut h) = start(CarRunner::new().with_weather(Some(Weather::Rain)));
+        h.run(&mut game, 30);
+        let wet = road_coats(&mut game, &mut h);
+        let shade = 1.0 - config::WET_ROAD_DARKEN;
+        assert!(
+            wet.iter()
+                .all(|&(coat, base)| (coat - config::WET_ROAD_COAT).abs() < 1e-6
+                    && (base - shade).abs() < 1e-6),
+            "soaked: {wet:?}"
+        );
+        let fx = game.rain_fx.expect("rain emitters");
+        assert_eq!(rate(&h, fx.drops), config::RAIN_DROPS);
+        assert!(rate(&h, fx.spray[0]) > 0.0 && rate(&h, fx.spray[1]) > 0.0);
+        let drops = h.renderer().emitter(fx.drops).expect("live");
+        assert!(drops.position.y > game.player_position().y, "over the road");
+        // Steering hard for long, which marks a dry road, marks a wet one not
+        // at all.
+        let tyres = game.tyres.expect("tyre emitters");
+        h.input_mut().press_key(Key::Left);
+        for _ in 0..60 {
+            h.run(&mut game, 1);
+            for mark in tyres.marks {
+                assert_eq!(h.renderer().emitter(mark).expect("live").params.rate, 0.0);
+            }
+        }
+    }
+
+    #[test]
+    fn the_rain_comes_at_the_camera_the_faster_the_car_goes() {
+        let (mut game, mut h) = start(CarRunner::new().with_weather(Some(Weather::Rain)));
+        let fx = game.rain_fx.expect("rain emitters");
+        let lean = |h: &Headless| {
+            let drops = h.renderer().emitter(fx.drops).expect("live").params;
+            drops.direction.z / -drops.direction.y
+        };
+        // Cruising: slightly toward the camera.
+        h.run(&mut game, 30);
+        let cruising = lean(&h);
+        assert!(
+            (cruising - config::RAIN_SLANTS[1].1).abs() < 0.02,
+            "{cruising}"
+        );
+        // Accelerating flat out: more.
+        h.input_mut().press_key(Key::Up);
+        h.run(&mut game, 120);
+        let boosted = lean(&h);
+        h.input_mut().release_key(Key::Up);
+        assert!(boosted > cruising + 0.2, "{boosted} vs {cruising}");
+        // Stopped by a crash: as it falls on a still car.
+        game.state = GameState::GameOver;
+        h.run(&mut game, 1);
+        assert_eq!(lean(&h), config::RAIN_SLANTS[0].1);
+        assert!(lean(&h) < cruising);
+        // And the slant runs straight between its points.
+        assert_eq!(rain_slant(0.0), config::RAIN_SLANTS[0].1);
+        assert_eq!(rain_slant(-1.0), config::RAIN_SLANTS[0].1);
+        assert_eq!(rain_slant(1.0), config::RAIN_SLANTS[1].1);
+        assert_eq!(rain_slant(9.0), config::RAIN_SLANTS[2].1);
+        let half = rain_slant(0.5);
+        assert!((half - (config::RAIN_SLANTS[0].1 + config::RAIN_SLANTS[1].1) / 2.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn in_the_rain_the_car_slides_and_on_a_dry_road_it_never_does() {
+        // Weaving, then holding straight: dry, it never slides.
+        let weave = |game: &mut CarRunner, h: &mut Headless| {
+            let mut most: f32 = 0.0;
+            for i in 0..60 * 20 {
+                let input = h.input_mut();
+                input.release_key(Key::Left);
+                input.release_key(Key::Right);
+                if i < 60 * 8 {
+                    let key = if (i / 40) % 2 == 0 {
+                        Key::Left
+                    } else {
+                        Key::Right
+                    };
+                    if i % 40 < 10 {
+                        input.press_key(key);
+                    }
+                }
+                h.run(game, 1);
+                if game.state != GameState::Playing {
+                    break;
+                }
+                most = most.max(game.car.slide.abs());
+            }
+            most
+        };
+        let (mut game, mut h) = started();
+        assert_eq!(weave(&mut game, &mut h), 0.0, "dry: never");
+        let (mut game, mut h) = start(
+            CarRunner::new()
+                .with_weather(Some(Weather::Rain))
+                .with_start_speed(config::SPEED_MAX),
+        );
+        assert!(
+            weave(&mut game, &mut h) > 1f32.to_radians(),
+            "wet: it slides"
+        );
+    }
+
+    #[test]
+    fn puddles_on_a_wet_road_nudge_the_car_and_a_dry_road_has_none() {
+        let hands_off = |weather: Option<Weather>| {
+            let (mut game, mut h) = start(
+                CarRunner::new()
+                    .with_weather(weather)
+                    .with_start_speed(config::SPEED_MAX),
+            );
+            clear_traffic(&game, &h);
+            let mut nudges = 0;
+            let mut last = 0.0;
+            for _ in 0..60 * 10 {
+                h.run(&mut game, 1);
+                if game.state != GameState::Playing {
+                    break;
+                }
+                let slide = game.car.slide;
+                if (slide - last).abs() > 0.2f32.to_radians() {
+                    nudges += 1;
+                }
+                last = slide;
+            }
+            nudges
+        };
+        assert_eq!(hands_off(None), 0);
+        assert!(
+            hands_off(Some(Weather::Rain)) >= 3,
+            "splashing through puddles"
+        );
+    }
+
+    #[test]
+    fn lightning_strikes_in_the_night_rain_and_the_sky_flashes_with_it() {
+        let (mut game, mut h) = start(
+            CarRunner::new()
+                .with_time_of_day(TimeOfDay::Fixed(Phase::Night))
+                .with_weather(Some(Weather::Rain)),
+        );
+        let calm_fill = game.look().sky.sky_fill;
+        let mut struck = false;
+        for _ in 0..60 * 40 {
+            h.run(&mut game, 1);
+            let air = h.renderer().atmosphere().expect("pushed");
+            if let Some(bolt) = air.bolt.filter(|b| b.light[0] > 2.0) {
+                struck = true;
+                let sky = h.renderer().sun_sky().expect("pushed");
+                assert!(sky.sky_fill > calm_fill, "the scene flashes");
+                assert!((1.0..=60.0).contains(&bolt.height_deg));
+            }
+        }
+        assert!(struck, "lightning struck in forty seconds of night rain");
     }
 
     #[test]

@@ -67,6 +67,13 @@
 //! afternoon on. After dark the headlights, streetlights and windows come on.
 //! `--time-of-day <PHASE>` holds one of them instead.
 //!
+//! So does the weather: five to seven minutes clear (every run begins clear),
+//! then one to five cloudy, then two to three of rain, more often than not, or
+//! clear again; after rain, clear, with a little rainbow along the horizon if
+//! the sun is out. Rain wets the road, and on a wet road the car slides, the
+//! more the faster it goes; at night lightning flashes in the distance.
+//! `--weather <WEATHER>` begins every run in one instead.
+//!
 //! The run starts on the elevated freeway, level 2. Interchanges cross it with
 //! roads on the ground, level 1, and their ramps take the car down to them (and
 //! from the ground, up to roads above). `--level 1` begins on the ground instead,
@@ -207,6 +214,7 @@ mod scenery;
 mod signs;
 mod traffic;
 mod vehicle;
+mod weather;
 
 // The tests' and the demo recorder's driver; the game itself never uses it.
 #[cfg(test)]
@@ -215,6 +223,7 @@ mod autopilot;
 use daytime::{Phase, TimeOfDay};
 use game::CarRunner;
 use road::{Kind, Side};
+use weather::Weather;
 
 /// Number of frames the smoke oracle simulates before exiting.
 const SMOKE_FRAMES: u32 = 120;
@@ -242,6 +251,12 @@ struct Cli {
     /// phase, then a blend into the next.
     #[arg(long, value_enum, value_name = "PHASE")]
     time_of_day: Option<Phase>,
+
+    /// Begin every run in this weather, already set in, instead of clearing to
+    /// fine: `clear`, `cloudy` or `rain`. The weather moves on from there as
+    /// ever (rain clears after two to three minutes).
+    #[arg(long, value_enum, value_name = "WEATHER")]
+    weather: Option<Weather>,
 
     /// The road level to begin on: 2, the elevated freeway (one-way unless
     /// `--two-way`), or 1, the road on the ground below it (two-way unless
@@ -530,6 +545,7 @@ impl Cli {
         let game = CarRunner::new()
             .with_seed(self.seed.unwrap_or(config::SEED))
             .with_time_of_day(self.time_of_day())
+            .with_weather(self.weather)
             .with_start_speed(speed)
             .with_device(self.device_window().map(|d| d.screen.id))
             .with_cops(cops::CopSettings {
@@ -1025,6 +1041,38 @@ mod tests {
         assert_eq!((plain.lives, plain.start_lives), (0, 0));
         let spare = parse(&["offramp", "--extra-life"]).expect("valid");
         assert_eq!((spare.lives, spare.start_lives), (1, 1));
+    }
+
+    #[test]
+    fn the_weather_flag_begins_every_run_in_that_weather() {
+        let parse = |args: &[&str]| Cli::try_parse_from(args).map(|cli| cli.game());
+        let start = |args: &[&str]| {
+            let mut game = parse(args).expect("valid");
+            game.weather.begin_run();
+            (
+                game.weather.weather(),
+                game.weather.rain(),
+                game.weather.wet(),
+            )
+        };
+        // Without it a run clears to fine.
+        assert_eq!(start(&["offramp"]), (Weather::Clear, 0.0, 0.0));
+        assert_eq!(start(&["offramp", "--weather", "clear"]).0, Weather::Clear);
+        assert_eq!(
+            start(&["offramp", "--weather", "cloudy"]).0,
+            Weather::Cloudy
+        );
+        assert_eq!(
+            start(&["offramp", "--weather", "rain"]),
+            (Weather::Rain, 1.0, 1.0),
+            "raining, the road soaked, from the off"
+        );
+        // Whichever order it comes in with the seed.
+        assert_eq!(
+            start(&["offramp", "--weather", "rain", "--seed", "4"]).0,
+            Weather::Rain
+        );
+        assert!(parse(&["offramp", "--weather", "snow"]).is_err());
     }
 
     #[test]

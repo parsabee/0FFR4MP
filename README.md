@@ -27,6 +27,7 @@ the night lights, and the HUD.
 cargo run -p offramp                        # windowed, Metal backend (macOS)
 cargo run -p offramp -- --smoke             # headless oracle: 120 frames, exits 0
 cargo run -p offramp -- --time-of-day night # hold one time of day instead of cycling
+cargo run -p offramp -- --weather rain      # begin every run in the rain (or cloudy, or clear)
 cargo run -p offramp -- --level 1           # begin on the two-way road on the ground
 cargo run -p offramp -- --level 1 --one-way # begin on a one-way road on the ground
 cargo run -p offramp -- --two-way           # begin on a two-way freeway
@@ -416,6 +417,36 @@ lights come up through dusk and go out as night turns to dawn.
 `--time-of-day <PHASE>` holds one time of day for the whole session, where `PHASE` is
 `dawn`, `morning`, `noon`, `afternoon`, `dusk` or `night`. It works with `--smoke` too.
 
+### Weather
+
+It's the Pacific Northwest, so it is as often cloudy or raining as not. The weather
+comes in spells, each of a length of its own:
+
+- **Clear**, for five to seven minutes. Every run begins clear: the weather clears to
+  fine over a few seconds as it starts, from whatever it was when the last one ended.
+- **Cloudy**, for one to five minutes. The sky greys over, the sun goes in and the
+  shadows fade, and the distance draws in a little.
+- Then **rain**, more often than not, for two to three minutes, or **clear** again. The
+  sky darkens and the mist closes in, the cars put their headlights on, the rain falls
+  in streaks (coming at you the faster you go), the road goes dark and shines with the sky, and the tyres throw up spray
+  instead of laying marks. At night, lightning flashes in the distance, lighting up the
+  sky and everything under it.
+- After rain, **clear** again, and if the sun is out, a little rainbow stands along the
+  horizon ahead for a minute or so.
+
+Nothing switches at a stroke: clouds roll in and out over 40 seconds, rain builds and
+eases over 20, and the road dries a minute after the rain stops. Like the day, the
+weather moves only while you drive.
+
+**A wet road is slippery.** The car slides: where it goes lags where it points, the more
+the faster it's going. Slowly you'll barely notice; flat out it keeps going the old way
+for a moment after you turn and then has to be caught, its tail swinging out; boosted it
+drifts for a second or more. Puddles nudge it sideways at speed too. It always settles,
+but in the rain it pays to steer early and gently.
+
+`--weather <WEATHER>` begins every run in that weather, already set in, instead of
+clearing to fine: `clear`, `cloudy` or `rain`. The weather moves on from there as ever.
+
 `--speed <1-5>` begins every run (replays too) faster than the usual 14 units a second,
 and it speeds up from there as ever: `1` is the usual 14, then `2` 22, `3` 30, `4` 37,
 and `5` the top speed, 45.
@@ -581,7 +612,8 @@ One line per module in [`src/`](src), and what it owns:
 | [`rival.rs`](src/rival.rs) | The rival's rules: when the next is due, a chase's moves (on the tail, coming past, in front, braking) and when each gives way to the next, the openings it comes past in (the traffic's places over the pass), where it cuts in, and its brake check's speed. Free of the world; `game.rs` spawns, drives and plays the chase, as it does a cop's. |
 | [`cops.rs`](src/cops.rs) | The cops' rules: when the next is due, the cone a cop sees in (and its own lane and the next, no further), getting past unseen, a chase's counts (the first cop coming up for the PIT only with an opening and no `Up`, backing off otherwise; ten seconds of `Up` and you lose it, draining twice as fast), the openings, where each chasing cop means to be (in the player's wake, the first moving out and up to its rear quarter), easing there round the traffic, and the roof bar's flash. Free of the world; `game.rs` spawns, drives and plays the chase. |
 | [`traffic.rs`](src/traffic.rs) | Traffic that drives: each car's own cruising speed (a share of the player's), following the car ahead (the intelligent driver model), lane changes to pass and on a whim into safe gaps only, blinkers for three drivers in four, brake lights, the long vehicles' and the ambulances' driving (slower, keeping right, out of an exit-only lane), and the rule that traffic never moves into the player. |
-| [`vehicle.rs`](src/vehicle.rs) | The car in motion: a kinematic bicycle model in the road's frame, with the road's curvature turning it under the car (wheels that turn at a limited rate, grip that narrows full lock at speed, an assist that straightens the car on a straight), the guardrails, and the car footprints the crash test compares. |
+| [`vehicle.rs`](src/vehicle.rs) | The car in motion: a kinematic bicycle model in the road's frame, with the road's curvature turning it under the car (wheels that turn at a limited rate, grip that narrows full lock at speed, an assist that straightens the car on a straight), the slide on a wet road, the guardrails, and the car footprints the crash test compares. |
+| [`weather.rs`](src/weather.rs) | The weather: clear, cloudy and rain spells and the eased moves between them, how wet the road is, the overcast and rain looks, lightning at night and the rainbow after rain, as the sun and sky and the atmosphere the engine draws. |
 | [`autopilot.rs`](src/autopilot.rs) | Built only for the tests and the demo recorder: a driver that plans a lane clear of the traffic ahead and steers there by holding the arrow keys, through the game's own input. |
 | [`crack.rs`](src/crack.rs) | The chase camera's cracked lens, braked too long: a spider web of cracks drawn once into an image (jagged cracks from a frosted core, branches off them, rings across them, each a bright edge with a faint shadow) and laid over the screen from where the car is, with a white flash as it cracks. |
 | [`crash.rs`](src/crash.rs) | Crashes: how hard a hit is (the speed, weighted by what was hit and how squarely), and the cars in a crash as boxes with mass, spin, height and tilt: impacts that keep momentum (and spin a car hit off its centre), a punch that grows with the hit and throws the cars up and over, landing and lying flat, the guardrails as walls along the curve, played out on the fixed timestep. |

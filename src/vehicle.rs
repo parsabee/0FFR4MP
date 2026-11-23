@@ -10,8 +10,8 @@
 //! `L` ([`WHEELBASE`]). The car's heading `θ` against the road then splits its
 //! speed into progress along the road, `v cos θ`, and drift across it,
 //! `v sin θ`. That is the kinematic bicycle model, the usual first model of a
-//! car. It has no tyre slip, so the car never slides; grip and drift come later
-//! in the car physics epic (#4).
+//! car. On a dry road it has no tyre slip, so the car goes exactly where it
+//! points.
 //!
 //! Three limits keep it handling like a car:
 //!
@@ -28,6 +28,21 @@
 //!   assist turns the car with it as well: let go in a curve and the car lines
 //!   up with the curve and follows it round. It is what keeps keyboard
 //!   steering forgiving.
+//!
+//! # A wet road
+//!
+//! On a wet road the car slides: where it goes (its course) lags where it
+//! points (its heading). The gap, its [`slide`](CarState::slide), opens as the
+//! car turns and closes again as the tyres catch the car up, with a time
+//! constant that grows with how wet the road is and the square of the speed
+//! ([`WET_SLIDE_SECONDS`], up to [`WET_SLIDE_MAX_SECONDS`]): slowly the car
+//! barely slides, flat out it keeps going the old way for a moment after it
+//! has turned, and boosted it drifts for a second. Past a speed, the tail
+//! swings out as it slides ([`WET_SWING`]), turning the car further, and the
+//! driver (or the assist) has to catch it: a fishtail. The swing is always a
+//! share of the catching up, so a slide always settles. The front tyres lose
+//! some grip too ([`WET_LOCK_LOSS`]), so the steering is less sharp. A dry
+//! road (`wet` of `0`) is exactly the plain model.
 //!
 //! # The road's frame
 //!
@@ -56,7 +71,9 @@ use stickshift_math::glam::Quat;
 use stickshift_math::glam::Vec2;
 
 use crate::config::{
-    GRIP, MAX_LOCK, SCRAPE_ALIGN_SECONDS, STEER_RAMP_SECONDS, STRAIGHTEN_SECONDS, WHEELBASE,
+    GRIP, MAX_LOCK, SCRAPE_ALIGN_SECONDS, SPEED_MAX, STEER_RAMP_SECONDS, STRAIGHTEN_SECONDS,
+    WET_LOCK_LOSS, WET_SLIDE_MAX_SECONDS, WET_SLIDE_SECONDS, WET_SWING, WET_SWING_SPEEDS,
+    WHEELBASE,
 };
 use crate::lanes::Rails;
 
@@ -73,6 +90,10 @@ pub(crate) struct CarState {
     /// How far the front wheels are turned, as a fraction of full lock at the
     /// current speed: `-1` full left, `1` full right.
     pub(crate) wheel: f32,
+    /// How far the way it goes is turned from the way it points, in radians:
+    /// positive is going right of where it points. Always `0` on a dry road;
+    /// on a wet one it slides (see the module docs).
+    pub(crate) slide: f32,
 }
 
 /// Which side of the road.
@@ -96,8 +117,28 @@ impl CarState {
     /// Full lock at `speed`, in radians: [`MAX_LOCK`], or less where the tyres
     /// could not hold the turn (see the module docs).
     pub(crate) fn lock(speed: f32) -> f32 {
-        let grip = (GRIP * WHEELBASE / (speed * speed).max(f32::EPSILON)).atan();
+        Self::lock_on(speed, 0.0)
+    }
+
+    /// Full lock at `speed` on a road `wet` (`0` dry to `1` soaked): less where
+    /// the wet front tyres hold less ([`WET_LOCK_LOSS`]).
+    pub(crate) fn lock_on(speed: f32, wet: f32) -> f32 {
+        let grip = GRIP * (1.0 - WET_LOCK_LOSS * wet);
+        let grip = (grip * WHEELBASE / (speed * speed).max(f32::EPSILON)).atan();
         grip.min(MAX_LOCK)
+    }
+
+    /// Which way the car is going against the road: its heading, turned by
+    /// its slide.
+    pub(crate) fn course(&self) -> f32 {
+        self.heading + self.slide
+    }
+
+    /// Nudge the way the car is going by `angle` radians (positive to the
+    /// right), as a puddle on a wet road does. It slides back into line as any
+    /// slide does; on a dry road it never left it.
+    pub(crate) fn nudge(&mut self, angle: f32) {
+        self.slide += angle;
     }
 
     /// How fast the car is turning in the world at `speed`, in radians a
@@ -129,13 +170,14 @@ impl CarState {
         rails: Rails,
         dt: f32,
     ) -> Step {
-        self.step_aiming(steer, 0.0, speed, curvature, half, rails, dt)
+        self.step_aiming(steer, 0.0, speed, curvature, half, rails, 0.0, dt)
     }
 
     /// [`Self::step`], but with no key held the assist straightens the car
     /// toward `aim` against the road rather than down it: along the lane of a
     /// ramp leaving the road, so the car follows it off as it follows the
-    /// road's curves.
+    /// road's curves. And on a road `wet` from `0` (dry) to `1` (soaked), on
+    /// which the car slides (see the module docs).
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn step_aiming(
         &mut self,
@@ -145,9 +187,10 @@ impl CarState {
         curvature: f32,
         half: Vec2,
         rails: Rails,
+        wet: f32,
         dt: f32,
     ) -> Step {
-        let lock = Self::lock(speed);
+        let lock = Self::lock_on(speed, wet);
 
         // Turn the wheels toward where the driver wants them: the held key's
         // full lock, or the assist's angle. They turn at a limited rate.
@@ -159,15 +202,31 @@ impl CarState {
         let most = dt / STEER_RAMP_SECONDS;
         self.wheel += (target - self.wheel).clamp(-most, most);
 
-        // Turn the car, then let the road turn under it as it drives along its
-        // new heading.
-        self.heading += speed * (self.wheel * lock).tan() / WHEELBASE * dt;
-        let along = speed * self.heading.cos() / (1.0 - curvature * self.offset);
+        // Turn the car. On a wet road the way it goes lags behind: the slide
+        // opens as it turns, the tail swings it on, and the tyres close the
+        // slide again. Then let the road turn under it as it drives along.
+        let turn = speed * (self.wheel * lock).tan() / WHEELBASE * dt;
+        self.heading += turn;
+        let (catch_up, swing) = slide_response(speed, wet);
+        if catch_up > 0.0 {
+            self.slide -= turn;
+            let tail = swing * (dt / catch_up).min(1.0) * self.slide;
+            self.heading -= tail;
+            self.slide += tail;
+            self.slide *= (-dt / catch_up).exp();
+        } else {
+            self.slide = 0.0;
+        }
+        let along = speed * self.course().cos() / (1.0 - curvature * self.offset);
         self.heading -= curvature * along * dt;
-        self.offset += speed * self.heading.sin() * dt;
+        self.offset += speed * self.course().sin() * dt;
         let progress = along * dt;
 
         let scraping = self.guardrails(half, rails, dt);
+        // A rail stops a slide into it.
+        if scraping.is_some() {
+            self.slide = 0.0;
+        }
         Step { progress, scraping }
     }
 
@@ -200,6 +259,21 @@ impl CarState {
         self.offset = face - toward * reach(half, self.heading);
         Some(side)
     }
+}
+
+/// How a car at `speed` slides on a road `wet` (`0` dry to `1` soaked): the
+/// time constant over which the tyres close a slide, in seconds (`0` on a dry
+/// road: none opens), and the share of that closing the tail swings into
+/// turning the car further instead (see the module docs).
+pub(crate) fn slide_response(speed: f32, wet: f32) -> (f32, f32) {
+    if wet <= 0.0 {
+        return (0.0, 0.0);
+    }
+    let fast = speed / SPEED_MAX;
+    let catch_up = (WET_SLIDE_SECONDS * wet * fast * fast).min(WET_SLIDE_MAX_SECONDS);
+    let (slow, quick) = WET_SWING_SPEEDS;
+    let swing = WET_SWING * wet * ((speed - slow) / (quick - slow)).clamp(0.0, 1.0);
+    (catch_up, swing)
 }
 
 /// How far a car body of `half` (half width, half length) turned to `heading`
@@ -423,12 +497,168 @@ mod tests {
         }
     }
 
+    /// Run `car` on a road `wet` for `seconds` at `speed`, `steer` held for
+    /// the first `held` of them and then let go, returning every step's
+    /// state.
+    fn drive_wet(
+        car: &mut CarState,
+        steer: f32,
+        held: f32,
+        speed: f32,
+        wet: f32,
+        seconds: f32,
+    ) -> Vec<CarState> {
+        let steps = (seconds / FIXED_DT).round() as usize;
+        let wide = Rails {
+            left: -100.0,
+            right: 100.0,
+        };
+        (0..steps)
+            .map(|i| {
+                let key = if (i as f32) * FIXED_DT < held {
+                    steer
+                } else {
+                    0.0
+                };
+                car.step_aiming(key, 0.0, speed, 0.0, HALF, wide, wet, FIXED_DT);
+                *car
+            })
+            .collect()
+    }
+
+    #[test]
+    fn on_a_dry_road_the_car_goes_exactly_where_it_points() {
+        // Wet of zero is the plain model, bit for bit.
+        for speed in SPEEDS {
+            let (mut plain, mut dry) = (CarState::default(), CarState::default());
+            for i in 0..240 {
+                let steer = if i < 20 { 1.0 } else { 0.0 };
+                let a = plain.step(steer, speed, 0.01, HALF, Rails::default(), FIXED_DT);
+                let b = dry.step_aiming(
+                    steer,
+                    0.0,
+                    speed,
+                    0.01,
+                    HALF,
+                    Rails::default(),
+                    0.0,
+                    FIXED_DT,
+                );
+                assert_eq!(a, b);
+                assert_eq!(plain, dry);
+                assert_eq!(dry.slide, 0.0);
+            }
+        }
+        // And a nudge on a dry road is gone at once.
+        let mut car = CarState::default();
+        car.nudge(0.05);
+        car.step(0.0, SPEED_MAX, 0.0, HALF, Rails::default(), FIXED_DT);
+        assert_eq!(car.slide, 0.0);
+    }
+
+    #[test]
+    fn on_a_wet_road_the_car_slides_on_after_turning_the_more_the_faster() {
+        // A lane change's tap of the key, then let go: the car points down
+        // the road again, but on a wet road it is still going the old way,
+        // and for longer the faster it goes.
+        let drift_after = |speed: f32, wet: f32| {
+            let mut car = CarState::default();
+            let states = drive_wet(&mut car, 1.0, 0.2, speed, wet, 6.0);
+            // From the moment, once the key is let go, it points within a
+            // degree of down the road.
+            let released = (0.2 / FIXED_DT).round() as usize;
+            let straight = released
+                + states[released..]
+                    .iter()
+                    .position(|s| s.heading.abs() < 0.0175 && s.wheel.abs() < 0.5)
+                    .expect("straightens");
+            let then = states[straight].offset;
+            let most = states[straight..]
+                .iter()
+                .map(|s| (s.offset - then).abs())
+                .fold(0.0, f32::max);
+            let slide = states.iter().map(|s| s.slide.abs()).fold(0.0, f32::max);
+            (most, slide)
+        };
+        let (slow, _) = drift_after(SPEED, 1.0);
+        let (flat_out, slid) = drift_after(SPEED_MAX, 1.0);
+        let (boosted, _) = drift_after(2.0 * SPEED_MAX, 1.0);
+        let (dry, _) = drift_after(SPEED_MAX, 0.0);
+        let (damp, _) = drift_after(SPEED_MAX, 0.4);
+        assert!(slow < 0.25, "barely any slowly: {slow}");
+        assert!(flat_out > 0.6, "flat out it slides on: {flat_out}");
+        assert!(
+            boosted > flat_out,
+            "boosted, further: {boosted} vs {flat_out}"
+        );
+        assert!(dry < flat_out * 0.5, "dry, it stops where it points: {dry}");
+        assert!(dry < damp && damp < flat_out, "damp, between: {damp}");
+        assert!(
+            slid.to_degrees() > 2.0,
+            "a visible slide: {}°",
+            slid.to_degrees()
+        );
+    }
+
+    #[test]
+    fn a_slide_always_settles_even_boosted_on_a_soaked_road() {
+        for speed in SPEEDS.into_iter().chain([2.0 * SPEED_MAX]) {
+            for held in [0.1, 0.3, 0.6] {
+                let mut car = CarState::default();
+                let states = drive_wet(&mut car, -1.0, held, speed, 1.0, 8.0);
+                assert!(states
+                    .iter()
+                    .all(|s| s.slide.is_finite() && s.heading.abs() < 1.0));
+                assert!(car.slide.abs() < 0.002, "at {speed}: slide {}", car.slide);
+                assert!(
+                    car.heading.abs() < 0.002,
+                    "at {speed}: heading {}",
+                    car.heading
+                );
+            }
+        }
+        // A puddle's nudge, with no key held: it drifts, and settles.
+        let mut car = CarState::default();
+        car.nudge(2f32.to_radians());
+        let states = drive_wet(&mut car, 0.0, 0.0, SPEED_MAX, 1.0, 6.0);
+        assert!(states[30].offset > 0.1, "nudged right, it drifts right");
+        assert!(car.slide.abs() < 0.002 && car.heading.abs() < 0.002);
+    }
+
+    #[test]
+    fn a_rail_stops_a_slide_into_it() {
+        let mut car = CarState {
+            offset: 3.8,
+            slide: 0.1,
+            ..CarState::default()
+        };
+        let mut scraped = false;
+        for _ in 0..30 {
+            let step = car.step_aiming(
+                0.0,
+                0.0,
+                SPEED_MAX,
+                0.0,
+                HALF,
+                Rails::default(),
+                1.0,
+                FIXED_DT,
+            );
+            if step.scraping == Some(Side::Right) {
+                scraped = true;
+                assert_eq!(car.slide, 0.0, "held at the rail, it slides no further");
+            }
+        }
+        assert!(scraped);
+    }
+
     #[test]
     fn a_car_turned_into_the_rail_swings_along_it() {
         let mut car = CarState {
             offset: 3.5,
             heading: 0.6,
             wheel: 0.0,
+            ..CarState::default()
         };
         let steps = drive(&mut car, 0.0, 14.0, 0.5);
         assert!(steps.iter().any(|s| s.scraping == Some(Side::Right)));
