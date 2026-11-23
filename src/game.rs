@@ -725,9 +725,26 @@ pub(crate) struct Bonus {
     pub(crate) points: u32,
     /// Seconds since it was paid.
     pub(crate) age: f32,
-    /// Whether it was a spare life picked up from an ambulance instead
-    /// ([`CarRunner::lives`]): a heart rises in place of the points.
-    pub(crate) life: bool,
+    /// What it was paid for, which its sign pictures.
+    pub(crate) kind: BonusKind,
+}
+
+/// What a bonus was paid for: the picture on the sign that rises over the car.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum BonusKind {
+    /// Threading the needle: between two cars, or a car and a rail, as close
+    /// as a near miss ([`config::NEAR_MISS_POINTS`]).
+    Needle,
+    /// Getting away from the cops: past one unseen, or shaking off a chase
+    /// ([`config::COP_SNEAK_POINTS`], [`config::COP_ESCAPE_POINTS`]).
+    Evaded,
+    /// A cop made to crash ([`config::COP_CRASH_POINTS`]).
+    CopCrash,
+    /// The rival made to crash ([`config::RIVAL_CRASH_POINTS`]).
+    RivalCrash,
+    /// A spare life picked up from an ambulance ([`CarRunner::lives`]): no
+    /// points, a heart instead.
+    Life,
 }
 
 /// Light a wreck's steam (a low crash), black smoke (medium or high) and
@@ -2292,10 +2309,10 @@ impl CarRunner {
         self.crash_sound(ctx, tier);
         self.ignite_cop(ctx, entity, tier);
         if rival {
-            let points = self.pay(config::RIVAL_CRASH_POINTS);
+            let points = self.pay(config::RIVAL_CRASH_POINTS, BonusKind::RivalCrash);
             println!("the rival hit the barrier — +{points}");
         } else {
-            let points = self.pay(config::COP_CRASH_POINTS);
+            let points = self.pay(config::COP_CRASH_POINTS, BonusKind::CopCrash);
             println!("a cop hit the barrier — +{points}");
         }
     }
@@ -4515,7 +4532,7 @@ impl CarRunner {
             return;
         }
         self.threaded.push(pair);
-        self.pay(config::NEAR_MISS_POINTS);
+        self.pay(config::NEAR_MISS_POINTS, BonusKind::Needle);
         // A cop on the player's tail cannot fit through after it.
         self.squeeze_cops(ctx, pair);
     }
@@ -4601,15 +4618,16 @@ impl CarRunner {
         self.bonuses.push(Bonus {
             points: 0,
             age: 0.0,
-            life: true,
+            kind: BonusKind::Life,
         });
         println!("picked up a spare life from the ambulance");
     }
 
-    /// Pay a bonus of `base` points at the start's speed, as a near miss is:
-    /// scaled up with the run's speed and doubled while Up is held, shown on a
-    /// sign over the car. Returns the points paid.
-    fn pay(&mut self, base: f32) -> u32 {
+    /// Pay a bonus of `base` points at the start's speed for `kind`, as a
+    /// near miss is: scaled up with the run's speed and doubled while Up is
+    /// held, shown on a sign over the car picturing it. Returns the points
+    /// paid.
+    fn pay(&mut self, base: f32, kind: BonusKind) -> u32 {
         let rate = if self.doubled {
             config::SCORE_BOOST
         } else {
@@ -4620,7 +4638,7 @@ impl CarRunner {
         self.bonuses.push(Bonus {
             points,
             age: 0.0,
-            life: false,
+            kind,
         });
         points
     }
@@ -4647,7 +4665,7 @@ impl CarRunner {
             if let Ok(mut cop) = ctx.world().get::<&mut Cop>(entity) {
                 cop.passed = true;
             }
-            let points = self.pay(config::COP_SNEAK_POINTS);
+            let points = self.pay(config::COP_SNEAK_POINTS, BonusKind::Evaded);
             println!("slipped past a cop — +{points}");
         }
     }
@@ -4696,11 +4714,11 @@ impl CarRunner {
         if ctx.world().get::<&Rival>(cop).is_ok() {
             // The rival's chase is over: only this ends it.
             self.rage = None;
-            let points = self.pay(config::RIVAL_CRASH_POINTS);
+            let points = self.pay(config::RIVAL_CRASH_POINTS, BonusKind::RivalCrash);
             println!("the rival crashed — +{points}");
             return;
         }
-        let points = self.pay(config::COP_CRASH_POINTS);
+        let points = self.pay(config::COP_CRASH_POINTS, BonusKind::CopCrash);
         println!("a cop crashed — +{points}");
         if ctx.world().query::<(&Chasing, &Cop)>().iter().count() == 0 {
             self.pursuit = None;
@@ -5689,7 +5707,7 @@ impl CarRunner {
             }
         }
         if escaped && self.pursuit.is_some() {
-            let points = self.pay(config::COP_ESCAPE_POINTS);
+            let points = self.pay(config::COP_ESCAPE_POINTS, BonusKind::Evaded);
             println!("lost the cops — +{points}");
         }
         self.pursuit = None;
@@ -11805,7 +11823,13 @@ mod tests {
             if game.bonuses.len() > before {
                 let expected = config::NEAR_MISS_POINTS * game.run_speed() / config::SPEED
                     * config::SCORE_BOOST;
-                paid = Some((game.bonuses.last().expect("paid").points, expected));
+                let bonus = game.bonuses.last().expect("paid");
+                assert_eq!(
+                    bonus.kind,
+                    BonusKind::Needle,
+                    "its sign: threading the needle"
+                );
+                paid = Some((bonus.points, expected));
                 break;
             }
         }
@@ -11978,7 +12002,7 @@ mod tests {
         for _ in 0..90 {
             h.run(game, 1);
             assert_eq!(game.state, GameState::Playing, "a clean pass");
-            heart |= game.bonuses.iter().any(|b| b.life);
+            heart |= game.bonuses.iter().any(|b| b.kind == BonusKind::Life);
         }
         heart
     }
@@ -12939,6 +12963,7 @@ mod tests {
             "+{}",
             bonus.points
         );
+        assert_eq!(bonus.kind, BonusKind::Evaded, "its sign: got away");
         assert!(h.world().get::<&Chasing>(cop).is_err());
         assert!(h.world().get::<&Cop>(cop).expect("still a cop").lost);
         // It never chases again, though it sees the player.
@@ -13241,6 +13266,7 @@ mod tests {
                     "+{}",
                     bonus.points
                 );
+                assert_eq!(bonus.kind, BonusKind::Evaded, "its sign: got past");
             }
         }
     }
@@ -13315,7 +13341,8 @@ mod tests {
         assert!(game
             .bonuses
             .iter()
-            .any(|b| b.points as f32 >= config::COP_CRASH_POINTS));
+            .any(|b| b.points as f32 >= config::COP_CRASH_POINTS && b.kind == BonusKind::CopCrash));
+        assert!(game.bonuses.iter().any(|b| b.kind == BonusKind::Needle));
         assert!(game.pursuit.is_none(), "the chase is over");
     }
 
@@ -13932,6 +13959,11 @@ mod tests {
         let expected = (config::RIVAL_CRASH_POINTS * game.run_speed() / config::SPEED).round();
         assert_eq!(bonus.points, expected as u32);
         assert!(bonus.points >= 300);
+        assert_eq!(
+            bonus.kind,
+            BonusKind::RivalCrash,
+            "its sign: the rival crashed"
+        );
     }
 
     #[test]

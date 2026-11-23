@@ -1517,18 +1517,14 @@ pub(crate) const HUD_DOUBLE_FRAME: SignFrame = SignFrame {
     inset: 3.0,
     stroke: 2.5,
 };
-/// Its width as a share of its height: it stands taller than it is wide, as
-/// regulatory signs do. Its height is the score plate's.
-pub(crate) const HUD_DOUBLE_ASPECT: f32 = 0.8;
-/// The gap between the score plate and the "×2" sign, in points.
+/// The gap, in points, between the score plate and the two signs under it,
+/// and between those two: a square, each of them as tall as the plate.
 pub(crate) const HUD_DOUBLE_GAP: f32 = 8.0;
 
-/// The spare life's sign beside the score plate: a blue motorist-services
+/// The spare life's sign under the score plate: a blue motorist-services
 /// sign, the colour of the signs for a hospital or a rest area, its frame the
 /// "×2" sign's...
 pub(crate) const HUD_BLUE: [f32; 4] = [0.0, 78.0 / 255.0, 152.0 / 255.0, 1.0];
-/// ...its width a share of its height (the score plate's): square...
-pub(crate) const HUD_LIFE_ASPECT: f32 = 1.0;
 /// ...and its white heart's size, a share of its height.
 pub(crate) const HUD_LIFE_HEART: f32 = 0.52;
 /// How long the spare life's sign takes to come up, and to go once the life
@@ -1548,6 +1544,18 @@ pub(crate) const HUD_BONUS_FRAME: SignFrame = SignFrame {
 pub(crate) const HUD_BONUS_PT: f32 = 22.0;
 /// Space inside its border, around the legend: `[across, down]`.
 pub(crate) const HUD_BONUS_PAD: [f32; 2] = [10.0, 7.0];
+/// Its picture of what the bonus was for, to the legend's left: how big, as
+/// a share of the legend's capitals' height, and the gap to the legend, in
+/// points. Each kind of bonus has its sign: threading the needle a white one,
+/// a needle and red thread; getting away from the cops, a yellow one, a
+/// police car and an arrow sweeping past it; a cop crashed, a yellow one, a
+/// police car in a burst; the rival crashed, a black one with yellow, its car
+/// in a burst.
+pub(crate) const HUD_BONUS_ICON: f32 = 2.0;
+pub(crate) const HUD_BONUS_ICON_GAP: f32 = 6.0;
+/// The needle's thread, and a crash's burst.
+pub(crate) const HUD_THREAD: [f32; 4] = [0.86, 0.1, 0.12, 1.0];
+pub(crate) const HUD_BURST: [f32; 4] = [1.0, 0.42, 0.04, 1.0];
 /// How long it is up, in seconds, rising all the while...
 pub(crate) const HUD_BONUS_SECONDS: f32 = 1.1;
 /// ...by this many points...

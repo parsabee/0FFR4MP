@@ -196,14 +196,18 @@ beside the score while it does. A bump costs speed, so it costs score too.
 
 **Near misses** pay a bonus: thread between two cars side by side (driving down the line
 between their lanes), or between a car and a guardrail, with half a unit or less to spare
-on each side, and you get **+100**, shown on a white sign that rises over your car. The
+on each side, and you get **+100**, shown on a white sign that rises over your car, a needle
+and its red thread pictured on it: threading the needle. The
 bonus grows as the run speeds up (about +320 at top speed) and doubles with the ×2. Each
 pair of obstacles pays once, and a pass that touches either is a bump, not a near miss.
 
-**Cops** pay on the same sign (below), each grown with the run's speed and doubled with
-the ×2 like a near miss: **+1000** for losing them (at least +2000, since holding `Up` is
-how you lose them), **+200** for slipping past one unseen, and **+200** for each one you
-make crash. Making **the rival** crash pays **+300**, the same way.
+**Cops** pay on signs of their own (below), each grown with the run's speed and doubled
+with the ×2 like a near miss: **+1000** for losing them (at least +2000, since holding `Up`
+is how you lose them) and **+200** for slipping past one unseen, on a yellow sign
+picturing a police car and an arrow sweeping past it; and **+200** for each one you make
+crash, on a yellow sign picturing a police car in a crash's burst. Making **the rival**
+crash pays **+300**, the same way, on a black sign lettered in yellow, its car (yellow,
+its stripe black) in a burst.
 
 ### Crashes
 
@@ -252,7 +256,9 @@ behind it, and any chase is over. Skipping the crash with the start key revives 
 once. A crash with no spare life left ends the run.
 
 While you hold one, a blue sign with a white heart, a motorist-services sign, stands
-beside the score, and the "×2" sign stands beyond it; it goes once the life is spent.
+under the score on the left, the "×2" sign under it on the right while the score counts
+double: two squares, the score's plate and the two of them a square together. It goes once
+the life is spent; the "×2" keeps its own place.
 
 **Ambulances** carry them. Every five minutes of driving, whatever else is on the road
 (chases and all, and counting across runs), an ambulance comes as the next car in the

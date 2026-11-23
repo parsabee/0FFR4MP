@@ -18,13 +18,18 @@
 //!   exit arrow, over the black title screen. Under it "PRESS [SPACE] TO START",
 //!   the key drawn as a key cap, and at the foot a quiet
 //!   "← → STEER  ↑ ACCELERATE" hint.
-//! - **Playing**: the score on a small green plate in the top-left corner, like a
-//!   mile marker. It is at least five digits wide, and the digits are tabular,
-//!   so it holds still as the score counts up. Beside it while the score counts
-//!   double, a white regulatory sign reading "×2" (its "×" drawn by the sign
-//!   kit, the font being ASCII). Over the car, each near-miss bonus on a white
-//!   informational sign with rounded corners, "+100" in black, rising and fading
-//!   out.
+//! - **Playing**: the score on a green plate in the top-left corner, like a
+//!   mile marker, its digits tabular, so it holds still as the score counts up.
+//!   Under it, two square signs side by side, each in a place of its own: on
+//!   the left, while a spare life is held, a blue sign with a white heart; on
+//!   the right, while the score counts double, a white regulatory sign reading
+//!   "×2" (its "×" drawn by the sign kit, the font being ASCII). The plate and
+//!   the two make a square. Over the car, each bonus on a sign with rounded
+//!   corners picturing what it was for, "+points" beside the picture, rising and
+//!   fading out: threading the needle a white sign, a needle and red thread;
+//!   getting away from the cops a yellow one, a police car and an arrow sweeping
+//!   past it; a cop crashed a yellow one, a police car in a crash's burst; the
+//!   rival crashed a black one lettered in yellow, its car in a burst.
 //! - **GameOver**: a yellow GAME OVER warning plaque over a green board listing
 //!   the run's score and the session's best, one to a row like the destinations
 //!   on a guide sign. When the run beat an earlier best, a yellow NEW BEST strip
@@ -116,23 +121,24 @@ use crate::config::{
     HUD_BADGE_ARROW_PT, HUD_BADGE_FRAME, HUD_BADGE_GAP, HUD_BADGE_PAD, HUD_BADGE_PT,
     HUD_BEACON_GLOW, HUD_BEACON_LIT, HUD_BEACON_UNLIT, HUD_BLACK_COLOR, HUD_BLUE, HUD_BOARD_FRAME,
     HUD_BOARD_LABEL_PT, HUD_BOARD_PAD, HUD_BOARD_ROW_GAP, HUD_BOARD_VALUE_PT, HUD_BOARD_WIDTH,
-    HUD_BONUS_ABOVE, HUD_BONUS_FADE, HUD_BONUS_FRAME, HUD_BONUS_PAD, HUD_BONUS_PT, HUD_BONUS_RISE,
-    HUD_BONUS_SECONDS, HUD_CHASE_BEACON, HUD_CHASE_BEACON_RIM, HUD_CHASE_DROP, HUD_CHASE_FRAME,
-    HUD_CHASE_LABEL, HUD_CHASE_LEGEND, HUD_CHASE_PAD, HUD_DESIGN_SHORT, HUD_DIM_COLOR,
-    HUD_DOUBLE_ASPECT, HUD_DOUBLE_FRAME, HUD_DOUBLE_GAP, HUD_FIT_LEAST, HUD_FIT_STEP, HUD_GLOW_MAX,
-    HUD_GLOW_RGB, HUD_GREEN, HUD_HINT_ARROW_PT, HUD_HINT_BOTTOM, HUD_HINT_CLEARANCE,
-    HUD_HINT_COLOR, HUD_HINT_GAP, HUD_HINT_GROUP_GAP, HUD_HINT_KEY, HUD_HINT_PT, HUD_INK,
-    HUD_KEY_PAD, HUD_KEY_RADIUS, HUD_LIFE_ASPECT, HUD_LIFE_HEART, HUD_MARGIN, HUD_PLAQUE_FRAME,
-    HUD_PLAQUE_PAD, HUD_PLAQUE_PT, HUD_PROMPT_GAP, HUD_PROMPT_PT, HUD_RAGE_LABEL, HUD_RAGE_LEGEND,
-    HUD_REPLAY_GAP, HUD_ROAD_CLEAR, HUD_ROAD_HALF, HUD_ROAD_REACH, HUD_SCALE_RANGE,
-    HUD_SCORE_FRAME, HUD_SCORE_GAP, HUD_SCORE_LABEL_PT, HUD_SCORE_MIN_DIGITS, HUD_SCORE_PAD,
-    HUD_SCORE_PT, HUD_SCORE_ROOM, HUD_STACK_GAP, HUD_STRIP_PAD, HUD_STRIP_PT, HUD_TITLE_GAP,
-    HUD_TRACK_HINT, HUD_TRACK_KEY, HUD_TRACK_LABEL, HUD_TRACK_PROMPT, HUD_TRACK_ROW,
-    HUD_TRACK_STRIP, HUD_TRACK_WORDMARK, HUD_WHITE, HUD_WORDMARK, HUD_YELLOW, LANE_WIDTH, PLAYER_Y,
+    HUD_BONUS_ABOVE, HUD_BONUS_FADE, HUD_BONUS_FRAME, HUD_BONUS_ICON, HUD_BONUS_ICON_GAP,
+    HUD_BONUS_PAD, HUD_BONUS_PT, HUD_BONUS_RISE, HUD_BONUS_SECONDS, HUD_BURST, HUD_CHASE_BEACON,
+    HUD_CHASE_BEACON_RIM, HUD_CHASE_DROP, HUD_CHASE_FRAME, HUD_CHASE_LABEL, HUD_CHASE_LEGEND,
+    HUD_CHASE_PAD, HUD_DESIGN_SHORT, HUD_DIM_COLOR, HUD_DOUBLE_FRAME, HUD_DOUBLE_GAP,
+    HUD_FIT_LEAST, HUD_FIT_STEP, HUD_GLOW_MAX, HUD_GLOW_RGB, HUD_GREEN, HUD_HINT_ARROW_PT,
+    HUD_HINT_BOTTOM, HUD_HINT_CLEARANCE, HUD_HINT_COLOR, HUD_HINT_GAP, HUD_HINT_GROUP_GAP,
+    HUD_HINT_KEY, HUD_HINT_PT, HUD_INK, HUD_KEY_PAD, HUD_KEY_RADIUS, HUD_LIFE_HEART, HUD_MARGIN,
+    HUD_PLAQUE_FRAME, HUD_PLAQUE_PAD, HUD_PLAQUE_PT, HUD_PROMPT_GAP, HUD_PROMPT_PT, HUD_RAGE_LABEL,
+    HUD_RAGE_LEGEND, HUD_REPLAY_GAP, HUD_ROAD_CLEAR, HUD_ROAD_HALF, HUD_ROAD_REACH,
+    HUD_SCALE_RANGE, HUD_SCORE_FRAME, HUD_SCORE_GAP, HUD_SCORE_LABEL_PT, HUD_SCORE_MIN_DIGITS,
+    HUD_SCORE_PAD, HUD_SCORE_PT, HUD_SCORE_ROOM, HUD_STACK_GAP, HUD_STRIP_PAD, HUD_STRIP_PT,
+    HUD_THREAD, HUD_TITLE_GAP, HUD_TRACK_HINT, HUD_TRACK_KEY, HUD_TRACK_LABEL, HUD_TRACK_PROMPT,
+    HUD_TRACK_ROW, HUD_TRACK_STRIP, HUD_TRACK_WORDMARK, HUD_WHITE, HUD_WORDMARK, HUD_YELLOW,
+    LANE_WIDTH, PLAYER_Y,
 };
 use crate::cops::Beacon;
-use crate::game::{Bonus, CarRunner, GameState};
-use crate::signs::{inset, Arrow, SignFrame, SignKit};
+use crate::game::{Bonus, BonusKind, CarRunner, GameState};
+use crate::signs::{inset, Arrow, Picture, SignFrame, SignKit};
 
 /// A tiny fixed-capacity string, so the HUD can format numbers each frame without
 /// touching the heap. Writes past `N` bytes are dropped rather than panicking —
@@ -771,6 +777,15 @@ impl HudAssets {
         ]
     }
 
+    /// The height of the score plate (and of each of the two signs under it,
+    /// and of the alert sign) on `screen`: half the side of the square they
+    /// stand in, less the gap ([`HudAssets::top_rects`]).
+    fn row_height(&self, screen: &Screen) -> f32 {
+        let [w, h] = self.plate_size(HUD_SCORE_ROOM, screen);
+        let gap = screen.pt(HUD_DOUBLE_GAP);
+        (w.max(2.0 * h + gap) - gap) * 0.5
+    }
+
     /// An alert sign's width on `screen`, the wider of its label and legend
     /// and its padding.
     fn alert_width(&self, label: &str, legend: &str, screen: &Screen) -> f32 {
@@ -784,21 +799,32 @@ impl HudAssets {
     }
 
     /// Where the signs along the top stand under `layout`, for `score` on
-    /// `screen`: the score's plate in the top-left corner of the safe area,
-    /// the spare life's sign and the "×2" sign in a row under it, and the
-    /// alert sign (room for the wider of the two) in the top right, as tall
-    /// as the plate.
+    /// `screen`: in the top-left corner of the safe area a square of the
+    /// score's plate over the spare life's sign and the "×2" sign (each a
+    /// square, side by side, each in a place of its own), and the alert sign
+    /// (room for the wider of the two) in the top right.
     fn top_rects(&self, score: u64, layout: TopLayout, screen: &Screen) -> TopRects {
         let alert_screen = &screen.scaled(screen.tuning.score * layout.alert);
         let screen = &screen.scaled(screen.tuning.score * layout.score);
-        let [w, h] = self.plate_size(score, screen);
+        // A square: the plate across its top, and under it the two signs, two
+        // squares a gap apart, as wide together as the plate and as tall. Its
+        // side is what the plate needs for the score room is kept for, or its
+        // two signs at the plate's height side by side, if more; so it stands
+        // the same however the score climbs.
+        let _ = score;
         let margin = screen.pt(HUD_MARGIN);
         let gap = screen.pt(HUD_DOUBLE_GAP);
-        let plate = [screen.safe[0] + margin, screen.safe[1] + margin, w, h];
-        // In a row under the plate.
-        let row_y = plate[1] + h + gap;
-        let life = [plate[0], row_y, h * HUD_LIFE_ASPECT, h];
-        let double = [life[0] + life[2] + gap, row_y, h * HUD_DOUBLE_ASPECT, h];
+        let square = self.row_height(screen);
+        let side = 2.0 * square + gap;
+        let plate = [
+            screen.safe[0] + margin,
+            screen.safe[1] + margin,
+            side,
+            square,
+        ];
+        let row_y = plate[1] + square + gap;
+        let life = [plate[0], row_y, square, square];
+        let double = [plate[0] + square + gap, row_y, square, square];
         let alert_w = self
             .alert_width(HUD_CHASE_LABEL, HUD_CHASE_LEGEND, alert_screen)
             .max(self.alert_width(HUD_RAGE_LABEL, HUD_RAGE_LEGEND, alert_screen));
@@ -807,7 +833,7 @@ impl HudAssets {
             alert_screen.safe[0] + alert_screen.safe[2] - alert_margin - alert_w,
             alert_screen.safe[1] + alert_margin,
             alert_w,
-            self.plate_size(score, alert_screen)[1],
+            self.row_height(alert_screen),
         ];
         TopRects {
             plate,
@@ -904,30 +930,19 @@ impl HudAssets {
             .tracked(HUD_TRACK_LABEL)
             .glowing(screen.glow);
         let value = Style::new(screen.pt(HUD_SCORE_PT), HUD_WHITE).glowing(screen.glow);
-        let [pad_x, pad_y] = HUD_SCORE_PAD.map(|p| screen.pt(p));
+        let pad_x = screen.pt(HUD_SCORE_PAD[0]);
         let gap = screen.pt(HUD_SCORE_GAP);
         let digits = number(score);
-        let content_w = self
-            .width(digits.as_str(), value)
-            .max(self.width(HUD_SCORE_MIN_DIGITS, value))
-            .max(self.width("SCORE", label));
         let (label_cap, value_cap) = (self.cap_px(label.px), self.cap_px(value.px));
         let edge = frame.edge();
-        let margin = screen.pt(HUD_MARGIN);
-        let plate = [
-            screen.safe[0] + margin,
-            screen.safe[1] + margin,
-            content_w + 2.0 * (pad_x + edge),
-            label_cap + gap + value_cap + 2.0 * (pad_y + edge),
-        ];
-        debug_assert!(
-            (plate[0] - rects.plate[0]).abs() < 0.5 && (plate[2] - rects.plate[2]).abs() < 0.5
-        );
+        let plate = rects.plate;
         self.signs
             .plate(plate, frame, HUD_GREEN, HUD_WHITE, screen.glow, emit);
 
+        // The label over the score, the two set as a block in the plate's
+        // middle, from its left.
         let x = plate[0] + edge + pad_x;
-        let label_baseline = plate[1] + edge + pad_y + label_cap;
+        let label_baseline = plate[1] + (plate[3] - label_cap - gap - value_cap) * 0.5 + label_cap;
         self.text("SCORE", [x, label_baseline], label, emit);
         self.text(
             digits.as_str(),
@@ -935,58 +950,50 @@ impl HudAssets {
             value,
             emit,
         );
-        // In a row under the plate: the spare life's sign, then the "×2" (in
-        // its place, with the spare life's sign gone).
-        let row = [
-            rects.life[0] - screen.pt(HUD_DOUBLE_GAP),
-            rects.life[1],
-            plate[2],
-            plate[3],
-        ];
-        let mut right = row[0];
+        // Under the plate, each in its own place: the spare life's sign on
+        // the left, the "×2" on the right.
         let (lives, shown) = life;
         if shown > 0.0 {
-            right = self.life_sign(row, right, lives, shown, screen, emit);
+            self.life_sign(rects.life, lives, shown, screen, emit);
         }
         if doubled {
-            self.double_sign(row, right, screen, emit);
+            self.double_sign(rects.double, screen, emit);
         }
     }
 
     /// The spare life's sign, `shown` of the way up (`0` gone, `1` there),
-    /// beside the score `plate` a gap past `after`: a blue motorist-services
-    /// sign as tall as the plate, a white border and a white heart, and
-    /// holding more than one life, how many beside the heart. Returns its
-    /// right edge.
+    /// filling `rect` (a square under the score plate): a blue
+    /// motorist-services sign, a white border and a white heart, and holding
+    /// more than one life, how many beside the heart.
     fn life_sign(
         &self,
-        plate: [f32; 4],
-        after: f32,
+        rect: [f32; 4],
         lives: u32,
         shown: f32,
         screen: &Screen,
         emit: &mut impl FnMut(OverlayQuad),
-    ) -> f32 {
+    ) {
         let shown = shown.clamp(0.0, 1.0);
         let fade = |mut color: [f32; 4]| {
             color[3] *= shown;
             color
         };
         let frame = HUD_DOUBLE_FRAME.scaled(screen.ui);
-        let height = plate[3];
-        let heart = height * HUD_LIFE_HEART;
         let digit = Style::new(screen.pt(HUD_SCORE_PT), fade(HUD_WHITE));
         let count = (lives > 1).then(|| number(u64::from(lives)));
-        let between = heart * 0.2;
-        let extra = count
+        // The heart, and a count beside it if there is one, both within the
+        // square: the heart smaller to make room.
+        let full = rect[3] * HUD_LIFE_HEART;
+        let count_w = count
             .as_ref()
-            .map_or(0.0, |n| between + self.width(n.as_str(), digit));
-        let rect = [
-            after + screen.pt(HUD_DOUBLE_GAP),
-            plate[1],
-            height * HUD_LIFE_ASPECT + extra,
-            height,
-        ];
+            .map_or(0.0, |n| self.width(n.as_str(), digit));
+        let heart = if count.is_some() {
+            (full - count_w).clamp(full * 0.5, full) / 1.2
+        } else {
+            full
+        };
+        let between = heart * 0.2;
+        let extra = count.as_ref().map_or(0.0, |_| between + count_w);
         let mut glow = screen.glow;
         glow[3] *= shown;
         self.signs
@@ -1004,27 +1011,13 @@ impl HudAssets {
                 emit,
             );
         }
-        rect[0] + rect[2]
     }
 
-    /// The "×2" sign while the score counts double, beside the score `plate`
-    /// a gap past `after`: a white regulatory sign as tall as the plate, a
-    /// black border and a black "×2" the size of the score's digits.
-    fn double_sign(
-        &self,
-        plate: [f32; 4],
-        after: f32,
-        screen: &Screen,
-        emit: &mut impl FnMut(OverlayQuad),
-    ) {
+    /// The "×2" sign while the score counts double, filling `rect` (a square
+    /// under the score plate, beside the spare life's): a white regulatory
+    /// sign, a black border and a black "×2" the size of the score's digits.
+    fn double_sign(&self, rect: [f32; 4], screen: &Screen, emit: &mut impl FnMut(OverlayQuad)) {
         let frame = HUD_DOUBLE_FRAME.scaled(screen.ui);
-        let height = plate[3];
-        let rect = [
-            after + screen.pt(HUD_DOUBLE_GAP),
-            plate[1],
-            height * HUD_DOUBLE_ASPECT,
-            height,
-        ];
         self.signs
             .plate(rect, frame, HUD_WHITE, HUD_INK, screen.glow, emit);
         let digit = Style::new(screen.pt(HUD_SCORE_PT), HUD_INK);
@@ -1070,10 +1063,8 @@ impl HudAssets {
         let pad_x = screen.pt(HUD_CHASE_PAD);
         let gap = screen.pt(HUD_SCORE_GAP);
         let (label_cap, legend_cap) = (self.cap_px(label.px), self.cap_px(legend.px));
-        // As tall as the score plate: its lettering and its padding.
-        let score_edge = HUD_SCORE_FRAME.scaled(screen.ui).edge();
-        let height =
-            label_cap + gap + legend_cap + 2.0 * (screen.pt(HUD_SCORE_PAD[1]) + score_edge);
+        // As tall as the score plate.
+        let height = self.row_height(screen);
         let (label_w, legend_w) = (
             self.width(sign.label, label),
             self.width(sign.legend, legend),
@@ -1136,12 +1127,19 @@ impl HudAssets {
         }
     }
 
-    /// A near-miss bonus's sign: a white informational sign with rounded
-    /// corners reading "+points" in black, centred over `anchor` and risen
-    /// `rise` pixels from it, drawn at `alpha`.
+    /// A bonus's sign, for `points` paid for `kind`: a sign with rounded
+    /// corners, a picture of what it was paid for and "+points" beside it,
+    /// centred over `anchor` and risen `rise` pixels from it, drawn at
+    /// `alpha`. Threading the needle a white sign, a needle and red thread;
+    /// getting away from the cops a yellow one, a police car and an arrow
+    /// sweeping past it; a cop crashed a yellow one, a police car in a crash's
+    /// burst; the rival crashed a black one lettered in yellow, its car (in
+    /// yellow, its stripe black: the rival's turned inside out) in a burst.
+    #[allow(clippy::too_many_arguments)]
     fn bonus_sign(
         &self,
         points: u32,
+        kind: BonusKind,
         anchor: [f32; 2],
         rise: f32,
         alpha: f32,
@@ -1152,32 +1150,131 @@ impl HudAssets {
             color[3] *= alpha;
             color
         };
+        let (fill, ink) = match kind {
+            BonusKind::Needle | BonusKind::Life => (HUD_WHITE, HUD_INK),
+            BonusKind::Evaded | BonusKind::CopCrash => (HUD_YELLOW, HUD_INK),
+            BonusKind::RivalCrash => (HUD_INK, HUD_YELLOW),
+        };
         let mut legend = StackStr::<24>::new();
         let _ = write!(legend, "+{points}");
         let frame = HUD_BONUS_FRAME.scaled(screen.ui);
-        let style = Style::new(screen.pt(HUD_BONUS_PT), fade(HUD_INK));
+        let style = Style::new(screen.pt(HUD_BONUS_PT), fade(ink));
         let [pad_x, pad_y] = HUD_BONUS_PAD.map(|p| screen.pt(p));
         let edge = frame.edge();
         let cap = self.cap_px(style.px);
-        let width = self.width(legend.as_str(), style) + 2.0 * (pad_x + edge);
-        let height = cap + 2.0 * (pad_y + edge);
+        let icon = cap * HUD_BONUS_ICON;
+        // A car's picture is wide: half as wide again as it is tall.
+        let picture_w = match kind {
+            BonusKind::Needle | BonusKind::Life => icon,
+            _ => icon * 1.5,
+        };
+        let gap = screen.pt(HUD_BONUS_ICON_GAP);
+        let text_w = self.width(legend.as_str(), style);
+        let width = picture_w + gap + text_w + 2.0 * (pad_x + edge);
+        let height = icon + 2.0 * (pad_y * 0.5 + edge);
         let rect = [
             anchor[0] - width * 0.5,
             anchor[1] - rise - height,
             width,
             height,
         ];
-        let mut glow = screen.glow;
-        glow[3] *= alpha;
+        let glow = if fill == HUD_WHITE {
+            let mut glow = screen.glow;
+            glow[3] *= alpha;
+            glow
+        } else {
+            NO_GLOW
+        };
         self.signs
-            .plate(rect, frame, fade(HUD_WHITE), fade(HUD_INK), glow, emit);
-        let baseline = rect[1] + edge + pad_y + cap;
+            .plate(rect, frame, fade(fill), fade(ink), glow, emit);
+        let box_at = [rect[0] + edge + pad_x, rect[1] + (height - icon) * 0.5];
+        self.bonus_picture(kind, box_at, [picture_w, icon], ink, &fade, emit);
+        let baseline = rect[1] + (height + cap) * 0.5;
         self.text(
             legend.as_str(),
-            [rect[0] + edge + pad_x, baseline],
+            [box_at[0] + picture_w + gap, baseline],
             style,
             emit,
         );
+    }
+
+    /// The picture on a bonus's sign for `kind`, filling the box `size`
+    /// (`[w, h]`) from `at` (its top-left corner), its lines in `ink`, each
+    /// colour through `fade`.
+    fn bonus_picture(
+        &self,
+        kind: BonusKind,
+        at: [f32; 2],
+        size: [f32; 2],
+        ink: [f32; 4],
+        fade: &impl Fn([f32; 4]) -> [f32; 4],
+        emit: &mut impl FnMut(OverlayQuad),
+    ) {
+        let [w, side] = size;
+        let point = |x: f32, y: f32| [at[0] + w * x, at[1] + side * y];
+        let signs = &self.signs;
+        // A car, side on, `size` across centred on `centre`, its beacons on
+        // its roof if it is a police car.
+        let car = |centre: [f32; 2],
+                   size: f32,
+                   body: [f32; 4],
+                   police: bool,
+                   emit: &mut dyn FnMut(OverlayQuad)| {
+            let mut emit = |q| emit(q);
+            signs.picture(Picture::Car, centre, size, fade(body), &mut emit);
+            if police {
+                let beacon = size * 0.17;
+                let roof = centre[1] - size * 0.24;
+                let y = roof - beacon * 0.26;
+                let [red, blue] = HUD_BEACON_LIT;
+                for (x, color) in [(-0.07, red), (0.09, blue)] {
+                    signs.picture(
+                        Picture::Beacon,
+                        [centre[0] + size * x, y],
+                        beacon,
+                        fade(color),
+                        &mut emit,
+                    );
+                }
+            }
+        };
+        match kind {
+            BonusKind::Needle | BonusKind::Life => {
+                let middle = point(0.5, 0.5);
+                signs.picture(Picture::Needle, middle, side, fade(ink), emit);
+                signs.picture(Picture::Thread, middle, side, fade(HUD_THREAD), emit);
+            }
+            BonusKind::Evaded => {
+                car(point(0.36, 0.72), w * 0.66, ink, true, emit);
+                signs.picture(
+                    Picture::Swoosh,
+                    point(0.58, 0.4),
+                    side * 1.05,
+                    fade(ink),
+                    emit,
+                );
+            }
+            BonusKind::CopCrash | BonusKind::RivalCrash => {
+                let rival = kind == BonusKind::RivalCrash;
+                signs.picture(
+                    Picture::Burst,
+                    point(0.8, 0.5),
+                    side * 0.95,
+                    fade(HUD_BURST),
+                    emit,
+                );
+                let (centre, size) = (point(0.42, 0.56), w * 0.8);
+                car(centre, size, ink, !rival, emit);
+                if rival {
+                    let stripe = if ink == HUD_YELLOW {
+                        HUD_INK
+                    } else {
+                        HUD_YELLOW
+                    };
+                    signs.picture(Picture::Stripe, centre, size, fade(stripe), emit);
+                }
+            }
+        }
     }
 
     /// A spare life picked up from an ambulance: the spare life's sign, a blue
@@ -1540,11 +1637,12 @@ impl CarRunner {
                     for bonus in &self.bonuses {
                         let (rise, alpha) = bonus_motion(bonus);
                         let screen = screen.scaled(screen.tuning.score);
-                        if bonus.life {
+                        if bonus.kind == BonusKind::Life {
                             hud.life_bonus_sign(anchor, screen.pt(rise), alpha, &screen, &mut emit);
                         } else {
                             hud.bonus_sign(
                                 bonus.points,
+                                bonus.kind,
                                 anchor,
                                 screen.pt(rise),
                                 alpha,
@@ -2628,7 +2726,7 @@ mod tests {
             .collect();
         assert!(!heart.is_empty(), "a white heart on it");
 
-        // Up held, the "×2" sign stands beyond it.
+        // Up held, the "×2" sign stands beside it.
         h.input_mut().press_key(Key::Up);
         let doubled = hud_frame(&mut game, &mut h);
         h.input_mut().release_key(Key::Up);
@@ -2672,15 +2770,17 @@ mod tests {
             let green = bounds(sign_quads(&game, &quads, HUD_GREEN));
             green[2] - green[0]
         };
-        let window = plate(CarRunner::new(), (800, 600));
-        let big = plate(CarRunner::new(), (1600, 1200));
+        // (On screens with room for it as it is, where nothing else sizes it.)
+        let window = plate(CarRunner::new(), (1280, 720));
+        let big = plate(CarRunner::new(), (2560, 1440));
         assert!(
             (big / window - 2.0f32.sqrt()).abs() < 0.01,
             "{window} then {big}"
         );
         // And no larger past the most it grows.
         let huge = plate(CarRunner::new(), (4000, 3000));
-        assert!((huge / window - HUD_SCALE_RANGE[1]).abs() < 0.01, "{huge}");
+        let most = HUD_SCALE_RANGE[1] / hud_scale([1280.0, 720.0]);
+        assert!((huge / window - most).abs() < 0.01, "{huge}");
         // (On a screen with room for it, where nothing else sizes it.)
         let mini = plate(CarRunner::new(), (1280, 720));
         let tuned = plate(
@@ -2875,7 +2975,7 @@ mod tests {
         let (mut game, mut h) = started();
         past_the_fade(&mut game, &mut h);
         game.bonuses.push(Bonus {
-            life: true,
+            kind: BonusKind::Life,
             points: 0,
             age: 0.0,
         });
@@ -2912,11 +3012,141 @@ mod tests {
     }
 
     #[test]
+    fn the_score_plate_and_its_two_signs_stand_as_a_square() {
+        // Both signs up: the plate across the top, the spare life's sign and
+        // the "×2" under it, each a square, as wide together as the plate,
+        // the whole a square.
+        let (mut game, mut h) = started();
+        game.lives = 1;
+        let _ = past_the_fade(&mut game, &mut h);
+        game.bonuses.clear();
+        h.input_mut().press_key(Key::Up);
+        let quads = hud_frame(&mut game, &mut h);
+        let plate = sign_bounds(&game, &quads, HUD_GREEN).expect("plate");
+        let life = sign_bounds(&game, &quads, HUD_BLUE).expect("spare life");
+        let double = double_bounds(&game, &quads).expect("×2");
+        // (Each sign's quads reach past its rect by its corner's falloff,
+        // the same for the two small signs, which share a frame.)
+        let size = |b: [f32; 4]| [b[2] - b[0], b[3] - b[1]];
+        let [lw, lh] = size(life);
+        let [dw, dh] = size(double);
+        assert!(
+            (lw - dw).abs() < 0.5 && (lh - dh).abs() < 0.5,
+            "the same size: {life:?} {double:?}"
+        );
+        assert!((lw - lh).abs() < 0.5, "square: {life:?}");
+        let slack = 2.0;
+        assert!(
+            (life[0] - plate[0]).abs() < slack,
+            "the spare life's under the plate's left edge"
+        );
+        assert!(
+            (double[2] - plate[2]).abs() < slack,
+            "the ×2 under its right edge"
+        );
+        assert!(
+            (life[3] - double[3]).abs() < 0.5 && (life[1] - double[1]).abs() < 0.5,
+            "in a row"
+        );
+        let block = [plate[0], plate[1], plate[2], life[3]];
+        let [bw, bh] = size(block);
+        assert!((bw - bh).abs() < slack, "the whole a square: {bw} by {bh}");
+        // (The plate's corners are rounder, so its quads reach further.)
+        assert!(
+            ((plate[3] - plate[1]) - lh).abs() < 3.0 * slack,
+            "the plate as tall as the signs"
+        );
+
+        // Up let go: the "×2" goes, the spare life's sign stays where it was;
+        // with no spare life, the "×2" still stands in its own place.
+        h.input_mut().release_key(Key::Up);
+        let quads = hud_frame(&mut game, &mut h);
+        assert_eq!(sign_bounds(&game, &quads, HUD_BLUE), Some(life));
+        game.lives = 0;
+        game.life_sign = 0.0;
+        h.input_mut().press_key(Key::Up);
+        let quads = hud_frame(&mut game, &mut h);
+        assert_eq!(
+            double_bounds(&game, &quads),
+            Some(double),
+            "the ×2 keeps its place"
+        );
+    }
+
+    #[test]
+    fn each_bonus_has_a_sign_picturing_what_it_was_for() {
+        // One bonus of each kind over the car in turn: its sign's colours and
+        // its picture's.
+        use crate::config::{HUD_BEACON_LIT, HUD_BURST, HUD_THREAD};
+        let (mut game, mut h) = started();
+        let _ = past_the_fade(&mut game, &mut h);
+        let field = OverlayFill::Sdf(hud_of(&game).signs.field);
+        let has = |quads: &[OverlayQuad], color: [f32; 4]| {
+            quads
+                .iter()
+                .any(|q| q.fill == field && q.color[..3] == color[..3])
+        };
+        let [red, blue] = HUD_BEACON_LIT;
+        // (kind, the sign's fill, colours its picture has, colours it hasn't)
+        type Look = (BonusKind, [f32; 4], Vec<[f32; 4]>, Vec<[f32; 4]>);
+        let looks: [Look; 4] = [
+            (
+                BonusKind::Needle,
+                HUD_WHITE,
+                vec![HUD_THREAD, HUD_INK],
+                vec![HUD_BURST, red],
+            ),
+            (
+                BonusKind::Evaded,
+                HUD_YELLOW,
+                vec![red, blue, HUD_INK],
+                vec![HUD_BURST, HUD_THREAD],
+            ),
+            (
+                BonusKind::CopCrash,
+                HUD_YELLOW,
+                vec![red, blue, HUD_BURST],
+                vec![HUD_THREAD],
+            ),
+            (
+                BonusKind::RivalCrash,
+                HUD_INK,
+                vec![HUD_YELLOW, HUD_BURST],
+                vec![red, HUD_THREAD],
+            ),
+        ];
+        for (kind, fill, with, without) in looks {
+            game.bonuses.clear();
+            game.chase_sign = 0.0;
+            game.rage_sign = 0.0;
+            game.bonuses.push(Bonus {
+                kind,
+                points: 120,
+                age: 0.3,
+            });
+            let quads = hud_frame(&mut game, &mut h);
+            assert!(has(&quads, fill), "{kind:?}: its sign's colour");
+            for color in with {
+                assert!(has(&quads, color), "{kind:?}: has {color:?}");
+            }
+            for color in without {
+                assert!(!has(&quads, color), "{kind:?}: has no {color:?}");
+            }
+            let digits = game.score().to_string();
+            assert_eq!(
+                text_quads(&game, &quads).len(),
+                glyphs_in(&game, &["SCORE", &digits, "+120"]),
+                "{kind:?}: its points"
+            );
+        }
+    }
+
+    #[test]
     fn a_near_miss_bonus_rises_over_the_car_and_fades() {
         let (mut game, mut h) = started();
         past_the_fade(&mut game, &mut h);
         game.bonuses.push(Bonus {
-            life: false,
+            kind: BonusKind::Needle,
             points: 140,
             age: 0.0,
         });

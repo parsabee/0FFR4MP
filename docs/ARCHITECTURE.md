@@ -473,8 +473,12 @@ The score is its own count (`points`), no longer the distance driven
 less bumps, not the boost) times the step, times `SCORE_BOOST` (2) while `Up` is held. So it climbs
 as the run speeds up, and the ×2 is exactly ×2: the boost's own extra speed does not count a second
 time. `doubled` says whether it is counting double, which the HUD shows as a white regulatory sign
-beside the score plate, its "×" a shape in the sign kit (`times_points`), since the font atlas is
-ASCII.
+under the score plate on the right, its "×" a shape in the sign kit (`times_points`), since the font
+atlas is ASCII. Every bonus is paid through `CarRunner::pay` with a `BonusKind` (`Needle` for a near
+miss, `Evaded` for slipping past a cop or losing a chase, `CopCrash`, `RivalCrash`; `Life` for a
+spare life, which pays nothing), and its sign over the car pictures the kind: a sign kit
+`Picture` (a needle and thread, a car side on with its stripe, a beacon, a burst, a curved arrow),
+each a signed-distance shape of its own, laid over one another in their colours.
 
 **Near misses** ([`near_misses`](../src/game.rs#L2033)) pay for threading between two obstacles side
 by side. Each clean step (no bump, no crash), the traffic cars beside the player's car (bodies
@@ -1101,11 +1105,12 @@ scene's tonemap), so the HUD's colours are the brand's sRGB hex values divided b
 **It looks like freeway signage.** Each screen is a few signs: on `Ready` the logo (a green guide
 sign reading OFF-RAMP with an exit arrow) over the black title screen, a "PRESS [SPACE] TO START"
 prompt with the key drawn as a key cap, and a "← → STEER  ↑ ACCELERATE" hint; while `Playing`, and while a crash
-plays out, the score on a small green plate in the top-left corner, like a mile marker (beside it, a
-blue motorist-services sign with a white heart while the player holds a spare life, easing in over
-`HUD_LIFE_IN` and out over `HUD_LIFE_OUT` (`CarRunner::life_sign`), and beyond that a
-white regulatory "×2" sign while the score counts double, and over the car, each near-miss bonus on
-a white informational sign that rises and fades: [below](#scoring)), and while cops chase the
+plays out, the score on a green plate in the top-left corner, like a mile marker (under it, two
+squares side by side, each in a place of its own: a blue motorist-services sign with a white heart
+while the player holds a spare life, easing in over `HUD_LIFE_IN` and out over `HUD_LIFE_OUT`
+(`CarRunner::life_sign`), and a white regulatory "×2" sign while the score counts double, the plate
+and the two a square; and over the car, each bonus on a sign picturing what it was for, rising and
+fading: [below](#scoring)), and while cops chase the
 player, a yellow POLICE PURSUIT plaque in the top-right corner, as tall as the score plate and lettered
 as it is, with a red and a blue beacon on its top edge that flash with the chasing cop's roof bar
 (`cops::flash`) and glow as they do. It eases in over `HUD_CHASE_IN`, dropping into place, and fades
