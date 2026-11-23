@@ -897,6 +897,26 @@ pub(crate) fn leaving(road: &Road, s: f64) -> Option<(Crossing, usize)> {
     }
 }
 
+/// The exit lane a car at `s` is nearing the gore's nose of, within
+/// `within` of it (the road's own exits), and how far it has left to go: a
+/// car in that lane there is about to take the exit.
+pub(crate) fn nearing_exit(road: &Road, s: f64, within: f64) -> Option<(usize, f64)> {
+    let nose = shape().nose_u();
+    let (c, u) = around(road, s)?;
+    let left = nose - u;
+    (c.kind.has_exit() && left > 0.0 && left <= within).then_some((edge_lane(c.side), left))
+}
+
+/// [`nearing_exit`] for the traffic coming the other way on a two-way road's
+/// other carriageway, which leaves by the mirror of the road's entrance,
+/// driving back down the road toward its nose.
+pub(crate) fn oncoming_nearing_exit(road: &Road, s: f64, within: f64) -> Option<(usize, f64)> {
+    let nose = -shape().nose_u();
+    let (c, u) = around(road, s)?;
+    let left = u - nose;
+    (c.kind.has_entrance() && left > 0.0 && left <= within).then_some((edge_lane(c.side), left))
+}
+
 /// The exit a car in its ramp's lane at `s` has just taken, and that lane:
 /// past its gore's nose, by less than [`TAKING`].
 pub(crate) fn taking(road: &Road, s: f64) -> Option<(Crossing, usize)> {

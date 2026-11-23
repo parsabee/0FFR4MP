@@ -69,12 +69,12 @@ use stickshift_math::glam::Vec2;
 
 use crate::config::TRAFFIC_LINE_ROOM;
 use crate::config::{
-    BLINK_PERIOD, BRAKE_LIGHT_DECEL, BRAKE_LIGHT_HOLD, GRIP, LANES, LANE_WIDTH, TRAFFIC_ACCEL,
-    TRAFFIC_BRAKE, TRAFFIC_BRAKE_MAX, TRAFFIC_HEADWAY, TRAFFIC_LANE_SPEED, TRAFFIC_LANE_TURN_DEG,
-    TRAFFIC_MIN_GAP, TRAFFIC_PASS_GAIN, TRAFFIC_PASS_MARGIN, TRAFFIC_PLAYER_ROOM,
-    TRAFFIC_PLAYER_SECONDS, TRAFFIC_SHARE_MAX, TRAFFIC_SHARE_MIN, TRAFFIC_SIGNALLERS,
-    TRAFFIC_SIGNAL_LEAD, TRAFFIC_SIGNAL_PATIENCE, TRAFFIC_SPAWN_CHANCE, TRAFFIC_WHIM_SECONDS,
-    WHEELBASE,
+    BLINK_PERIOD, BRAKE_LIGHT_DECEL, BRAKE_LIGHT_HOLD, GRIP, LANES, LANE_WIDTH, RAMP_PACE_ACCEL,
+    TRAFFIC_ACCEL, TRAFFIC_BRAKE, TRAFFIC_BRAKE_MAX, TRAFFIC_HEADWAY, TRAFFIC_LANE_SPEED,
+    TRAFFIC_LANE_TURN_DEG, TRAFFIC_MIN_GAP, TRAFFIC_PASS_GAIN, TRAFFIC_PASS_MARGIN,
+    TRAFFIC_PLAYER_ROOM, TRAFFIC_PLAYER_SECONDS, TRAFFIC_SHARE_MAX, TRAFFIC_SHARE_MIN,
+    TRAFFIC_SIGNALLERS, TRAFFIC_SIGNAL_LEAD, TRAFFIC_SIGNAL_PATIENCE, TRAFFIC_SPAWN_CHANCE,
+    TRAFFIC_WHIM_SECONDS, WHEELBASE,
 };
 use crate::cops::Beacon;
 use crate::game::CarRunner;
@@ -235,6 +235,10 @@ pub(crate) struct Car {
     /// How far each lane's line is moved across where it stands: an exit
     /// lane's, out along its ramp leaving the road ([`crate::lanes::shift`]).
     pub(crate) shift: [Shift; LANES],
+    /// If it is about to take an exit, how far it has left to the gore's
+    /// nose: it speeds up to be at the run's own speed by then
+    /// ([`crate::config::RAMP_PACE_DISTANCE`]).
+    pub(crate) hurry: Option<f32>,
 }
 
 impl Driver {
@@ -723,14 +727,26 @@ fn step(car: &mut Car, others: &[Body], player: &Body, pace: f32, dt: f32) {
     let everyone: Vec<Body> = others.iter().copied().chain([*player]).collect();
 
     // Follow the slower of the cars ahead in the lanes the car is in: while it
-    // moves over, both.
-    let cruise = driver.cruise(pace);
+    // moves over, both. About to take an exit, it cruises at the run's own
+    // speed, and speeds up as hard as it takes to be at it by the gore's nose
+    // (up to `RAMP_PACE_ACCEL`), unless the car ahead says otherwise.
+    let cruise = if car.hurry.is_some() {
+        pace
+    } else {
+        driver.cruise(pace)
+    };
     let ahead = [driver.from, driver.lane]
         .into_iter()
         .filter(|&lane| lane == driver.lane || driver.moving())
         .filter_map(|lane| ahead_in(&me, lane, driver.line(lane) + car.shift[lane].by, &everyone))
         .min_by(|a, b| a.0.total_cmp(&b.0));
-    let accel = idm(me.speed, cruise, ahead);
+    let mut accel = idm(me.speed, cruise, ahead);
+    if let Some(left) = car.hurry {
+        if accel > 0.0 {
+            let needed = (pace * pace - me.speed * me.speed) / (2.0 * left.max(1.0));
+            accel = accel.max(needed.min(RAMP_PACE_ACCEL));
+        }
+    }
     // Behind the player (further along `+y`: the road's forward is `-y`),
     // never faster: it cannot catch the player up, even braking. Ahead, it
     // keeps its own speed, and the player braking falls back from it.
@@ -854,6 +870,7 @@ mod tests {
             rails: Rails::default(),
             joinable: [true; LANES],
             shift: [Shift::default(); LANES],
+            hurry: None,
         }
     }
 
@@ -887,6 +904,69 @@ mod tests {
             drive(&mut cars, &player, &[], 20.0, FIXED_DT);
         }
         assert_eq!(lane(&cars), 2, "back in its own lane");
+    }
+
+    #[test]
+    fn about_to_take_an_exit_a_car_is_at_the_runs_speed_by_the_gore() {
+        // On an open road, from 40% of the run's speed, a car with 30 units to
+        // its exit's nose is at the run's speed by then, however briefly
+        // that leaves it.
+        let pace = 40.0;
+        let player = player_far_behind(pace);
+        let mut cars = vec![car(2, 0.0, 0.4, false, 0.4 * pace)];
+        cars[0].driver.whim = 100.0;
+        let start = cars[0].driver.s;
+        while cars[0].driver.s - start < 30.0 {
+            let left = 30.0 - (cars[0].driver.s - start) as f32;
+            cars[0].hurry = Some(left);
+            drive(&mut cars, &player, &[], pace, FIXED_DT);
+        }
+        assert!(
+            cars[0].driver.speed > 0.97 * pace,
+            "{}",
+            cars[0].driver.speed
+        );
+        assert!(
+            cars[0].driver.speed <= pace + 1e-3,
+            "never past the run's speed"
+        );
+        // Without a hurry it takes its time.
+        let mut slow = vec![car(2, 0.0, 0.4, false, 0.4 * pace)];
+        slow[0].driver.share = 1.0;
+        slow[0].driver.whim = 100.0;
+        while slow[0].driver.s - start < 30.0 {
+            drive(&mut slow, &player, &[], pace, FIXED_DT);
+        }
+        assert!(
+            slow[0].driver.speed < 0.7 * pace,
+            "{}",
+            slow[0].driver.speed
+        );
+        // But a slower car close ahead still holds it back. (`drive` sorts the
+        // cars front to back, so they are told apart by their ids.)
+        let mut queue = vec![
+            car(2, 0.0, 0.4, false, 0.4 * pace),
+            Car {
+                id: 1,
+                ..car(2, -9.0, 0.3, false, 0.3 * pace)
+            },
+        ];
+        for car in &mut queue {
+            car.driver.whim = 100.0;
+        }
+        for _ in 0..60 {
+            for car in &mut queue {
+                car.hurry = (car.id == 0).then_some(20.0);
+            }
+            drive(&mut queue, &player, &[], pace, FIXED_DT);
+        }
+        let of = |id: usize| &queue.iter().find(|c| c.id == id).expect("car").driver;
+        let (me, ahead) = (of(0), of(1));
+        assert!(
+            ahead.s - me.s > 4.0,
+            "kept off the car ahead: {}",
+            ahead.s - me.s
+        );
     }
 
     #[test]

@@ -474,6 +474,11 @@ then leaves as a ramp that turns a right angle onto the crossing road. Stay in i
 crash cushion at the gore's nose and you take it, and the run slows by half. Going along a
 ramp, the car slows to what its turn allows, about 32, however fast the run is.
 
+Traffic takes the exits too. A car taking one speeds up to your own speed (the run's,
+unboosted) over the last 100 feet before the gore's nose and holds it for the first 100
+feet of the ramp, so it never holds you up in the exit's lane; only then does it ease off
+along the ramp.
+
 - **Where an exit goes.** Down from the freeway or up from the ground, an exit on the
   right leads to a two-way road or as likely a one-way one; one on the left only to a
   one-way road (a two-way one there would keep left). A two-way road's exits are on the

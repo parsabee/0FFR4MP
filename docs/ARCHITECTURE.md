@@ -191,6 +191,14 @@ which drives them front to back, each against where the others stand by then:
   the crash test runs before traffic moves, every crash is the player driving into traffic. Over a
   20 000-frame drive the hard rule never fires; the gap rules keep everyone clear.
 
+**Taking an exit.** A traffic car in an exit's lane within `RAMP_PACE_DISTANCE` (100 feet) of its
+gore's nose (`lanes::nearing_exit`, and `oncoming_nearing_exit` for the other carriageway) is given
+a `hurry` for the step: it cruises at the run's own speed and speeds up as hard as it takes to be at
+it by the nose, up to `RAMP_PACE_ACCEL`, unless the car ahead says otherwise (the hurry only adds to
+a speeding up the intelligent driver model allows). Past the nose, as a `RampRider`, it holds the
+run's speed for the first `RAMP_PACE_DISTANCE` of its ramp, then eases off along it as before. So a
+car taking an exit never holds up a player following it off.
+
 **Long vehicles.** About one traffic car in seven (`LONG_VEHICLE_CHANCE`, by a hash of the lot
 of its own, so the lane sequence is unchanged) is a bus or a truck, one of
 `LONG_VEHICLE_ASSETS`, the traffic's models from `FIRST_LONG_VEHICLE` on. Its driver
