@@ -468,8 +468,8 @@ ambulance (`Ambulance`, drawn as `AMBULANCE_CAR`), unless a cop or the rival tak
 which case the next one. It drives as traffic does, except that it never takes an exit
 (`Driver::exits`), as the long vehicles do not. The near-miss pass that makes a car honk
 (`NEAR_MISS_GAP`) makes it hand over its spare life instead (`pick_up_life`), once
-(`Ambulance::given`), and only if the player holds none: the player carries one at most. A heart
-sign rises over the car, as a bonus does (`Bonus::life`).
+(`Ambulance::given`), and only if the player holds none: the player carries one at most. The round
+blue cross sign rises over the car, as a bonus does (`Bonus::life`).
 ### Scoring
 
 The score is its own count (`points`), no longer the distance driven
@@ -1110,16 +1110,20 @@ scene's tonemap), so the HUD's colours are the brand's sRGB hex values divided b
 sign reading OFF-RAMP with an exit arrow) over the black title screen, a "PRESS [SPACE] TO START"
 prompt with the key drawn as a key cap, and a "← → STEER  ↑ ACCELERATE" hint (opening on the
 title, [below](#the-title), the engine's logo first, then the sign high over the drone's view and the
-prompt and hint low, on dark bands, each at the opacity the title gives it); while `Playing`, and while a crash
+main menu's buttons low, no hint, each at the opacity the title gives it); while `Playing`, and while a crash
 plays out, the score on a green plate in the top-left corner, like a mile marker (under it, two
-squares side by side, each in a place of its own: a blue motorist-services sign with a white heart
+squares side by side, each in a place of its own: a round blue motorist-services sign with a white cross (a plate whose corners' radius is half its side)
 while the player holds a spare life, easing in over `HUD_LIFE_IN` and out over `HUD_LIFE_OUT`
 (`CarRunner::life_sign`), and a white regulatory "×2" sign while the score counts double, the plate
 and the two a square; and over the car, each bonus on a sign picturing what it was for, rising and
 fading: [below](#scoring)), and while cops chase the
-player, a yellow POLICE PURSUIT plaque in the top-right corner, as tall as the score plate and lettered
+player, a yellow POLICE PURSUIT plaque in the top-right corner, under the pause button and the
+square beside it (the top right the score's square's mirror: two squares over a plaque as wide as
+the two, the same size, `TopRects`; in that square, while it rains past `HUD_WET_AT`, the slippery
+road sign, a yellow warning diamond with a car skidding on it, easing in over `HUD_WET_IN` and out
+over `HUD_WET_OUT`, `CarRunner::wet_sign`), as tall as the score plate and lettered
 as it is, with a red and a blue beacon on its top edge that flash with the chasing cop's roof bar
-(`cops::flash`) and glow as they do. It eases in over `HUD_CHASE_IN`, dropping into place, and fades
+(`cops::flash`) and glow as they do. It eases in over `HUD_CHASE_IN`, rising into place, and fades
 over `HUD_CHASE_OUT` once the chase is over (`CarRunner::chase_sign`). While the rival chases, a
 ROAD RAGE plaque stands there instead, the same sign turned inside out (black, with a yellow
 border and lettering, and no beacons), coming and going the same way (`CarRunner::rage_sign`);
@@ -1188,7 +1192,9 @@ centreline, the left one with the car in the right lane and the right with it in
 `HUD_ROAD_REACH`'s near end to its far one: a wedge narrowing to the horizon (`RoadView`). The
 score's signs take the biggest of `HUD_FIT_STEP`'s steps (down to `HUD_FIT_LEAST`) that stands them
 left of it by `HUD_ROAD_CLEAR` inside the safe area, room kept for a six-digit score
-(`HUD_SCORE_ROOM`); then the alert sign the biggest that stands it right of it and of them. The live
+(`HUD_SCORE_ROOM`); then the top right's (the pause button, the square beside it and the alert
+sign under them) the biggest that stands them right of it and of them. Both corners' squares are
+as wide as the score plate needs or the wider alert sign's lettering, so they stand the same. The live
 camera never enters into it, so the signs stay put as it lags the car, swings through a curve or
 drifts in a crash.
 
@@ -1203,11 +1209,11 @@ as the player takes it the signs fade up over the scene over `HUD_FADE_SECONDS`
 
 The windowed launch opens on a title ([`title.rs`](../src/title.rs), `CarRunner::with_intro`); the
 `--smoke` run and the tests are built without one, so they start a run at once as before. It is a
-`Title` held by the game until the player has the car, and two states: `Ready` until the start key,
-`Arriving` while the car drives in. `title.rs` is its timing and motion, pure functions of the
+`Title` held by the game until the player has the car, and two states: `Ready` until DRIVE is
+pressed on the main menu, `Arriving` while the car drives in. `title.rs` is its timing and motion, pure functions of the
 title's clock: the stages one after another (`TITLE_LEAD`, `TITLE_ENGINE`, `TITLE_BETWEEN`,
 `TITLE_LOGO_IN`, `TITLE_REVEAL`, `TITLE_PROMPT`, about six seconds), how opaque each part is at
-the moment, and the drive-in. The start key is taken only once the instructions begin to come up
+the moment, and the drive-in. The main menu takes its keys only once it begins to come up
 (`Title::ready`): nothing skips it.
 
 **The drone.** It hovers `DRONE_OUT` beyond the right guardrail, `DRONE_HEIGHT` up, swaying on
@@ -1248,6 +1254,44 @@ the title goes, the camera is set where the chase camera wants it (it is there a
 music starts ([below](#sound)), and a
 chaser is sent if the flags ask.
 
+### Pausing and the menus
+
+**The menus** ([`menu.rs`](../src/menu.rs)) are buttons one over another, one highlighted: the
+main menu's DRIVE and DRIVING SCHOOL (`MainChoice`, the highlight kept in the `Title`), and the pause
+menu's RESUME and QUIT (`PauseChoice`). `menu::step` is a menu's input for a step, a pure function:
+`Up` and `Down` move the highlight, held at the ends; the cursor highlights what it moves over (only
+as it moves, so a resting cursor never takes the highlight back from the keys); `Space` presses the
+highlighted button and a click the one under the cursor. The game reads the mouse every step
+(`CarRunner::pointer`: the engine gives the cursor in window points, the HUD lays out in drawable
+pixels, so it is scaled by `surface_scale`; a click is the left button seen going down) and asks
+the HUD where each button stands (`main_menu_rects`, `pause_menu_rects`, `pause_button_rect`),
+from the same layout functions it draws with, so what is hit is what is drawn. A button
+is white lettering on nothing, a soft dark shadow under it (`HUD_BUTTON_SHADOW`, the font's glow
+twin tinted dark) so it reads over the scene; the one highlighted has a faint white wash
+(`HUD_BUTTON_WASH`) and a white outline round it, glowing at night, and the others' lettering is a
+little faded (`HUD_BUTTON_DIM`). Only each menu's own sign, OFF-RAMP or PAUSED, is a green sign.
+
+**Pausing.** While `Playing`, `Escape` or a click on the pause button pauses: `GameState::Paused`,
+in which `update` runs only the pause menu, so nothing else moves. The car goes quiet over
+`PAUSE_HUSH` (its engine's layers and the siren to silence; the brakes' screech stopped; the tyres'
+smoke and marks and the spray turned off); the music and the freeway play on. Drawn, the driving
+HUD, then a dim, then the menu: a green PAUSED sign over the two buttons, centred and fitted to the
+safe area as the game-over board is. RESUME (or `Escape`) puts the hum and the siren back and
+returns to `Playing`, the roar coming back as it always does if `Up` is held.
+
+**Quitting to the main menu.** QUIT ends the run (`end_run`, the run's half of a replay, split out
+of `start_new_run`: the chase and the rival gone, the score and the run's state back to a run's
+start, the best untouched) and lays a title out further along the same road: the scene fills only
+ahead of its focus, so the drone's view, which looks back, can't be rebuilt behind the car.
+`title_start_ahead` picks where its run begins: far enough on that the far end of the drone's view
+is no further back than the world is kept, past any ramp taken, and on past any interchange
+(`2 × INTERCHANGE_OPEN` either way of the view and the car's way in). The stream then walks there in
+steps short of its reach, so it fills every slot it passes (a focus that jumps past the frontier
+skips slots), priming as `init` does, a car on every traffic lot. The title starts at
+`Title::reveal_at`: its sign up on black, the black lifting on the drone's view, no logos. The
+engine stops, the music loop stops (the menu is the traffic alone; the music starts again as the
+next run does), and the traffic layer comes back up to `TITLE_TRAFFIC_VOLUME`.
+
 ### Sound
 
 The engine's audio layer ([stickshift-audio](https://github.com/parsabee/StickShiftEngine/blob/main/crates/stickshift-audio/src/mixer.rs), reached as
@@ -1275,7 +1319,9 @@ simply keeps going under the game-over screen. The failure mode this avoids is t
 the player hears two copies of the track drifting apart. Two things prevent it — the demo only
 triggers on the transition, and the engine's layer has a **single loop channel** where re-asking for
 the sound already looping starts nothing. The freeway's traffic comes up on the same edge, on a
-layer of its own, and is kept the same way: started once a session, never again.
+layer of its own, and is kept the same way: started once a session, never again. The one break is
+deliberate: quitting a run from the pause menu stops the music, the main menu being the freeway's
+sound alone, and it starts again from the top as the next run begins.
 
 **The title has a sound of its own, building to the drop.** The title opens silent, and the
 freeway's traffic layer starts at `Volume::SILENT` on its first step and fades up to
@@ -1374,7 +1420,7 @@ the curving road late in a session (the player, every traffic car and every buil
 where the road puts them and turned with it, each lot's meshes freed as it falls behind and none
 drawn after, the camera looking down the road through curves and lane changes), the frozen title state and the
 opening fade retiring on the fixed timestep, the title's opening (the start key taken only once its
-instructions are up; a second later the car come in past the drone, down an open lane touching
+main menu is up; a second later the car come in past the drone, down an open lane touching
 nothing, to where the run begins at its speed and the camera the chase camera; the drone's traffic
 coming for minutes, none lost, and its world standing to the far end of its view until the player
 has the car), the difficulty ramp and its cap (including that the
@@ -1503,14 +1549,17 @@ cargo run -p offramp -- --time-of-day dusk  # hold dawn, morning, noon, afternoo
 | Key | Action |
 |---|---|
 | `Left` / `Right` | Steer left / right, for as long as the key is held |
-| `Up` | Accelerate, for as long as the key is held |
-| `Space` | Start the run, once the title's instructions are up; replay after a crash |
-| `Escape` | Quit |
+| `Up` | Accelerate, for as long as the key is held; in a menu, the button above |
+| `Down` | Brake; in a menu, the button below |
+| `Space` | Press the highlighted button (on the main menu, DRIVE starts the run); replay after a crash |
+| `Escape` | Pause the run, and resume it |
+| Mouse | Click a menu's button, or the pause button |
+| `Cmd-Q` | Quit (as does the window's close button) |
 
 Controls are handled at [game.rs:769](../src/game.rs#L769) (steering),
 [game.rs:777](../src/game.rs#L777) (accelerating) and
-[game.rs:2348](../src/game.rs#L2348) (`Space`, per state); `Escape` is handled
-by the engine's windowed entry.
+[game.rs:2348](../src/game.rs#L2348) (`Space`, per state). The windowed run turns the engine's
+`quit_on_escape` off, so `Escape` reaches the game, which pauses with it ([below](#pausing-and-the-menus)).
 
 The **Graphics** menu in the macOS menu bar adjusts shadows, shadow distance, draw distance and
 resolution. It comes from the engine's windowed entry, not the demo. The only demo-side

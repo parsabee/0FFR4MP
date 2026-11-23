@@ -156,10 +156,12 @@ sounds, `font.bin` and its licence `font-OFL.txt`, and the engine's logo, `engin
 | --- | --- |
 | `Left` | Steer left, for as long as it is held |
 | `Right` | Steer right, for as long as it is held |
-| `Up` | Accelerate, for as long as it is held |
-| `Down` | Brake, for up to 0.3 s: any longer and the camera runs into the car |
-| `Space` | Start the run, once the title's instructions are up; replay after a crash |
-| `Escape` | Quit (handled by the engine's windowed entry) |
+| `Up` | Accelerate, for as long as it is held; in a menu, the button above |
+| `Down` | Brake, for up to 0.3 s: any longer and the camera runs into the car; in a menu, the button below |
+| `Space` | Press the highlighted button (on the main menu, DRIVE starts the run); replay after a crash |
+| `Escape` | Pause the run, and resume it |
+| Mouse | Click a menu's button, or the pause button (top right) |
+| `Cmd-Q` | Quit (as does the window's close button) |
 
 The car drives forward by itself, speeding up as the run goes on, and the arrow keys
 **steer** it: the front wheels turn while a key is held, and the car goes where they
@@ -255,8 +257,8 @@ along; the guardrails still hold it. The cars its crash caught play their crash 
 behind it, and any chase is over. Skipping the crash with the start key revives it at
 once. A crash with no spare life left ends the run.
 
-While you hold one, a blue sign with a white heart, a motorist-services sign, stands
-under the score on the left, the "×2" sign under it on the right while the score counts
+While you hold one, a round blue sign with a white cross, a motorist-services sign for a
+hospital, stands under the score on the left, the "×2" sign under it on the right while the score counts
 double: two squares, the score's plate and the two of them a square together. It goes once
 the life is spent; the "×2" keeps its own place.
 
@@ -264,7 +266,7 @@ the life is spent; the "×2" keeps its own place.
 (chases and all, and counting across runs), an ambulance comes as the next car in the
 traffic, its red and white roof lamps flashing. It keeps to the road: it never takes an
 exit, moving out of an exit's lane before the ramp leaves. Pass it as close as a car would honk at (it
-doesn't honk) and it hands you its spare life: a blue heart sign rises over your car, and
+doesn't honk) and it hands you its spare life: the round blue cross sign rises over your car, and
 the one beside the score comes up. You can carry only one, so holding one already, nothing
 happens; and each ambulance has only one to give. `--ambulance-every <SECONDS>` sets how
 often they come, and `--extra-life` begins every run holding a spare life.
@@ -321,26 +323,43 @@ side by side. If you touch a car, it's because you drove into it.
 A session opens on black. Stick Shift Engine's logo fades up and away, then the game's
 own sign fades up: a green guide sign reading OFF-RAMP with an exit arrow. Then the
 black lifts on the freeway seen from a drone hovering beside it, swaying a little,
-looking back down the road through a long lens at the traffic coming up it. The
-instructions come up at the foot of the screen, "PRESS [SPACE] TO START" over the
-controls, each on a dark band so it reads over the scene. Nothing skips any of it: the
-start key is taken once the instructions are up, about six seconds in.
+looking back down the road through a long lens at the traffic coming up it. The main
+menu comes up at the foot of the screen: two buttons, DRIVE over DRIVING SCHOOL, white
+lettering on nothing (a soft shadow under it reads over the scene), the one highlighted
+outlined in white. Only the OFF-RAMP sign (and, paused, the PAUSED sign) is on green.
+Nothing skips any of it: the
+menu takes its keys once it is up, about six seconds in. `Up` and `Down` move between
+the buttons (DRIVE is highlighted to begin with), the mouse highlights what it moves
+over, and `Space` or a click presses one. DRIVING SCHOOL does nothing yet.
 
 Your car waits out of sight, far back down the road, and its lane stays open: the
 traffic keeps to its lanes on the title, and keeps coming however long you watch. Press
-`Space` and the car comes up that lane out of the haze, fast. It goes past the drone,
+DRIVE and the car comes up that lane out of the haze, fast. It goes past the drone,
 braking down to the run's speed, while the drone swings round behind it and its lens
 widens: it becomes the chase camera. One second after the key the car is yours, and the
 score fades up. (How it all sounds is [below](#the-hud).) A replay after a crash starts straight away, as it always has.
+
+### Pausing
+
+`Escape`, or a click on the pause button, pauses the run. The world stands still under a
+dim, and a green PAUSED sign comes up over two buttons, RESUME (highlighted) and QUIT,
+worked like the main menu's. The car goes quiet (its engine, the brakes, a chasing cop's
+siren); the music and the freeway play on. RESUME, or `Escape` again, picks the run up
+where it was. QUIT ends it, its score not kept, and the main menu comes back up on the
+drone's view of the road further on, its sign up on black as the black lifts (no logos
+this time), the music stopped and the freeway's sound back up on its own.
 
 ### The HUD
 
 The HUD is freeway signage, in Overpass (the open-source descendant of the US
 freeway-sign lettering). While you drive,
-the score sits on a small green plate in the top-left corner, like a mile marker.
-While a cop chases you, a yellow POLICE PURSUIT plaque drops into the top-right corner
-opposite it, two beacons on its top edge flashing red and blue with the cop's roof bar,
-and it fades away once you have lost them. While the rival chases you, a ROAD RAGE
+the score sits on a small green plate in the top-left corner, like a mile marker, with
+two squares under it for a spare life and the "×2": the three a square. The top-right
+corner is its mirror: two squares on top (the pause button, a stop sign, a red octagon
+reading STOP, in the corner, and beside it while it rains, a yellow slippery road sign, a car
+skidding on a warning diamond) over a plaque as wide as the two. While a cop chases you, a yellow POLICE PURSUIT plaque rises into that place, two
+beacons on its top edge flashing red and blue with the cop's roof bar, and it fades away
+once you have lost them. While the rival chases you, a ROAD RAGE
 plaque stands there instead: the same plaque turned inside out, black with a yellow
 border and yellow lettering, like the rival's car. After a crash, a yellow GAME OVER plaque
 hangs over a green board listing the score and the session best, with a yellow NEW BEST
@@ -669,9 +688,10 @@ One line per module in [`src/`](src), and what it owns:
 | [`game.rs`](src/game.rs) | `CarRunner`, the `stickshift_core::Game` implementation: steering input, the state machine, the difficulty ramp, scoring, spare lives and the revive, the day clock and the curves' ramp, streaming the road in lots along it (including where traffic and the cops spawn, and building and freeing each lot's meshes), the chase (cops spotting the player, driving the chasing cops, the PIT and losing them), the rebase bookkeeping, collision with traffic and the guardrails, the traffic step, the chase camera, every sound (the music, traffic and engine beds and what sets off each one-shot), and the wreck's steam, smoke and flames. |
 | [`lighting.rs`](src/lighting.rs) | The night lights a frame adds: the player's headlight beams, a chasing cop's flashing roof bar, the streetlights and every traffic car's beam, in priority order, fading in far ahead and inside the renderer's light budget. |
 | [`render.rs`](src/render.rs) | The render pass: pushes the time of day's sun and sky and adds the night lights, gathers this frame's transforms from the ECS world, and records the draws grouped by pipeline and texture, with glowing parts emissive after dark. Allocates no GPU resources. |
-| [`title.rs`](src/title.rs) | The title a session opens on: when each part of it is up (the engine's logo, the game's sign, the black lifting on the drone's view, the instructions), the drone's sway, and the drive-in, from the start key to the player having the car (the car's way up the road, slowing evenly to the run's speed; the camera going over from the drone to the chase; its lens widening). Pure timing and motion; `game.rs` keeps the drone's world and traffic going and points the camera, `hud.rs` draws it. |
-| [`hud.rs`](src/hud.rs) | The on-screen HUD, laid out as freeway signs: loads the SDF font atlas and the engine's logo and draws the title (the engine's logo, the game's sign and the instructions, each fading as the title has it), the score plate and the spare life's and "×2" signs beside it, the POLICE PURSUIT and ROAD RAGE signs, the game-over plaque and board, their night glow, and the screen washes through the engine's 2D overlay seam. Allocation-free, letter-spaced text via `StackStr` + `FontAtlas::layout`. |
-| [`signs.rs`](src/signs.rs) | The sign kit the HUD is built from: rounded plates (nine-sliced), key-cap outlines, arrows, the multiplication sign and the spare life's heart as signed-distance fields generated at startup, and the glow atlas for their night glow. |
+| [`title.rs`](src/title.rs) | The title a session opens on: when each part of it is up (the engine's logo, the game's sign, the black lifting on the drone's view, the main menu), the drone's sway, and the drive-in, from the start key to the player having the car (the car's way up the road, slowing evenly to the run's speed; the camera going over from the drone to the chase; its lens widening). Pure timing and motion; `game.rs` keeps the drone's world and traffic going and points the camera, `hud.rs` draws it. |
+| [`menu.rs`](src/menu.rs) | The menus' choices (the main menu's DRIVE and DRIVING SCHOOL, the pause menu's RESUME and QUIT) and a menu's input for a step: `Up`/`Down` move the highlight, the cursor highlights what it moves over, `Space` or a click presses. Pure; `game.rs` reads the input and does what was pressed, `hud.rs` draws them. |
+| [`hud.rs`](src/hud.rs) | The on-screen HUD, laid out as freeway signs: loads the SDF font atlas and the engine's logo and draws the title (the engine's logo, the game's sign and the main menu's buttons, each fading as the title has it), the pause button and the pause menu, the score plate and the spare life's and "×2" signs beside it, the POLICE PURSUIT and ROAD RAGE signs, the game-over plaque and board, their night glow, and the screen washes through the engine's 2D overlay seam. Allocation-free, letter-spaced text via `StackStr` + `FontAtlas::layout`. |
+| [`signs.rs`](src/signs.rs) | The sign kit the HUD is built from: rounded plates (nine-sliced), key-cap outlines, arrows, the multiplication sign, the spare life's cross, and the pictures (a warning diamond, a stop sign's octagon and more) as signed-distance fields generated at startup, and the glow atlas for their night glow. |
 
 ## Asset bakers (`examples/`)
 

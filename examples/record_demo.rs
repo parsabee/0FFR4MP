@@ -63,6 +63,8 @@ mod hud;
 mod lanes;
 #[path = "../src/lighting.rs"]
 mod lighting;
+#[path = "../src/menu.rs"]
+mod menu;
 #[path = "../src/render.rs"]
 mod render;
 #[path = "../src/rival.rs"]

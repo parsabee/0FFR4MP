@@ -5,10 +5,11 @@
 //! On black, Stick Shift Engine's logo fades up and away; then OFF-RAMP's
 //! sign fades up. The black then lifts on the freeway seen from a drone
 //! hovering beside it, swaying a little, looking back down the road at the
-//! traffic coming up it toward it and past. Under the sign the instructions
-//! come up, and from then on the start key is taken. Nothing skips any of it.
+//! traffic coming up it toward it and past. Low on the screen the main menu
+//! comes up (DRIVE, DRIVING SCHOOL), and from then on its keys are taken.
+//! Nothing skips any of it.
 //!
-//! The start key sends the car in. It comes up its lane from far back down the
+//! DRIVE sends the car in. It comes up its lane from far back down the
 //! road, fast, passes the drone and slows to the run's speed, while the drone
 //! swings round and falls in behind it as the chase camera. One second after
 //! the key ([`TITLE_DRIVE_IN`]) the run begins and the player has the car.
@@ -18,12 +19,14 @@
 //! the road through the drive-in and how far the camera has gone over from the
 //! drone to the chase. [`crate::game`] keeps the world for the drone's view and
 //! the traffic moving through it, and draws the camera through the motion
-//! here; [`crate::hud`] draws the logos and the instructions at the opacities
+//! here; [`crate::hud`] draws the logos and the main menu at the opacities
 //! here.
 //!
 //! Only a session's first run opens with it. A replay after a crash starts
 //! straight away, as it always has; and the tests and the smoke run, which
 //! want a run at once, are built without it.
+
+use crate::menu::MainChoice;
 
 use crate::config::{
     DRONE_ENTRY, DRONE_FOLLOW_FROM, DRONE_PASS, DRONE_SWAY, DRONE_VIEW, TITLE_BETWEEN,
@@ -38,7 +41,7 @@ const ENGINE_AWAY: f32 = ENGINE_UP + TITLE_ENGINE[0] + TITLE_ENGINE[1];
 const SIGN_UP: f32 = ENGINE_AWAY + TITLE_ENGINE[2] + TITLE_BETWEEN;
 /// When the black begins to lift on the drone's view.
 const REVEAL: f32 = SIGN_UP + TITLE_LOGO_IN + TITLE_REVEAL[0];
-/// When the instructions begin to fade up, and the start key is taken.
+/// When the main menu begins to fade up, and its keys are taken.
 const PROMPT: f32 = REVEAL + TITLE_REVEAL[1] + TITLE_PROMPT[0];
 
 /// `0` before `from`, `1` from `over` after it, easing in and out between.
@@ -68,6 +71,8 @@ pub(crate) struct Title {
     pub(crate) loops: u64,
     /// Whether the whoosh of the car going by the drone has been played.
     pub(crate) whooshed: bool,
+    /// The main menu's highlighted button.
+    pub(crate) choice: MainChoice,
 }
 
 impl Title {
@@ -80,6 +85,7 @@ impl Title {
             drive_in: None,
             loops: 0,
             whooshed: false,
+            choice: MainChoice::Drive,
         }
     }
 
@@ -119,20 +125,20 @@ impl Title {
         rise(self.clock, SIGN_UP, TITLE_LOGO_IN) * self.staying()
     }
 
-    /// How opaque the instructions are: fading up once the view is clear, and
+    /// How opaque the main menu is: fading up once the view is clear, and
     /// away as the car comes in.
     pub(crate) fn prompt(&self) -> f32 {
         rise(self.clock, PROMPT, TITLE_PROMPT[1]) * self.staying()
     }
 
-    /// How much of the sign and the instructions is left as the car comes in:
+    /// How much of the sign and the main menu is left as the car comes in:
     /// all of it until the start key, then fading over [`TITLE_OUT`].
     fn staying(&self) -> f32 {
         self.drive_in
             .map_or(1.0, |seconds| 1.0 - rise(seconds, 0.0, TITLE_OUT))
     }
 
-    /// Whether the start key is taken: once the instructions begin to come
+    /// Whether the start key is taken: once the main menu begins to come
     /// up, and not again once it has been.
     pub(crate) fn ready(&self) -> bool {
         self.clock >= PROMPT && self.drive_in.is_none()
@@ -220,8 +226,8 @@ impl Title {
         PROMPT
     }
 
-    /// When, from launch, the black begins to lift.
-    #[cfg(test)]
+    /// When, from launch, the black begins to lift: where a title quit back
+    /// to from a run begins, the sign up on black.
     pub(crate) const fn reveal_at() -> f32 {
         REVEAL
     }
@@ -240,7 +246,7 @@ mod tests {
     }
 
     #[test]
-    fn the_engines_logo_then_the_games_sign_on_black_then_the_view_then_the_instructions() {
+    fn the_engines_logo_then_the_games_sign_on_black_then_the_view_then_the_main_menu() {
         // Black to begin with.
         let first = at(0.0);
         assert_eq!(first.black(), 1.0);
@@ -269,7 +275,7 @@ mod tests {
         // The sign up on black before the black begins to lift.
         let sign = at(REVEAL);
         assert_eq!((sign.sign(), sign.black(), sign.prompt()), (1.0, 1.0, 0.0));
-        // Then the view, clear before the instructions come up.
+        // Then the view, clear before the main menu comes up.
         let clear = at(PROMPT);
         assert_eq!(
             (clear.black(), clear.sign(), clear.prompt()),
@@ -282,14 +288,14 @@ mod tests {
     }
 
     #[test]
-    fn the_start_key_is_taken_once_the_instructions_come_up_and_only_once() {
+    fn the_start_key_is_taken_once_the_main_menu_comes_up_and_only_once() {
         assert!(!at(PROMPT - 0.01).ready(), "nothing skips the opening");
         assert!(at(PROMPT).ready());
         let mut title = at(PROMPT + 3.0);
         assert!(title.ready());
         title.drive_in = Some(0.0);
         assert!(!title.ready(), "the car is already coming");
-        // The sign and the instructions fade away as it comes in.
+        // The sign and the main menu fade away as it comes in.
         title.drive_in = Some(TITLE_OUT * 0.5);
         assert!((0.0..1.0).contains(&title.sign()) && title.sign() > 0.0);
         title.drive_in = Some(TITLE_OUT);

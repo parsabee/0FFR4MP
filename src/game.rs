@@ -15,7 +15,7 @@ use std::collections::VecDeque;
 use std::time::Duration;
 use stickshift_assets::AssetCache;
 use stickshift_camera::ChaseController;
-use stickshift_core::input::Key;
+use stickshift_core::input::{Key, MouseButton};
 use stickshift_core::{
     DiagnosticsInfo, DiagnosticsSample, EngineCtx, Game, LayerHandle, SoundHandle, Volume,
 };
@@ -49,6 +49,7 @@ use crate::cops::{self, CopSettings, Follow, Outcome, Pursuit};
 use crate::crash::{magnitude, touch, Spark, Struck, Touch, Who, Wreck, Wrecked};
 use crate::daytime::{DayClock, Look, TimeOfDay};
 use crate::lanes::{self, Ramp};
+use crate::menu::{self, MainChoice, PauseChoice, Pointer};
 use crate::rival::{self, Began, Move, Rage, Sight};
 use crate::rng::{civilian_for_slot, hash_u64, paint_for_slot, Rng};
 use crate::road::{ramp_progress, Crossing, Road};
@@ -244,6 +245,13 @@ pub(crate) struct CarRunner {
     /// driven in from the title: the scene is in view by then, so the signs
     /// come up over it, not out of black.
     signs_fade: f32,
+    /// The pause menu's highlighted button, while paused.
+    pub(crate) pause_choice: PauseChoice,
+    /// Whether the mouse's left button was down at the last step, to see it
+    /// go down.
+    mouse_held: bool,
+    /// Where the cursor was at the last step, to see it move.
+    cursor_was: Option<(f64, f64)>,
     /// Seconds of driving elapsed in the **current run**, accumulated on the fixed
     /// timestep. Drives the difficulty ramp ([`Self::current_speed`]) and resets
     /// to zero on replay, so every run starts at the base speed.
@@ -402,6 +410,9 @@ pub(crate) struct CarRunner {
     /// How far up the spare life's sign is (`0` gone, `1` there): it stands
     /// beside the score while the player holds one.
     pub(crate) life_sign: f32,
+    /// How far up the slippery road sign is (`0` gone, `1` there): it stands
+    /// beside the pause button while it rains.
+    pub(crate) wet_sign: f32,
     /// The seconds of driving between one ambulance and the next
     /// (`--ambulance-every`).
     pub(crate) ambulance_every: f32,
@@ -754,7 +765,7 @@ pub(crate) enum BonusKind {
     /// The rival made to crash ([`config::RIVAL_CRASH_POINTS`]).
     RivalCrash,
     /// A spare life picked up from an ambulance ([`CarRunner::lives`]): no
-    /// points, a heart instead.
+    /// points, the round blue cross sign instead.
     Life,
 }
 
@@ -1148,7 +1159,7 @@ pub(crate) enum GameState {
     /// Without a [`Title`], the world is built and framed but frozen behind a
     /// black title screen, and the start key begins the run. With one, the
     /// logos play over black, then the drone's view of the freeway comes up,
-    /// its traffic moving, and once the instructions are up the start key sends
+    /// its traffic moving, and once the main menu is up, DRIVE sends
     /// the car in ([`GameState::Arriving`]).
     Ready,
     /// The car driving in from the title: up its lane from back down the road
@@ -1156,7 +1167,13 @@ pub(crate) enum GameState {
     /// [`config::TITLE_DRIVE_IN`], and the run begins ([`GameState::Playing`]).
     Arriving,
     /// Driving: the world scrolls, Left/Right steer, collisions end the run.
+    /// Escape or the pause button pauses it.
     Playing,
+    /// Paused: the world stands still under the pause menu, RESUME (or
+    /// Escape) back to [`GameState::Playing`] where it was, or QUIT, which ends
+    /// the run, its score not kept, back to the main menu
+    /// ([`GameState::Ready`], on the title).
+    Paused,
     /// Crashing: the run has ended against a car or a guardrail, and the crash
     /// plays out ([`crate::crash`]) for up to [`config::CRASH_SECONDS`] before
     /// the game-over screen. The start key skips the rest of it.
@@ -1258,6 +1275,9 @@ impl CarRunner {
             fade_remaining: 0.0,
             title: None,
             signs_fade: 0.0,
+            pause_choice: PauseChoice::Resume,
+            mouse_held: false,
+            cursor_was: None,
             run_time: 0.0,
             ramp_lost: 0.0,
             head_start: 0.0,
@@ -1308,6 +1328,7 @@ impl CarRunner {
             start_lives: 0,
             revived: 0.0,
             life_sign: 0.0,
+            wet_sign: 0.0,
             ambulance_every: config::AMBULANCE_EVERY,
             ambulance_due: config::AMBULANCE_EVERY,
             sent: None,
@@ -2552,7 +2573,9 @@ impl CarRunner {
     /// first Space press, so the title screen is silent and the music comes up with
     /// the first metre of road; or opening on the title, as the player takes the car
     /// it drove in ([`Self::take_control`]), where it cuts in as the engine's
-    /// crescendo drops. From there it **keeps playing for the rest of the session**: a crash
+    /// crescendo drops. From there it **keeps playing for the rest of the session**
+    /// (but for quitting a run from the pause menu, which stops it under the main
+    /// menu, [`Self::back_to_the_menu`]): a crash
     /// does not stop it and a replay does not restart it. The alternative (stop on
     /// crash, restart on replay) was rejected because it cuts the track mid-phrase
     /// every time and restarts it from the top on every retry, which in an endless
@@ -3260,6 +3283,49 @@ impl CarRunner {
     }
 
     fn start_new_run(&mut self, ctx: &mut EngineCtx) {
+        self.end_run(ctx);
+        self.clear_around_player(ctx);
+
+        // It begins again in the open lane nearest where it crashed, straight
+        // down the road: on a ramp taken, the ramp's lane.
+        let lane = lanes::nearest_open(&self.road, self.s, self.car.offset);
+        self.car = CarState {
+            offset: Self::lane_x(lane),
+            ..CarState::default()
+        };
+        self.place_player(ctx);
+        // The camera left drifting by the crash comes straight back behind the car.
+        let (at, forward) = (self.player_position(), Road::forward(self.camera_heading()));
+        let (position, target) = (
+            self.chase.desired_position(at, forward),
+            self.chase.desired_target(at),
+        );
+        let camera = ctx.camera_mut();
+        camera.set_position(position);
+        camera.set_target(target);
+        // The wreck's steam, smoke or fire dies down, and the engine starts again.
+        self.ignite_wreck(ctx, None);
+        self.start_engine(ctx);
+        // No traffic car is ever faster than the player.
+        let speed = self.current_speed();
+        for (_e, driver) in ctx.world_mut().query_mut::<&mut Driver>() {
+            driver.speed = driver.speed.min(speed);
+        }
+        self.state = GameState::Playing;
+        self.begin_weather();
+        self.send_chaser(ctx);
+        // Audio is deliberately untouched here: the music has been looping since the
+        // first run started and keeps going across the crash and this replay, so
+        // there is nothing to restart (and nothing to accidentally double). See
+        // `start_music` for the policy.
+        println!("replay — best {}. go!", self.best as u64);
+    }
+
+    /// Tie off the run that is ending, before the next begins or the main
+    /// menu comes up: any chase over and its cops and the rival gone, the
+    /// wrecks forgotten, the score and the run's speed, boost and brakes back
+    /// to a run's start, the bonuses and the alert signs gone.
+    fn end_run(&mut self, ctx: &mut EngineCtx) {
         // Any chase is over, and the next cop is a whole gap away. The rival
         // goes: it was there for the run that ended.
         self.lose_cops(ctx, false);
@@ -3279,27 +3345,8 @@ impl CarRunner {
         self.old_wrecks.clear();
         self.put_out_cops(ctx);
         self.cop_due = self.cops.gap(self.seed ^ self.next_lot as u64);
-        self.clear_around_player(ctx);
         self.wreck = None;
         self.camera_drift = Vec3::ZERO;
-
-        // It begins again in the open lane nearest where it crashed, straight
-        // down the road: on a ramp taken, the ramp's lane.
-        let lane = lanes::nearest_open(&self.road, self.s, self.car.offset);
-        self.car = CarState {
-            offset: Self::lane_x(lane),
-            ..CarState::default()
-        };
-        self.place_player(ctx);
-        // The camera left drifting by the crash comes straight back behind the car.
-        let (at, forward) = (self.player_position(), Road::forward(self.camera_heading()));
-        let (position, target) = (
-            self.chase.desired_position(at, forward),
-            self.chase.desired_target(at),
-        );
-        let camera = ctx.camera_mut();
-        camera.set_position(position);
-        camera.set_target(target);
         self.distance = 0.0;
         self.points = 0.0;
         self.doubled = false;
@@ -3308,11 +3355,7 @@ impl CarRunner {
         self.bonuses.clear();
         self.threaded.clear();
         self.honked.clear();
-        // The wreck's steam, smoke or fire dies down, and the engine starts again.
-        self.ignite_wreck(ctx, None);
-        self.start_engine(ctx);
-        // A fresh run starts at its starting speed again, and no traffic car is
-        // ever faster than the player.
+        // A fresh run starts at its starting speed again.
         self.run_time = self.head_start;
         self.ramp_lost = 0.0;
         // Nor is it still slowing for a ramp the last one took.
@@ -3325,22 +3368,10 @@ impl CarRunner {
         self.stop_screech(ctx);
         (self.pitch, self.pitch_rate) = (0.0, 0.0);
         self.skid_held = 0.0;
-        let speed = self.current_speed();
-        for (_e, driver) in ctx.world_mut().query_mut::<&mut Driver>() {
-            driver.speed = driver.speed.min(speed);
-        }
-        self.state = GameState::Playing;
-        self.begin_weather();
         (self.chase_sign, self.rage_sign) = (0.0, 0.0);
         if let Some(sent) = self.sent.take() {
             ctx.scene_mut().despawn(sent);
         }
-        self.send_chaser(ctx);
-        // Audio is deliberately untouched here: the music has been looping since the
-        // first run started and keeps going across the crash and this replay, so
-        // there is nothing to restart (and nothing to accidentally double). See
-        // `start_music` for the policy.
-        println!("replay — best {}. go!", self.best as u64);
     }
 
     /// Fill one lot of road: its deck and guardrails (with the meshes built
@@ -4106,17 +4137,25 @@ impl CarRunner {
 
     /// One step of the title before the start key: its clock, the traffic
     /// going by the drone (kept coming, [`Self::loop_title_traffic`]), the
-    /// rain, and the drone's view. Once the instructions are up, the start key
-    /// sends the car in.
-    fn title_step(&mut self, ctx: &mut EngineCtx, dt: f32) {
+    /// rain, and the drone's view. Once the main menu is up, its keys and the
+    /// mouse work it ([`menu::step`]), and DRIVE sends the car in.
+    fn title_step(&mut self, ctx: &mut EngineCtx, dt: f32, pointer: Pointer) {
+        let rects = self.main_menu_rects(&*ctx.renderer()).unwrap_or_default();
+        let keys = Self::menu_keys(ctx);
         let Some(title) = self.title.as_mut() else {
             return;
         };
         title.clock += dt;
         let clock = title.clock;
-        if title.ready() && ctx.input().is_key_just_pressed(Key::Space) {
-            title.drive_in = Some(0.0);
-            self.send_the_car_in(ctx);
+        // The main menu, once it is up: DRIVE sends the car in; DRIVING
+        // SCHOOL does nothing yet.
+        if title.ready() {
+            let (now, pressed) = menu::step(title.choice, &rects, pointer, keys);
+            title.choice = now;
+            if pressed == Some(MainChoice::Drive) {
+                title.drive_in = Some(0.0);
+                self.send_the_car_in(ctx);
+            }
         }
         // The freeway's sound comes up out of nothing as the title opens, up by
         // the time the engine's logo is gone.
@@ -4253,6 +4292,156 @@ impl CarRunner {
         camera.set_fov_y(config::CAMERA_FOV_DEG.to_radians());
         self.signs_fade = config::HUD_FADE_SECONDS;
         self.send_chaser(ctx);
+    }
+
+    /// The mouse this step ([`Pointer`]): where the cursor is, in drawable
+    /// pixels (the engine gives window points), whether it moved, and whether
+    /// the left button went down since the last step.
+    fn pointer(&mut self, ctx: &mut EngineCtx) -> Pointer {
+        let scale = f64::from(ctx.renderer().surface_scale());
+        let input = ctx.input();
+        let held = input.is_mouse_down(MouseButton::Left);
+        let at = input.cursor_position();
+        let pointer = Pointer {
+            at: at.map(|(x, y)| [(x * scale) as f32, (y * scale) as f32]),
+            moved: at != self.cursor_was,
+            clicked: held && !self.mouse_held,
+        };
+        (self.mouse_held, self.cursor_was) = (held, at);
+        pointer
+    }
+
+    /// The menu keys just pressed this step: Up, Down, and Space.
+    fn menu_keys(ctx: &EngineCtx) -> (bool, bool, bool) {
+        let input = ctx.input();
+        (
+            input.is_key_just_pressed(Key::Up),
+            input.is_key_just_pressed(Key::Down),
+            input.is_key_just_pressed(Key::Space),
+        )
+    }
+
+    /// Pause the run: the world stands still under the pause menu, RESUME
+    /// highlighted. The car goes quiet (its engine, its brakes, the siren),
+    /// and its tyres stop smoking and marking; the music and the freeway's
+    /// sound play on.
+    fn pause(&mut self, ctx: &mut EngineCtx) {
+        self.state = GameState::Paused;
+        self.pause_choice = PauseChoice::Resume;
+        let hush = Duration::from_secs_f32(config::PAUSE_HUSH);
+        if let Some(engine) = self.engine {
+            for layer in [engine.hum, engine.roar] {
+                ctx.audio().set_layer_volume(layer, Volume::SILENT, hush);
+            }
+        }
+        if let Some((layer, _)) = self.siren {
+            ctx.audio().set_layer_volume(layer, Volume::SILENT, hush);
+        }
+        self.roaring = false;
+        self.stop_screech(ctx);
+        self.set_tyre_rates(ctx, 0.0, 0.0);
+        self.rain_effects(ctx, 0.0);
+    }
+
+    /// One step paused: the pause menu's keys and the mouse ([`menu::step`]);
+    /// RESUME or Escape resumes the run, QUIT goes back to the main menu.
+    fn pause_step(&mut self, ctx: &mut EngineCtx, pointer: Pointer) {
+        if ctx.input().is_key_just_pressed(Key::Escape) {
+            self.resume(ctx);
+            return;
+        }
+        let rects = self.pause_menu_rects(&*ctx.renderer()).unwrap_or_default();
+        let (now, pressed) = menu::step(self.pause_choice, &rects, pointer, Self::menu_keys(ctx));
+        self.pause_choice = now;
+        match pressed {
+            Some(PauseChoice::Resume) => self.resume(ctx),
+            Some(PauseChoice::Quit) => self.back_to_the_menu(ctx),
+            None => {}
+        }
+    }
+
+    /// Resume the run where it was: the engine's hum and the siren come back
+    /// (and the roar, if Up is held, as it always comes).
+    fn resume(&mut self, ctx: &mut EngineCtx) {
+        self.state = GameState::Playing;
+        let back = Duration::from_secs_f32(config::PAUSE_HUSH);
+        if let Some(engine) = self.engine {
+            ctx.audio()
+                .set_layer_volume(engine.hum, config::ENGINE_HUM_VOLUME, back);
+        }
+        if let Some((layer, level)) = self.siren {
+            ctx.audio().set_layer_volume(layer, Volume(level), back);
+        }
+    }
+
+    /// QUIT from the pause menu: the run ends, its score not kept, and the
+    /// main menu comes up on a title of its own further along the road
+    /// ([`Self::title_start_ahead`]), as at launch but for the logos: its sign
+    /// up on black, the black lifting on the drone's view. The world streams
+    /// on to it, filled as the session opened, in steps the scene fills
+    /// without a gap, hidden under the black. The engine and the music stop,
+    /// and the freeway's sound comes back up on its own.
+    fn back_to_the_menu(&mut self, ctx: &mut EngineCtx) {
+        self.end_run(ctx);
+        self.clear_around_player(ctx);
+        self.ignite_wreck(ctx, None);
+        self.stop_engine(ctx);
+        ctx.audio().stop_looping();
+        if let Some(traffic) = self.traffic_layer {
+            let up = Duration::from_secs_f32(config::TITLE_REVEAL[1]);
+            ctx.audio()
+                .set_layer_volume(traffic, config::TITLE_TRAFFIC_VOLUME, up);
+        }
+
+        let start = self.title_start_ahead();
+        let lane = lanes::nearest_open(&self.road, start, 0.0);
+        let mut title = Title::new(start, lane);
+        title.clock = Title::reveal_at();
+        self.title = Some(title);
+        self.state = GameState::Ready;
+        self.car = CarState {
+            offset: Self::lane_x(lane),
+            ..CarState::default()
+        };
+        self.signs_fade = 0.0;
+        // On to it, a step at a time, each short of the stream's reach so the
+        // scene fills every slot it passes, with a car on every traffic lot.
+        let step = f64::from(ctx.scene().config().spawn_ahead) * 0.8;
+        while self.s < title.entry_s() {
+            self.s = (self.s + step).min(title.entry_s());
+            self.keep_title_view(ctx);
+            self.rebase(ctx);
+            self.stream_road(ctx, true);
+        }
+        self.clear_title_lane(ctx);
+        self.place_player(ctx);
+        self.drone_camera(ctx);
+    }
+
+    /// Where along the road a title quit back to begins its run: far enough
+    /// on that the far end of its drone's view is no further back than the
+    /// world is kept, past any ramp taken, and on past any interchange, so
+    /// that none stands in its view, by its drone, or where its car comes in.
+    fn title_start_ahead(&mut self) -> f64 {
+        let back = f64::from(config::DRONE_VIEW + config::DRONE_PASS);
+        let mut start = self.s + back - f64::from(config::DRONE_ROOM);
+        if let Some(taken) = self.road.taken() {
+            start = start.max(taken.s + taken.length + back);
+        }
+        let clear = 2.0 * f64::from(config::INTERCHANGE_OPEN);
+        let progress = ramp_progress(self.session_time);
+        loop {
+            self.road.extend_to(start + clear, progress);
+            let (from, to) = (start - back - clear, start + clear);
+            if self
+                .road
+                .crossing_near(0.5 * (from + to), 0.5 * (to - from))
+                .is_none()
+            {
+                return start;
+            }
+            start += f64::from(config::DRONE_ROOM);
+        }
     }
 
     /// How opaque the HUD's signs are: fading up as the run begins from the
@@ -5089,7 +5278,7 @@ impl CarRunner {
 
     /// The ambulance `car` has been passed close: it hands the player its
     /// spare life, if it still has it and the player holds none (one is all
-    /// the player can carry), and a heart rises over the car. Otherwise
+    /// the player can carry), and its round blue cross sign rises over the car. Otherwise
     /// nothing happens.
     fn pick_up_life(&mut self, ctx: &mut EngineCtx, car: Entity) {
         if self.lives > 0 {
@@ -6629,11 +6818,18 @@ impl Game for CarRunner {
     }
 
     fn update(&mut self, ctx: &mut EngineCtx, dt: f32) {
+        // The mouse, every step, so a click is seen as it goes down.
+        let pointer = self.pointer(ctx);
         // Opening on the title: the logos, then the drone's view with its
         // traffic going by, until the start key sends the car in; then the
         // car driving in, until the player has it.
         if self.state == GameState::Ready && self.title.is_some() {
-            self.title_step(ctx, dt);
+            self.title_step(ctx, dt, pointer);
+            return;
+        }
+        // Paused, nothing moves but the pause menu.
+        if self.state == GameState::Paused {
+            self.pause_step(ctx, pointer);
             return;
         }
         if self.state == GameState::Arriving {
@@ -6682,6 +6878,13 @@ impl Game for CarRunner {
             (dt / config::HUD_LIFE_OUT, 0.0)
         };
         self.life_sign += (toward - self.life_sign).clamp(-rate, rate);
+        // And the slippery road sign while it rains.
+        let (rate, toward) = if self.weather.rain() >= config::HUD_WET_AT {
+            (dt / config::HUD_WET_IN, 1.0)
+        } else {
+            (dt / config::HUD_WET_OUT, 0.0)
+        };
+        self.wet_sign += (toward - self.wet_sign).clamp(-rate, rate);
 
         // The near-miss bonuses over the car rise and fade on their own clock.
         self.age_bonuses(dt);
@@ -6715,6 +6918,16 @@ impl Game for CarRunner {
             if ctx.input().is_key_just_pressed(Key::Space) {
                 self.start_new_run(ctx);
             }
+            return;
+        }
+
+        // Escape, or the pause button clicked, pauses the run.
+        let on_pause = pointer.clicked
+            && self
+                .pause_button_rect(&*ctx.renderer())
+                .is_some_and(|rect| pointer.over(rect));
+        if ctx.input().is_key_just_pressed(Key::Escape) || on_pause {
+            self.pause(ctx);
             return;
         }
 
@@ -14705,7 +14918,7 @@ mod tests {
     }
 
     #[test]
-    fn the_title_takes_the_start_key_only_once_its_instructions_are_up() {
+    fn the_title_takes_the_start_key_only_once_its_main_menu_is_up() {
         let mut game = CarRunner::new()
             .with_time_of_day(TimeOfDay::Fixed(Phase::Night))
             .with_intro();
@@ -14733,7 +14946,7 @@ mod tests {
                 );
             }
         }
-        // Once the instructions are up, the start key sends the car in.
+        // Once the main menu is up, the start key (DRIVE) sends the car in.
         h.run(&mut game, 20);
         tap_start(&mut game, &mut h);
         assert_eq!(game.state, GameState::Arriving);
@@ -15012,5 +15225,215 @@ mod tests {
             h.audio().layer_volume(engine.roar),
             Some(config::ENGINE_ROAR_VOLUME)
         );
+    }
+
+    use stickshift_render_api::RenderDevice as _;
+
+    /// Tap `key` for one frame.
+    fn tap(game: &mut CarRunner, h: &mut Headless, key: Key) {
+        h.input_mut().press_key(key);
+        h.run(game, 1);
+        h.input_mut().release_key(key);
+    }
+
+    /// Click the mouse's left button at the middle of `rect` (drawable
+    /// pixels), for one frame.
+    fn click(game: &mut CarRunner, h: &mut Headless, rect: [f32; 4]) {
+        let scale = f64::from(h.renderer().surface_scale());
+        let (x, y) = (rect[0] + rect[2] * 0.5, rect[1] + rect[3] * 0.5);
+        h.input_mut()
+            .set_cursor_position(f64::from(x) / scale, f64::from(y) / scale);
+        h.input_mut().press_mouse(MouseButton::Left);
+        h.run(game, 1);
+        h.input_mut().release_mouse(MouseButton::Left);
+    }
+
+    #[test]
+    fn paused_the_world_stands_still_and_the_car_goes_quiet_until_it_resumes() {
+        let (mut game, mut h) = started();
+        h.run(&mut game, 120);
+        let engine = game.engine.expect("its engine");
+        tap(&mut game, &mut h, Key::Escape);
+        assert_eq!(game.state, GameState::Paused);
+        assert_eq!(game.pause_choice, PauseChoice::Resume);
+        assert_eq!(h.audio().layer_volume(engine.hum), Some(Volume::SILENT));
+        let (s, run, points) = (game.s, game.run_time, game.points);
+        let traffic = traffic_on(&h);
+        let day = game.day.seconds();
+        // Held Up and steering do nothing while paused.
+        h.input_mut().press_key(Key::Up);
+        h.input_mut().press_key(Key::Left);
+        h.run(&mut game, 180);
+        h.input_mut().release_key(Key::Up);
+        h.input_mut().release_key(Key::Left);
+        assert_eq!(game.state, GameState::Paused);
+        assert_eq!(
+            (game.s, game.run_time, game.points),
+            (s, run, points),
+            "it stands still"
+        );
+        assert_eq!(traffic_on(&h), traffic, "and so does the traffic");
+        assert_eq!(game.day.seconds(), day, "and the day");
+        assert_eq!(
+            h.audio().looping(),
+            game.sounds.as_ref().map(|s| s.music),
+            "the music plays on"
+        );
+        // Escape resumes it where it was, the engine's hum back.
+        tap(&mut game, &mut h, Key::Escape);
+        assert_eq!(game.state, GameState::Playing);
+        assert_eq!(
+            h.audio().layer_volume(engine.hum),
+            Some(config::ENGINE_HUM_VOLUME)
+        );
+        h.run(&mut game, 10);
+        assert!(game.s > s, "it drives on");
+        // The pause button pauses it too; RESUME resumes it.
+        let rect = game
+            .pause_button_rect(h.renderer())
+            .expect("the pause button");
+        click(&mut game, &mut h, rect);
+        assert_eq!(game.state, GameState::Paused);
+        tap(&mut game, &mut h, Key::Space);
+        assert_eq!(
+            game.state,
+            GameState::Playing,
+            "RESUME, highlighted, resumes"
+        );
+        // A click anywhere else does nothing.
+        click(&mut game, &mut h, [300.0, 300.0, 1.0, 1.0]);
+        assert_eq!(game.state, GameState::Playing);
+    }
+
+    #[test]
+    fn the_main_menus_drive_sends_the_car_in_and_driving_school_does_nothing() {
+        let (mut game, mut h) = on_the_title(7);
+        assert_eq!(game.title.map(|t| t.choice), Some(MainChoice::Drive));
+        tap(&mut game, &mut h, Key::Down);
+        assert_eq!(game.title.map(|t| t.choice), Some(MainChoice::School));
+        tap(&mut game, &mut h, Key::Space);
+        assert_eq!(
+            game.state,
+            GameState::Ready,
+            "DRIVING SCHOOL does nothing yet"
+        );
+        assert!(game.title.is_some_and(|t| t.drive_in.is_none()));
+        let [drive, school] = game.main_menu_rects(h.renderer()).expect("its buttons");
+        click(&mut game, &mut h, school);
+        assert_eq!(game.state, GameState::Ready, "nor clicked");
+        // The cursor over DRIVE highlights it; a click on it drives.
+        let scale = f64::from(h.renderer().surface_scale());
+        let at = |r: [f32; 4]| {
+            (
+                f64::from(r[0] + r[2] * 0.5) / scale,
+                f64::from(r[1] + r[3] * 0.5) / scale,
+            )
+        };
+        let (x, y) = at(drive);
+        h.input_mut().set_cursor_position(x, y);
+        h.run(&mut game, 1);
+        assert_eq!(game.title.map(|t| t.choice), Some(MainChoice::Drive));
+        click(&mut game, &mut h, drive);
+        assert_eq!(game.state, GameState::Arriving, "DRIVE drives");
+    }
+
+    #[test]
+    fn quit_ends_the_run_unscored_and_brings_the_main_menu_up_further_along_the_road() {
+        let (mut game, mut h) = start(CarRunner::new().with_chase(true));
+        h.run(&mut game, 60);
+        let (best, was) = (game.best_score(), game.s);
+        assert!(game.score() > 0);
+        assert!(
+            h.scene().world().query::<&Cop>().iter().count() > 0,
+            "a cop on its tail"
+        );
+        tap(&mut game, &mut h, Key::Escape);
+        assert_eq!(game.state, GameState::Paused);
+        tap(&mut game, &mut h, Key::Down);
+        assert_eq!(game.pause_choice, PauseChoice::Quit);
+        tap(&mut game, &mut h, Key::Space);
+        // The main menu, on a title of its own on along the road: its sign
+        // up on black, the black lifting; the car waiting back from its drone.
+        assert_eq!(game.state, GameState::Ready);
+        let title = game.title.expect("a title");
+        assert!(title.clock >= Title::reveal_at() && title.black() > 0.9);
+        assert!(
+            title.far_s() >= was - f64::from(config::DESPAWN_BEHIND),
+            "on along the road"
+        );
+        assert_eq!(game.s, title.entry_s());
+        assert!(game.car_hidden());
+        // The run gone, unscored: no score, no best from it, no cops.
+        assert_eq!((game.score(), game.best_score()), (0, best));
+        assert!(game.pursuit.is_none());
+        assert_eq!(
+            h.scene().world().query::<&Cop>().iter().count(),
+            0,
+            "the cops gone"
+        );
+        // Its sound: no engine, no music, the traffic up on its own.
+        assert!(game.engine.is_none());
+        assert_eq!(h.audio().looping(), None);
+        let traffic = game.traffic_layer.expect("the traffic");
+        assert_eq!(
+            h.audio().layer_volume(traffic),
+            Some(config::TITLE_TRAFFIC_VOLUME)
+        );
+        // Its world stands back to the far end of the drone's view, its car's
+        // lane open down it.
+        let interval = f64::from(h.scene().config().spawn_interval);
+        let back = h
+            .scene()
+            .world()
+            .query::<(&TransformComponent, &RoadTag)>()
+            .iter()
+            .map(|(_, (t, _))| game.road.plane(t.transform.position).y)
+            .fold(f64::MAX, f64::min);
+        assert!(
+            back <= title.far_s() + interval,
+            "{back} for {}",
+            title.far_s()
+        );
+        let open = title.far_s()..title.drone_s() + f64::from(config::DRONE_LANE_CLEAR) - 0.5;
+        assert!(traffic_on(&h)
+            .iter()
+            .all(|&(_, lane, s)| lane != title.lane || !open.contains(&s)));
+        // And DRIVE drives from it, a fresh run.
+        h.run(&mut game, (config::TITLE_REVEAL[1] / FIXED_DT) as u32 + 60);
+        tap(&mut game, &mut h, Key::Space);
+        assert_eq!(game.state, GameState::Arriving);
+        h.run(&mut game, 60);
+        assert_eq!(game.state, GameState::Playing);
+        assert!((game.s - title.start).abs() < 1e-9);
+        assert_eq!((game.points, game.distance), (0.0, 0.0));
+        assert_eq!(
+            h.audio().looping(),
+            game.sounds.as_ref().map(|s| s.music),
+            "the music again"
+        );
+    }
+
+    #[test]
+    fn a_title_quit_back_to_stands_clear_of_every_interchange() {
+        let (mut game, _h) = started();
+        let clear = 2.0 * f64::from(config::INTERCHANGE_OPEN);
+        let back = f64::from(config::DRONE_VIEW + config::DRONE_PASS);
+        game.road.extend_to(6000.0, 0.0);
+        let crossings: Vec<f64> = game.road.crossings().map(|c| c.s).take(4).collect();
+        assert!(!crossings.is_empty(), "interchanges to keep clear of");
+        let here = game.s;
+        for c in crossings {
+            for before in [600.0, 400.0, 250.0, 100.0, 0.0] {
+                game.s = c - before;
+                let start = game.title_start_ahead();
+                assert!(start >= game.s + back - f64::from(config::DRONE_ROOM) - 1e-9);
+                let (from, to) = (start - back - clear, start + clear);
+                assert!(
+                    game.road.crossings().all(|x| x.s < from || x.s > to),
+                    "{before} short of {c}: a title at {start} by an interchange",
+                );
+            }
+        }
+        game.s = here;
     }
 }

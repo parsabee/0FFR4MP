@@ -1529,17 +1529,25 @@ pub(crate) const HUD_DOUBLE_FRAME: SignFrame = SignFrame {
 /// and between those two: a square, each of them as tall as the plate.
 pub(crate) const HUD_DOUBLE_GAP: f32 = 8.0;
 
-/// The spare life's sign under the score plate: a blue motorist-services
-/// sign, the colour of the signs for a hospital or a rest area, its frame the
-/// "×2" sign's...
+/// The spare life's sign under the score plate: a round blue
+/// motorist-services sign, the colour of the signs for a hospital, its border
+/// the "×2" sign's...
 pub(crate) const HUD_BLUE: [f32; 4] = [0.0, 78.0 / 255.0, 152.0 / 255.0, 1.0];
-/// ...and its white heart's size, a share of its height.
-pub(crate) const HUD_LIFE_HEART: f32 = 0.52;
+/// ...and its white cross's size, a share of its side.
+pub(crate) const HUD_LIFE_CROSS: f32 = 0.44;
 /// How long the spare life's sign takes to come up, and to go once the life
 /// is spent, in seconds.
 pub(crate) const HUD_LIFE_IN: f32 = 0.2;
 /// See [`HUD_LIFE_IN`].
 pub(crate) const HUD_LIFE_OUT: f32 = 0.4;
+/// The slippery road sign, a yellow warning diamond in the square beside the
+/// pause button: up while it rains, once the rain is this heavy
+/// ([`crate::weather::WeatherClock::rain`])...
+pub(crate) const HUD_WET_AT: f32 = 0.15;
+/// ...coming up over this many seconds...
+pub(crate) const HUD_WET_IN: f32 = 0.4;
+/// ...and going over this many once it stops.
+pub(crate) const HUD_WET_OUT: f32 = 0.8;
 
 /// The "+100" sign over the car after a near miss: a white informational sign
 /// with well-rounded corners.
@@ -1799,13 +1807,60 @@ pub(crate) const HUD_FADE_SECONDS: f32 = 0.75;
 /// Opaque black, used for the title screen and the fade that dissolves it.
 pub(crate) const HUD_BLACK_COLOR: [f32; 4] = [0.0, 0.0, 0.0, 1.0];
 
+// The menus' buttons (the main menu's DRIVE and DRIVING SCHOOL, the pause
+// menu's RESUME and QUIT): white lettering on nothing, a soft shadow under it
+// to read over the scene, the one highlighted outlined in white over a faint
+// white wash. Only the menu's own sign (OFF-RAMP, PAUSED) is a green sign.
+
+/// A button's highlight's outline: rounded like the score's plate, its line
+/// a third of its corners' radius.
+pub(crate) const HUD_BUTTON_FRAME: SignFrame = SignFrame {
+    radius: 10.0,
+    inset: 3.0,
+    stroke: 2.5,
+};
+/// A button's lettering size, in points...
+pub(crate) const HUD_BUTTON_PT: f32 = 20.0;
+/// ...and the main menu's DRIVE's, the larger, the one it is all for.
+pub(crate) const HUD_BUTTON_MAIN_PT: f32 = 30.0;
+/// Space inside a button's border around its lettering: `[across, down]`.
+pub(crate) const HUD_BUTTON_PAD: [f32; 2] = [28.0, 14.0];
+/// Gap between buttons stacked one over another.
+pub(crate) const HUD_BUTTON_GAP: f32 = 12.0;
+/// The highlighted button's wash, inside its white outline.
+pub(crate) const HUD_BUTTON_WASH: [f32; 4] = [1.0, 1.0, 1.0, 0.14];
+/// A button not highlighted: its lettering white, a little faded.
+pub(crate) const HUD_BUTTON_DIM: [f32; 4] = [1.0, 1.0, 1.0, 0.72];
+/// The shadow under every button's lettering: dark, soft, so it reads over
+/// the bright sky and road.
+pub(crate) const HUD_BUTTON_SHADOW: [f32; 4] = [0.0, 0.0, 0.0, 0.55];
+/// The main menu's buttons stand this far up from the foot of the safe area.
+pub(crate) const HUD_MENU_BOTTOM: f32 = 36.0;
+/// Letter-spacing of a button's lettering.
+pub(crate) const HUD_TRACK_BUTTON: f32 = 0.14;
+/// The pause button: a stop sign, a red octagon, white bordered...
+pub(crate) const HUD_STOP_RED: [f32; 4] = [193.0 / 255.0, 39.0 / 255.0, 45.0 / 255.0, 1.0];
+/// ...its white STOP as wide as this share of its side.
+pub(crate) const HUD_STOP_WORD: f32 = 0.66;
+/// Letter-spacing of its STOP.
+pub(crate) const HUD_TRACK_STOP: f32 = 0.02;
+/// Seconds the car's sound (its engine, the siren) takes to go quiet as the
+/// game pauses, and to come back as it resumes.
+pub(crate) const PAUSE_HUSH: f32 = 0.15;
+/// The pause menu: a green guide sign reading PAUSED, as wide as the game-over
+/// board, its lettering this size, in points, with this much sign over and
+/// under it...
+pub(crate) const HUD_PAUSED_PT: f32 = 48.0;
+/// See [`HUD_PAUSED_PT`].
+pub(crate) const HUD_PAUSED_PAD: f32 = 22.0;
+
 // ---------------------------------------------------------------------------
 // The title (see `title.rs`)
 // ---------------------------------------------------------------------------
 //
 // Seconds, one stage after another from launch: black; the engine's logo up,
 // held and away; black again; the game's sign up and held; the black lifting
-// on the drone's view; the instructions up. About six seconds in all.
+// on the drone's view; the main menu up. About six seconds in all.
 
 /// Black before the engine's logo comes up.
 pub(crate) const TITLE_LEAD: f32 = 0.4;
@@ -1817,12 +1872,12 @@ pub(crate) const TITLE_BETWEEN: f32 = 0.3;
 pub(crate) const TITLE_LOGO_IN: f32 = 0.7;
 /// The sign held on black, then the black lifting on the drone's view.
 pub(crate) const TITLE_REVEAL: [f32; 2] = [0.2, 1.4];
-/// The instructions: after the view is clear, fading up. The start key
+/// The main menu: after the view is clear, fading up. The start key
 /// counts from when they begin to.
 pub(crate) const TITLE_PROMPT: [f32; 2] = [0.2, 0.5];
 /// From the start key to the player having the car.
 pub(crate) const TITLE_DRIVE_IN: f32 = 1.0;
-/// The sign and the instructions fading away as the car comes in.
+/// The sign and the main menu fading away as the car comes in.
 pub(crate) const TITLE_OUT: f32 = 0.3;
 /// The engine's logo, as wide as this share of the safe area's shorter side
 /// (about two fifths of a desktop window's width, three quarters of an
@@ -1837,12 +1892,6 @@ pub(crate) const ENGINE_LOGO_ASSET: &str = "engine_logo.gltf";
 /// prompt under it stands this share of the safe area down: high, over the
 /// sky, clear of the road coming at the drone.
 pub(crate) const TITLE_STACK_AT: f32 = 0.3;
-/// Over the drone's view, the start prompt and the steering hint each stand
-/// on a dark band, so they read over the scene, this much wider than them
-/// each side and over and under them, in points...
-pub(crate) const TITLE_SCRIM_PAD: [f32; 2] = [14.0, 8.0];
-/// ...in this colour: the HUD's ink, mostly opaque.
-pub(crate) const TITLE_SCRIM: [f32; 4] = [17.0 / 255.0, 19.0 / 255.0, 17.0 / 255.0, 0.6];
 
 /// The drone: how far out from the right guardrail it hovers.
 pub(crate) const DRONE_OUT: f32 = 2.0;
