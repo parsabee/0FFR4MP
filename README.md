@@ -42,6 +42,7 @@ cargo run -p offramp -- --road-rage         # begin every run with the rival on 
 cargo run -p offramp -- --extra-life        # begin every run holding a spare life
 cargo run -p offramp -- --ambulance-every 30 # an ambulance every 30 s instead of 5 minutes
 cargo run -p offramp -- --rival-every 30    # the rival every 30 s or so (default 120)
+cargo run -p offramp -- --best 60000        # preview the showroom as if 60,000 were your best (saves nothing)
 cargo run -p offramp -- --record            # record the run to recordings/offramp-<time>.mp4 (720p)
 cargo run -p offramp -- --diagnostics       # capture diagnostics from launch (or Graphics ▸ ⌃⌘D any time)
 cargo run -p offramp -- --device iphone-15-pro  # in an iPhone 15 Pro's window (--landscape on its side)
@@ -160,7 +161,7 @@ sounds, `font.bin` and its licence `font-OFL.txt`, and the engine's logo, `engin
 | `Down` | Brake, for up to 0.3 s: any longer and the camera runs into the car; in a menu, the button below (on a wheel, the item below) |
 | `Space` | Press the highlighted button (on the main menu, DRIVE starts the run); replay after a crash |
 | `Escape` | Pause the run, and resume it; in the showroom, go back to the main menu |
-| Mouse | Click a menu's button, or the pause button (top right); drag a wheel round, or tap an item on it; in the showroom, the paint arrows or the U-turn sign (top right) |
+| Mouse | Click a menu's button, or the pause button (top right); drag a wheel round, or tap an item on it; in the showroom, the U-turn sign (top right) |
 | `Cmd-Q` | Quit (as does the window's close button) |
 
 The car drives forward by itself, speeding up as the run goes on, and the arrow keys
@@ -352,17 +353,35 @@ three-lane road further along, picked at random each time (each lane its own, no
 interchange near), with no traffic on it at all. The camera comes down to the road there
 still looking up, the buildings rising round it, and looks down at your car: in the
 middle lane, floating a hair over the road, turning slowly, the camera in front of it
-looking back down the road. About two and a half seconds from the key to the car.
+looking back down the road. About two and a half seconds from the key to the car. As the
+camera comes down, the showroom's music comes in: the driving theme, its melody and its
+chords, played as arcade smooth jazz (a square-wave lead softened into a soprano sax, an FM
+electric piano, a sliding bass, a soft drum machine, vibraphone fills). Under it, softly,
+your car's engine idles. Both fade away as the camera rises on the way back.
 
-Over it, a green UNLOCKABLES sign, and at the foot, where the main menu's wheel stands, a
-wheel of the types of car (SPORTS CARS, MUSCLE CARS, CROSSOVERS), turned as the main
-menu's is, with arrows either side of its band: `Left` and `Right` (or the arrows,
-clicked) go through the paints of the type shown, dimmed while it has only the one. The
-car shown is the car you drive; there is nothing to confirm. Your car is a muscle car, for
-now the only one, in its own paint. None of the sports cars or crossovers can be driven
-yet: turned to, each stands in the car's place blacked out, a flat black silhouette of its
-shape (a sports coupé, an SUV) turning on the road, and the car you drive stays the
-muscle car. In the top-right corner, where the pause button stands while driving, a white U-turn
+In the top-left corner, where the score stands while driving, a green UNLOCKABLES sign, and
+at the foot, where the main menu's wheel stands, a wheel of your car's paints, turned as the
+main menu's is: each a ribbon in its bodywork's colour with one stripe along it in its
+stripes'. The paint shown is the paint you drive; there is nothing to confirm. Your car
+starts in its own, yellow with a black stripe; your best score of any run unlocks the rest:
+
+| Paint | Unlocked by a best of | Its hint |
+| --- | --- | --- |
+| Yellow, a black stripe | (to begin with) | |
+| White, a black stripe | 20,000 | 20K |
+| Blue, a white stripe | 40,000 | 40K |
+| Red, a white stripe | 60,000 | 60K |
+| Green, a white stripe | 80,000 | 80K |
+| `...` | 100,000 | |
+
+A paint not unlocked yet stands in the car's place blacked out, a flat black silhouette
+turning on the road, and the word hinting how to unlock it on a yellow sign under the
+UNLOCKABLES sign, where the spare life's sign stands while driving; the car you drive stays
+as it was. The last is hidden: no ribbon but `...` on the wheel, and no hint, until it is
+unlocked. It is the rival's, black with a yellow stripe. Your best and the paint
+you drive are kept from one launch to the next, in `~/Library/Application
+Support/Offramp/save.txt` (`--best SCORE` previews the paints as if SCORE were your best,
+and keeps nothing). In the top-right corner, where the pause button stands while driving, a white U-turn
 sign: click it, or press `Escape`, and the same move plays the other way, up into the
 sky and down to the main menu on a freeway further on with its traffic and its sound
 back, UNLOCKABLES still highlighted.
@@ -719,10 +738,11 @@ One line per module in [`src/`](src), and what it owns:
 | [`lighting.rs`](src/lighting.rs) | The night lights a frame adds: the player's headlight beams, a chasing cop's flashing roof bar, the streetlights and every traffic car's beam, in priority order, fading in far ahead and inside the renderer's light budget. |
 | [`render.rs`](src/render.rs) | The render pass: pushes the time of day's sun and sky and adds the night lights, gathers this frame's transforms from the ECS world, and records the draws grouped by pipeline and texture, with glowing parts emissive after dark. Allocates no GPU resources. |
 | [`title.rs`](src/title.rs) | The title a session opens on: when each part of it is up (the engine's logo, the game's sign, the black lifting on the drone's view, the main menu), the drone's sway, and the drive-in, from the start key to the player having the car (the car's way up the road, slowing evenly to the run's speed; the camera going over from the drone to the chase; its lens widening). Pure timing and motion; `game.rs` keeps the drone's world and traffic going and points the camera, `hud.rs` draws it. |
-| [`wheel.rs`](src/wheel.rs) | A menu as a wheel (the main menu, the showroom's types of car): its items round a drum turning through a band, the ones either side smaller and fainter, going round past the last to the first; turned an item at a time by the keys, dragged round by the mouse and settling on the nearest, a tap on an item above or below turning it into the band and one on the band pressing it; easing from item to item. Pure; `hud.rs` draws it, `game.rs` feeds it the input. |
-| [`showroom.rs`](src/showroom.rs) | UNLOCKABLES' showroom: the move there and back (looking up from the drone, rising into the sky, the world moving on at the top, coming down still looking up and looking down at the car; the turn between the two ways it looks, made up in the sky), how opaque the main menu and the showroom's signs are, and how the car floats and turns. Pure timing and motion; `game.rs` moves the world and points the camera, `hud.rs` draws the signs. |
+| [`wheel.rs`](src/wheel.rs) | A menu as a wheel (the main menu, the showroom's paints): its items round a drum turning through a band, the ones either side smaller and fainter, going round past the last to the first; turned an item at a time by the keys, dragged round by the mouse and settling on the nearest, a tap on an item above or below turning it into the band and one on the band pressing it; easing from item to item. Pure; `hud.rs` draws it, `game.rs` feeds it the input. |
+| [`showroom.rs`](src/showroom.rs) | UNLOCKABLES' showroom: the move there and back (looking up from the drone, rising into the sky, the world moving on at the top, coming down still looking up and looking down at the car; the turn between the two ways it looks, made up in the sky), how opaque the main menu and the showroom's signs are, and how the car floats and turns; which paints a best score unlocks, their names and hints. Pure; `game.rs` moves the world and points the camera, `hud.rs` draws the signs. |
+| [`save.rs`](src/save.rs) | The save: the best score of any run and the paint driven, kept from one launch to the next in a small text file in the user's application support folder; a missing or unreadable one is a fresh save. |
 | [`menu.rs`](src/menu.rs) | The menus' choices (the main menu's DRIVE, DRIVING SCHOOL and UNLOCKABLES, the pause menu's RESUME and QUIT) and a menu's input for a step: `Up`/`Down` move the highlight, the cursor highlights what it moves over, `Space` or a click presses. Pure; `game.rs` reads the input and does what was pressed, `hud.rs` draws them. |
-| [`hud.rs`](src/hud.rs) | The on-screen HUD, laid out as freeway signs: loads the SDF font atlas and the engine's logo and draws the title (the engine's logo, the game's sign and the main menu's buttons, each fading as the title has it), the main menu's and the showroom's wheels, the showroom's signs (UNLOCKABLES, the paint arrows and the U-turn sign), the pause button and the pause menu, the score plate and the spare life's and "×2" signs beside it, the POLICE PURSUIT and ROAD RAGE signs, the game-over plaque and board, their night glow, and the screen washes through the engine's 2D overlay seam. Allocation-free, letter-spaced text via `StackStr` + `FontAtlas::layout`. |
+| [`hud.rs`](src/hud.rs) | The on-screen HUD, laid out as freeway signs: loads the SDF font atlas and the engine's logo and draws the title (the engine's logo, the game's sign and the main menu's buttons, each fading as the title has it), the main menu's and the showroom's wheels, the showroom's signs (UNLOCKABLES, the hint to a locked paint and the U-turn sign), the pause button and the pause menu, the score plate and the spare life's and "×2" signs beside it, the POLICE PURSUIT and ROAD RAGE signs, the game-over plaque and board, their night glow, and the screen washes through the engine's 2D overlay seam. Allocation-free, letter-spaced text via `StackStr` + `FontAtlas::layout`. |
 | [`signs.rs`](src/signs.rs) | The sign kit the HUD is built from: rounded plates (nine-sliced), key-cap outlines, arrows, the multiplication sign, the spare life's cross, and the pictures (a warning diamond, a stop sign's octagon and more) as signed-distance fields generated at startup, and the glow atlas for their night glow. |
 
 ## Asset bakers (`examples/`)
@@ -791,6 +811,7 @@ font's full licence text is committed alongside it as `assets/font-OFL.txt`.
 | `asphalt_src.jpg` (baked into `road.gltf` and `road_wear.gltf`) | **Poly Haven** [`asphalt_02`](https://polyhaven.com/a/asphalt_02) diffuse | CC0 1.0 — public domain, no attribution required |
 | `font.ttf` (baked into `font.bin`) | **Overpass** ExtraBold, © 2021 The Overpass Project Authors ([RedHatOfficial/Overpass](https://github.com/RedHatOfficial/Overpass)) | SIL Open Font License 1.1 — see `assets/font-OFL.txt` |
 | `runner_loop.wav` (music) | Generated for this project with **Claude** (Anthropic) | CC0 1.0 — public domain, no attribution required |
+| `showroom_jazz.wav` (the showroom's music) | Generated for this project with **Claude** (Anthropic): `runner_loop.wav`'s melody and chords arranged as smooth jazz and synthesised note by note (no samples) | CC0 1.0 — public domain, no attribution required |
 | `traffic_ambience.wav` | "standing on overpass above highway traffic (seamless)" by **msx2plus** ([Freesound 678350](https://freesound.org/s/678350/)) | CC0 1.0 — public domain, no attribution required |
 | `engine_hum.wav` | "S008_Engine_Medium_Rev_Mono" by **Pól** ([Freesound 385931](https://freesound.org/s/385931/)) | CC0 1.0 — public domain, no attribution required |
 | `engine_roar.wav` | "S007_Engine_High_Rev_Mono" by **Pól** ([Freesound 385932](https://freesound.org/s/385932/)) | CC0 1.0 — public domain, no attribution required |
@@ -811,8 +832,8 @@ The credits above are given as courtesy; the CC0 assets impose no attribution
 requirement. Only the OFL font ships with a licence file, because only the OFL
 requires one.
 
-The music, `runner_loop.wav`, is original to this project: it was generated with
-Claude at the project author's direction, contains no third-party samples, and is
+The music, `runner_loop.wav` and `showroom_jazz.wav`, is original to this project: it was
+generated with Claude at the project author's direction, contains no third-party samples, and is
 dedicated to the public domain under
 [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/) — to the extent any
 copyright exists in it, it is waived.

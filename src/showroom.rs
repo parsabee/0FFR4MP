@@ -1,9 +1,11 @@
 // Copyright (c) 2026 NoSlopWorks. All rights reserved.
 
 //! **Unlockables**: the showroom the main menu's UNLOCKABLES goes to, where
-//! the types of car to drive are shown and picked: sports cars (so far only
-//! the one, in its own paint), and muscle cars and crossovers, none of which
-//! can be driven yet, each shown blacked out.
+//! the paints the car comes in are shown and picked ([`CAR_PAINTS`]): its
+//! own, yellow with black stripes, to begin with, and the rest unlocked by
+//! the best score of any run, each shown blacked out until then, a hint to
+//! unlocking it hung under the sign; the last of them, the rival's, its name
+//! hidden too.
 //!
 //! From the drone's view the camera looks up into the sky and rises into it.
 //! At the top of its rise, out of its sight, the world moves on under it to a
@@ -14,11 +16,10 @@
 //! back down the road at it as the drone looks back down the road at the
 //! traffic. Up in the sky, where nothing on the ground is in its view, it
 //! turns from the drone's way to the showroom's. The showroom's signs come up
-//! over it: UNLOCKABLES, and at the foot a wheel of the types of car
-//! ([`crate::wheel`]), the one shown in its band, with arrows either side of
-//! it for its paints, Left and Right; and in the top-right corner, where the
-//! pause button stands while driving, a U-turn sign for going back. The car
-//! shown, if it can be driven, is the car driven. About two and a half
+//! over it: UNLOCKABLES, and at the foot a wheel of the paints
+//! ([`crate::wheel`]), the one shown in its band; and in the top-right
+//! corner, where the pause button stands while driving, a U-turn sign for
+//! going back. The paint shown, if it is unlocked, is the paint driven. About two and a half
 //! seconds from the key to the car ([`SHOWROOM_IN`]).
 //!
 //! The U-turn sign, or Escape, plays it the other way: the camera looks up and
@@ -33,9 +34,8 @@
 //! camera; [`crate::hud`] draws the signs.
 
 use crate::config::{
-    ShowroomCar, SHOWROOM_BOB, SHOWROOM_CARS, SHOWROOM_FACING, SHOWROOM_FADE, SHOWROOM_FALL,
-    SHOWROOM_HOVER, SHOWROOM_IN, SHOWROOM_LOOK_DOWN, SHOWROOM_LOOK_UP, SHOWROOM_RISE,
-    SHOWROOM_SPIN,
+    CAR_PAINTS, SHOWROOM_BOB, SHOWROOM_FACING, SHOWROOM_FADE, SHOWROOM_FALL, SHOWROOM_HOVER,
+    SHOWROOM_IN, SHOWROOM_LOOK_DOWN, SHOWROOM_LOOK_UP, SHOWROOM_RISE, SHOWROOM_SPIN,
 };
 use crate::title::{rise, Title};
 use crate::wheel::Wheel;
@@ -65,10 +65,11 @@ pub(crate) struct Showroom {
     pub(crate) aspect: f32,
     /// Seconds since the world moved on to the showroom: the car's own clock.
     pub(crate) clock: f32,
-    /// The car shown, in its paint: the one driven, if it can be.
-    pub(crate) shown: Pick,
-    /// The wheel of the types of car ([`crate::wheel`]), the one shown in
-    /// its band.
+    /// The paint shown, by its row of [`CAR_PAINTS`]: the one driven, if it
+    /// is unlocked.
+    pub(crate) shown: usize,
+    /// The wheel of the paints ([`crate::wheel`]), the one shown in its
+    /// band.
     pub(crate) wheel: Wheel,
     /// The main menu BACK goes back to, once it has been pressed: further on
     /// along the road, its drone's view and its traffic.
@@ -77,9 +78,9 @@ pub(crate) struct Showroom {
 
 impl Showroom {
     /// The showroom, the car to stand `s` along the road, the camera to turn
-    /// from looking the drone's way to the showroom's (`headings`), the car
+    /// from looking the drone's way to the showroom's (`headings`), the paint
     /// `shown` shown.
-    pub(crate) fn new(s: f64, headings: [f64; 2], shown: Pick) -> Self {
+    pub(crate) fn new(s: f64, headings: [f64; 2], shown: usize) -> Self {
         Self {
             going: 0.0,
             leaving: None,
@@ -89,7 +90,7 @@ impl Showroom {
             aspect: 16.0 / 9.0,
             clock: 0.0,
             shown,
-            wheel: Wheel::new(SHOWROOM_CARS.len(), shown.car),
+            wheel: Wheel::new(CAR_PAINTS.len(), shown),
             next: None,
         }
     }
@@ -211,61 +212,31 @@ impl Showroom {
     }
 }
 
-/// A car to drive in a paint of its own: which type of [`SHOWROOM_CARS`],
-/// and which of its paints. To begin with, the first type that can be
-/// driven (the muscle car), in its own paint.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct Pick {
-    /// The type of car.
-    pub(crate) car: usize,
-    /// Its paint.
-    pub(crate) paint: usize,
+/// Whether the paint `paint` (its row of [`CAR_PAINTS`]) is unlocked by a
+/// best score of `best`.
+pub(crate) fn unlocked(paint: usize, best: u64) -> bool {
+    CAR_PAINTS
+        .get(paint)
+        .is_some_and(|paint| best >= paint.unlock_at)
 }
 
-impl Default for Pick {
-    fn default() -> Self {
-        let car = SHOWROOM_CARS
-            .iter()
-            .position(|car| car.locked.is_none())
-            .unwrap_or(0);
-        Self { car, paint: 0 }
-    }
+/// Whether the paint `paint` is hidden, with a best score of `best`: a
+/// hidden one, still locked, stands on the wheel as
+/// [`HIDDEN_PAINT`](crate::config::HIDDEN_PAINT), not as
+/// its ribbon.
+pub(crate) fn hidden(paint: usize, best: u64) -> bool {
+    CAR_PAINTS
+        .get(paint)
+        .is_some_and(|row| row.hidden && !unlocked(paint, best))
 }
 
-impl Pick {
-    /// The type of car's row in [`SHOWROOM_CARS`].
-    fn row(self) -> Option<&'static ShowroomCar> {
-        SHOWROOM_CARS.get(self.car)
-    }
-
-    /// How many paints the type comes in.
-    pub(crate) fn paints(self) -> usize {
-        self.row().map_or(1, |car| car.paints.max(1))
-    }
-
-    /// Whether none of the type can be driven yet.
-    pub(crate) fn locked(self) -> bool {
-        self.row().is_some_and(|car| car.locked.is_some())
-    }
-
-    /// The type `car` in its first paint, or this pick if it is that type.
-    pub(crate) fn to(self, car: usize) -> Self {
-        if car == self.car {
-            self
-        } else {
-            Self { car, paint: 0 }
-        }
-    }
-
-    /// The same type `step` paints on (back if negative), round from the
-    /// last to the first.
-    pub(crate) fn repainted(self, step: isize) -> Self {
-        let paint = (self.paint as isize + step).rem_euclid(self.paints() as isize);
-        Self {
-            paint: paint as usize,
-            ..self
-        }
-    }
+/// While the paint `paint` is locked, with a best score of `best`, the word
+/// hinting how to unlock it: none for a hidden one.
+pub(crate) fn hint(paint: usize, best: u64) -> Option<&'static str> {
+    CAR_PAINTS
+        .get(paint)
+        .filter(|row| !row.hidden && !unlocked(paint, best))
+        .map(|row| row.hint)
 }
 
 #[cfg(test)]
@@ -278,7 +249,7 @@ mod tests {
     fn at(going: f32) -> Showroom {
         Showroom {
             going,
-            ..Showroom::new(0.0, [0.0; 2], Pick::default())
+            ..Showroom::new(0.0, [0.0; 2], 0)
         }
     }
 
@@ -321,7 +292,7 @@ mod tests {
 
     #[test]
     fn the_world_moves_on_at_the_top_both_ways_and_back_plays_it_backwards() {
-        let mut show = Showroom::new(0.0, [0.0; 2], Pick::default());
+        let mut show = Showroom::new(0.0, [0.0; 2], 0);
         let mut swaps = 0;
         while !show.ready() {
             show.advance(DT);
@@ -381,24 +352,49 @@ mod tests {
         }
         assert!(least > 0.05 && most < 0.2, "a hair over: {least}..{most}");
         assert!(turn > std::f32::consts::TAU, "once round in 20 s: {turn}");
-        // To begin with, the muscle car, the one that can be driven, in its
-        // own paint; another type in its first; and through their paints: so
-        // far only the one each.
-        let muscle = Pick::default();
-        assert_eq!(muscle, Pick { car: 1, paint: 0 });
-        assert_eq!(muscle.to(0), Pick { car: 0, paint: 0 });
-        assert_eq!(muscle.to(1), muscle);
+    }
+
+    #[test]
+    fn each_paint_unlocks_at_its_best_score_and_the_last_is_the_rivals_hidden_till_then() {
+        // Its own to begin with; then one each 20,000.
+        let names: Vec<&str> = CAR_PAINTS.iter().map(|p| p.name).collect();
         assert_eq!(
-            (muscle.repainted(1), muscle.repainted(-1)),
-            (muscle, muscle)
+            names,
+            [
+                "YELLOW/BLACK",
+                "WHITE/BLACK",
+                "BLUE/WHITE",
+                "RED/WHITE",
+                "GREEN/WHITE",
+                "RIVAL"
+            ]
         );
-        // The sports cars and the crossovers stand in blacked out, each a
-        // shape of its own.
-        assert!(!muscle.locked() && muscle.to(0).locked() && muscle.to(2).locked());
-        let stand_ins: Vec<_> = SHOWROOM_CARS.iter().map(|car| car.locked).collect();
-        assert_eq!(stand_ins, [Some("sports_car2.glb"), None, Some("suv.glb")]);
-        let names: Vec<&str> = SHOWROOM_CARS.iter().map(|car| car.name).collect();
-        assert_eq!(names, ["SPORTS CARS", "MUSCLE CARS", "CROSSOVERS"]);
+        let at: Vec<u64> = CAR_PAINTS.iter().map(|p| p.unlock_at).collect();
+        assert_eq!(at, [0, 20_000, 40_000, 60_000, 80_000, 100_000]);
+        for (paint, row) in CAR_PAINTS.iter().enumerate() {
+            assert!(unlocked(paint, row.unlock_at), "{}", row.name);
+            if row.unlock_at > 0 {
+                assert!(!unlocked(paint, row.unlock_at - 1), "{}", row.name);
+                // While locked, a hint of one word; but the hidden one, none.
+                match hint(paint, row.unlock_at - 1) {
+                    Some(word) => assert!(!word.is_empty() && !word.contains(' '), "{word:?}"),
+                    None => assert!(row.hidden, "{}", row.name),
+                }
+            }
+            assert_eq!(hint(paint, row.unlock_at), None);
+        }
+        assert!(unlocked(0, 0) && !unlocked(1, 19_999) && unlocked(1, 20_000));
+        assert_eq!(hint(1, 0), Some("20K"));
+        // The last, the rival's (black, a yellow stripe), hidden until it is
+        // unlocked, with no hint.
+        let rival = CAR_PAINTS.len() - 1;
+        assert!(hidden(rival, 99_999) && !hidden(rival, 100_000));
+        assert_eq!(hint(rival, 0), None, "no hint");
+        assert_eq!(CAR_PAINTS[rival].swatch(), ([31, 31, 31], [218, 167, 0]));
+        assert!((0..rival).all(|paint| !hidden(paint, 0)), "the rest show");
+        // The car's own: yellow, black stripes.
+        assert_eq!(CAR_PAINTS[0].swatch(), crate::config::CAR_OWN_COLOURS);
+        assert!(!unlocked(CAR_PAINTS.len(), u64::MAX), "no such paint");
     }
 
     #[test]

@@ -73,6 +73,8 @@ mod rival;
 mod rng;
 #[path = "../src/road.rs"]
 mod road;
+#[path = "../src/save.rs"]
+mod save;
 #[path = "../src/scenery.rs"]
 mod scenery;
 #[path = "../src/showroom.rs"]

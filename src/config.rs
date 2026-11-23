@@ -1203,6 +1203,11 @@ pub(crate) const ROAD_WEAR_ASSET: &str = "road_wear.gltf";
 /// looped seamlessly for the whole session once a run starts.
 pub(crate) const MUSIC_ASSET: &str = "runner_loop.wav";
 
+/// The committed showroom music: the driving theme ([`MUSIC_ASSET`], its
+/// melody and its changes, in A minor) played as arcade smooth jazz, a 40 s
+/// 16-bit stereo PCM WAV, looped seamlessly while the showroom is shown.
+pub(crate) const SHOWROOM_MUSIC_ASSET: &str = "showroom_jazz.wav";
+
 /// The committed traffic ambience: a busy freeway heard from beside it, looped
 /// under the music for the whole session once a run starts.
 pub(crate) const TRAFFIC_ASSET: &str = "traffic_ambience.wav";
@@ -1890,21 +1895,31 @@ pub(crate) const PAUSE_HUSH: f32 = 0.15;
 pub(crate) const HUD_PAUSED_PT: f32 = 48.0;
 /// See [`HUD_PAUSED_PT`].
 pub(crate) const HUD_PAUSED_PAD: f32 = 22.0;
-/// The showroom (UNLOCKABLES): high on the screen, a green sign reading
-/// UNLOCKABLES as the PAUSED sign does, its top this far under the top of the
-/// safe area...
-pub(crate) const HUD_SHOWROOM_TOP: f32 = 30.0;
-/// ...and at the foot, where the main menu's buttons stand, a stack of the
-/// types of car, each a menu's button, its lettering this size, in points,
-/// the one shown highlighted...
-pub(crate) const HUD_CAR_TYPE_PT: f32 = 24.0;
-/// ...and either side of that one, arrows for going through its paints, this
-/// big, in points, this far from it...
-pub(crate) const HUD_BROWSE_PT: f32 = 30.0;
-/// See [`HUD_BROWSE_PT`].
-pub(crate) const HUD_BROWSE_GAP: f32 = 12.0;
-/// ...faded to this while there is only the one paint.
-pub(crate) const HUD_BROWSE_DIM: f32 = 0.4;
+/// The showroom (UNLOCKABLES): in the top-left corner, where the score's
+/// plate stands while driving and as tall, a green sign reading UNLOCKABLES,
+/// its lettering this size, in points (smaller, if it must be, to stand
+/// clear of the U-turn sign)...
+pub(crate) const HUD_SHOWROOM_PT: f32 = 30.0;
+/// ...under it, where the spare life's sign and the "×2" stand and as tall,
+/// while the paint shown is locked, a yellow plate with the hint to
+/// unlocking it on it in black, this size, in points, with this much room
+/// either side of it...
+pub(crate) const HUD_PAINT_HINT_PT: f32 = 30.0;
+/// See [`HUD_PAINT_HINT_PT`].
+pub(crate) const HUD_PAINT_HINT_PAD: f32 = 10.0;
+/// ...and at the foot, where the main menu's buttons stand, a wheel of the
+/// car's paints, as tall as a menu's button lettered this size, in points,
+/// the one shown highlighted. Each paint is a ribbon in its bodywork's
+/// colour with one stripe along it in its stripes': as tall as this share of
+/// the band, and this many times as long as tall, its stripe this share of
+/// it; a hidden one, still locked, its name ([`HIDDEN_PAINT`]).
+pub(crate) const HUD_PAINT_PT: f32 = 24.0;
+/// See [`HUD_PAINT_PT`].
+pub(crate) const HUD_RIBBON_HIGH: f32 = 0.5;
+/// See [`HUD_PAINT_PT`].
+pub(crate) const HUD_RIBBON_LONG: f32 = 4.2;
+/// See [`HUD_PAINT_PT`].
+pub(crate) const HUD_RIBBON_STRIPE: f32 = 0.3;
 /// Its U-turn sign, for going back, stands where the pause button does while
 /// driving; its arrow fills this share of the sign inside its border.
 pub(crate) const HUD_U_TURN: f32 = 0.92;
@@ -2049,42 +2064,95 @@ pub(crate) const SHOWROOM_CLEAR: f32 = 120.0;
 /// The main menu fading away as the camera begins to look up, and the
 /// showroom's signs fading up as it looks down at the car, over this long.
 pub(crate) const SHOWROOM_FADE: f32 = 0.3;
-/// A type of car in the showroom.
+/// A paint for the player's car, in the showroom: its bodywork's colour and
+/// its stripes', each filling its cell of the car's colour atlas
+/// ([`CAR_PAINT_CELLS`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct ShowroomCar {
-    /// Its name, on its row of the showroom's stack.
+pub(crate) struct CarPaint {
+    /// Its name, on its row of the showroom's wheel.
     pub(crate) name: &'static str,
-    /// While none of its cars can be driven yet, the model whose shape
-    /// stands in for it, blacked out.
-    pub(crate) locked: Option<&'static str>,
-    /// How many paints it comes in.
-    pub(crate) paints: usize,
+    /// Its bodywork's colour and its stripes', sRGB; `None` for the car's own.
+    pub(crate) colours: Option<([u8; 3], [u8; 3])>,
+    /// The best score that unlocks it, in a run of any session.
+    pub(crate) unlock_at: u64,
+    /// While it is locked, the word hinting how to unlock it (none for a
+    /// hidden one).
+    pub(crate) hint: &'static str,
+    /// Whether, while it is locked, it is hidden: its ribbon not shown, but
+    /// [`HIDDEN_PAINT`] in its place, and no hint.
+    pub(crate) hidden: bool,
 }
 
-/// The types of car there are, in order round the showroom's wheel: the
-/// sports cars and the crossovers, neither of which can be driven yet, each
-/// shown blacked out in a shape of its own (the traffic's sports coupé and its
-/// SUV), and the muscle cars, so far only the one, the player's own car
-/// ([`PLAYER_CAR_ASSET`]) in its own paint.
-pub(crate) const SHOWROOM_CARS: [ShowroomCar; 3] = [
-    ShowroomCar {
-        name: "SPORTS CARS",
-        locked: Some("sports_car2.glb"),
-        paints: 1,
+/// The paints the player's car comes in, in order round the showroom's
+/// wheel: its own, yellow with black stripes, to begin with; then one
+/// unlocked by each 20,000 of the best score; and last, hidden, with no hint,
+/// the rival's ([`RIVAL_SWAP_CELLS`]), at 100,000.
+pub(crate) const CAR_PAINTS: [CarPaint; 6] = [
+    CarPaint {
+        name: "YELLOW/BLACK",
+        colours: None,
+        unlock_at: 0,
+        hint: "",
+        hidden: false,
     },
-    ShowroomCar {
-        name: "MUSCLE CARS",
-        locked: None,
-        paints: 1,
+    CarPaint {
+        name: "WHITE/BLACK",
+        colours: Some(([232, 232, 226], [31, 31, 31])),
+        unlock_at: 20_000,
+        hint: "20K",
+        hidden: false,
     },
-    ShowroomCar {
-        name: "CROSSOVERS",
-        locked: Some("suv.glb"),
-        paints: 1,
+    CarPaint {
+        name: "BLUE/WHITE",
+        colours: Some(([30, 84, 192], [236, 236, 230])),
+        unlock_at: 40_000,
+        hint: "40K",
+        hidden: false,
+    },
+    CarPaint {
+        name: "RED/WHITE",
+        colours: Some(([196, 32, 34], [236, 236, 230])),
+        unlock_at: 60_000,
+        hint: "60K",
+        hidden: false,
+    },
+    CarPaint {
+        name: "GREEN/WHITE",
+        colours: Some(([30, 138, 64], [236, 236, 230])),
+        unlock_at: 80_000,
+        hint: "80K",
+        hidden: false,
+    },
+    CarPaint {
+        name: "RIVAL",
+        colours: Some(([31, 31, 31], [218, 167, 0])),
+        unlock_at: 100_000,
+        hint: "",
+        hidden: true,
     },
 ];
-/// A car not to be driven yet, blacked out: every part of it drawn in this
-/// colour, with this much clear coat. Black, with none: every light the
+/// The player's car's own paint, as its atlas has it: its bodywork's yellow
+/// and its stripes' black (what its ribbon on the showroom's wheel shows).
+pub(crate) const CAR_OWN_COLOURS: ([u8; 3], [u8; 3]) = ([218, 167, 0], [31, 31, 31]);
+
+impl CarPaint {
+    /// Its bodywork's colour and its stripes', sRGB.
+    pub(crate) const fn swatch(&self) -> ([u8; 3], [u8; 3]) {
+        match self.colours {
+            Some(colours) => colours,
+            None => CAR_OWN_COLOURS,
+        }
+    }
+}
+/// A hidden paint's name while it is locked.
+pub(crate) const HIDDEN_PAINT: &str = "...";
+/// The cells of the player's car's colour atlas a paint fills, as (column,
+/// row) of [`RIVAL_ATLAS_CELL`]-pixel cells: its bodywork's, and its
+/// stripes'.
+pub(crate) const CAR_PAINT_CELLS: [[u32; 2]; 2] = RIVAL_SWAP_CELLS;
+const _: () = assert!(CAR_PAINTS[0].unlock_at == 0 && CAR_PAINTS[0].colours.is_none());
+/// A paint not unlocked yet: the car drawn blacked out, every part of it in
+/// this colour, with this much clear coat. Black, with none: every light the
 /// renderer shades a surface with is in proportion to its colour, so nothing
 /// lights it, and it stands as a flat black silhouette.
 pub(crate) const SHOWROOM_BLACKED_OUT: ([f32; 4], f32) = ([0.0, 0.0, 0.0, 1.0], 0.0);
@@ -3008,3 +3076,23 @@ const _: () = assert!(ENGINE_CRESCENDO_VOLUME.1 .0 > MUSIC_VOLUME.0);
 const _: () = assert!(ENGINE_FAR_VOLUME.1 .0 < ENGINE_CRESCENDO_VOLUME.1 .0 - 30.0);
 const _: () = assert!(ENGINE_CRESCENDO_RATE.0 < 1.0 && ENGINE_CRESCENDO_RATE.1 > 1.0);
 const _: () = assert!(PASS_BY_LEAD < TITLE_DRIVE_IN);
+
+// The showroom's sound. The freeway's fades away as the camera rises off it;
+// at the top, the showroom's music and the car's engine, idling, come in as
+// it comes down to the car, and go again as it rises on the way back.
+
+/// The showroom's music ([`SHOWROOM_MUSIC_ASSET`]): a little under where the
+/// driving music plays (its file is about 3 dB quieter on average than the
+/// driving music's, so it lands about 1.5 dB under it).
+pub(crate) const SHOWROOM_MUSIC_VOLUME: Volume = Volume(-13.0);
+/// The car's engine idling in the showroom: the engine's hum
+/// ([`ENGINE_HUM_ASSET`]), soft, about 14 dB under the showroom's music...
+pub(crate) const SHOWROOM_IDLE_VOLUME: Volume = Volume(-27.0);
+/// ...played this much slower than it cruises, its note lower, as an engine
+/// idles.
+pub(crate) const SHOWROOM_IDLE_RATE: f64 = 0.65;
+
+const _: () = assert!(SHOWROOM_IDLE_VOLUME.0 < SHOWROOM_MUSIC_VOLUME.0 - 10.0);
+const _: () = assert!(SHOWROOM_MUSIC_VOLUME.0 <= MUSIC_VOLUME.0 + 1.0);
+const _: () =
+    assert!(SHOWROOM_IDLE_RATE < 1.0 && SHOWROOM_IDLE_RATE > ENGINE_CRESCENDO_RATE.0 - 0.1);

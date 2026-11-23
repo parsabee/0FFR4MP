@@ -194,7 +194,59 @@ pub(crate) fn load_recoloured_model(
     fit: fn(&stickshift_assets::SceneAsset) -> Transform,
     swap: CellSwap,
 ) -> Model {
-    load_model_with(cache, renderer, path, fit, None, Some(swap), None, None)
+    load_model_with(
+        cache,
+        renderer,
+        path,
+        fit,
+        None,
+        Some(Recolour::Swap(swap)),
+        None,
+        None,
+    )
+}
+
+/// Cells of a colour atlas to fill, each with a colour of its own (sRGB), as
+/// (column, row), and the side of a cell in pixels.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct CellFill {
+    /// The cells, and their colours.
+    pub(crate) cells: [([u32; 2], [u8; 3]); 2],
+    /// The side of a cell, in pixels.
+    pub(crate) size: u32,
+}
+
+/// How a model's colour atlas is changed before it is uploaded.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Recolour {
+    /// Two of its cells swapped.
+    Swap(CellSwap),
+    /// Cells filled with colours of their own.
+    Fill(CellFill),
+}
+
+/// [`load_model`], cells of its textures' colour atlas filled with colours of
+/// their own before they are uploaded: the model in another paint, sharing
+/// its meshes with the model as it is. The player's car in each of its
+/// paints ([`CAR_PAINTS`](crate::config::CAR_PAINTS)), its bodywork's cell
+/// and its stripes' filled.
+pub(crate) fn load_repainted_model(
+    cache: &mut AssetCache,
+    renderer: &mut dyn Renderer,
+    path: &str,
+    fit: fn(&stickshift_assets::SceneAsset) -> Transform,
+    fill: CellFill,
+) -> Model {
+    load_model_with(
+        cache,
+        renderer,
+        path,
+        fit,
+        None,
+        Some(Recolour::Fill(fill)),
+        None,
+        None,
+    )
 }
 
 /// [`load_model`], every part of it coloured `black` (a car not to be driven
@@ -335,8 +387,26 @@ pub(crate) fn swap_cells(rgba8: &mut [u8], width: u32, swap: CellSwap) {
     }
 }
 
-/// [`load_painted_model`], its textures' colour atlas cells swapped as
-/// `swap` says, if it says. A City Kit model's (`city`: its kit's colour map,
+/// `rgba8`, an image `width` pixels wide, with each of `fill`'s cells filled
+/// with its colour (alpha kept). A cell past the image's edge is left as it
+/// is.
+pub(crate) fn fill_cells(rgba8: &mut [u8], width: u32, fill: CellFill) {
+    let height = rgba8.len() as u32 / (4 * width.max(1));
+    for ([c, r], [red, green, blue]) in fill.cells {
+        if (c + 1) * fill.size > width || (r + 1) * fill.size > height {
+            continue;
+        }
+        for y in r * fill.size..(r + 1) * fill.size {
+            for x in c * fill.size..(c + 1) * fill.size {
+                let i = ((y * width + x) * 4) as usize;
+                rgba8[i..i + 3].copy_from_slice(&[red, green, blue]);
+            }
+        }
+    }
+}
+
+/// [`load_painted_model`], its textures' colour atlas changed as `recolour`
+/// says (cells swapped, or filled), if it says. A City Kit model's (`city`: its kit's colour map,
 /// and whether it has windows) draws with its kit's colour map instead of
 /// the placeholder it carries, its glass split off to glow as windows if it
 /// has them ([`load_city_model`]).
@@ -347,7 +417,7 @@ fn load_model_with(
     path: &str,
     fit: fn(&stickshift_assets::SceneAsset) -> Transform,
     paint: Option<Paint>,
-    swap: Option<CellSwap>,
+    recolour: Option<Recolour>,
     city: Option<(&ColourMap, bool)>,
     black: Option<[f32; 3]>,
 ) -> Model {
@@ -390,9 +460,12 @@ fn load_model_with(
             if let Some((colours, _)) = city {
                 return colours.texture;
             }
-            let swapped = swap.map(|swap| {
+            let swapped = recolour.map(|recolour| {
                 let mut rgba8 = tex.rgba8.clone();
-                swap_cells(&mut rgba8, tex.width, swap);
+                match recolour {
+                    Recolour::Swap(swap) => swap_cells(&mut rgba8, tex.width, swap),
+                    Recolour::Fill(fill) => fill_cells(&mut rgba8, tex.width, fill),
+                }
                 rgba8
             });
             renderer.create_texture(&TextureData {
@@ -833,7 +906,9 @@ pub(crate) fn color_layout() -> VertexLayout {
 mod tests {
     use super::*;
     use crate::asset_root::asset_path;
-    use crate::config::{PLAYER_CAR_ASSET, RIVAL_ATLAS_CELL, RIVAL_SWAP_CELLS};
+    use crate::config::{
+        CAR_PAINTS, CAR_PAINT_CELLS, PLAYER_CAR_ASSET, RIVAL_ATLAS_CELL, RIVAL_SWAP_CELLS,
+    };
 
     /// The colour of the pixel in the middle of cell (`column`, `row`) of an
     /// atlas `width` pixels wide in cells of `size`.
@@ -880,6 +955,57 @@ mod tests {
             },
         );
         assert_eq!(untouched, image);
+    }
+
+    #[test]
+    fn each_paint_fills_the_cars_bodywork_and_stripes_and_nothing_else() {
+        let scene = stickshift_assets::import_gltf(asset_path(PLAYER_CAR_ASSET)).expect("import");
+        let atlas = scene
+            .meshes
+            .iter()
+            .find_map(|mesh| mesh.base_color.as_ref())
+            .expect("the car's colour atlas");
+        let [body, stripes] = CAR_PAINT_CELLS;
+        let colour = |rgba8: &[u8], cell| cell_colour(rgba8, atlas.width, RIVAL_ATLAS_CELL, cell);
+        let mut swapped = atlas.rgba8.clone();
+        swap_cells(
+            &mut swapped,
+            atlas.width,
+            CellSwap {
+                cells: RIVAL_SWAP_CELLS,
+                size: RIVAL_ATLAS_CELL,
+            },
+        );
+        for paint in &CAR_PAINTS[1..] {
+            let (bodywork, stripe) = paint.colours.expect("a paint of its own");
+            let mut painted = atlas.rgba8.clone();
+            fill_cells(
+                &mut painted,
+                atlas.width,
+                CellFill {
+                    cells: [(body, bodywork), (stripes, stripe)],
+                    size: RIVAL_ATLAS_CELL,
+                },
+            );
+            assert_eq!(colour(&painted, body), bodywork, "{}", paint.name);
+            assert_eq!(colour(&painted, stripes), stripe, "{}", paint.name);
+            let changed = painted
+                .chunks_exact(4)
+                .zip(atlas.rgba8.chunks_exact(4))
+                .enumerate()
+                .filter(|(_, (a, b))| a != b)
+                .map(|(i, _)| {
+                    let (x, y) = (i as u32 % atlas.width, i as u32 / atlas.width);
+                    [x / RIVAL_ATLAS_CELL, y / RIVAL_ATLAS_CELL]
+                });
+            for cell in changed {
+                assert!(CAR_PAINT_CELLS.contains(&cell), "{cell:?} changed");
+            }
+            // The last, hidden, is the rival's.
+            if paint.hidden {
+                assert_eq!(painted, swapped, "the rival's paint");
+            }
+        }
     }
 
     #[test]
