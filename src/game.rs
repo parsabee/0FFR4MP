@@ -656,6 +656,9 @@ pub(crate) struct Sounds {
     pub(crate) crash_high: SoundHandle,
     /// A chasing cop's siren, looped while the chase is on.
     pub(crate) siren: SoundHandle,
+    /// A car going by fast, as the car driving in from the title goes by the
+    /// drone.
+    pub(crate) pass_by: SoundHandle,
 }
 
 /// The engine's two layers while the car drives.
@@ -2545,9 +2548,11 @@ impl CarRunner {
     ///
     /// # The policy: one loop, started once, never restarted
     ///
-    /// Called from the `Ready → Playing` transition only — the first Space press —
-    /// so the title screen is silent and the music comes up with the first metre of
-    /// road. From there it **keeps playing for the rest of the session**: a crash
+    /// Called as the first run begins only: on the `Ready → Playing` transition, the
+    /// first Space press, so the title screen is silent and the music comes up with
+    /// the first metre of road; or opening on the title, as the player takes the car
+    /// it drove in ([`Self::take_control`]), where it cuts in as the engine's
+    /// crescendo drops. From there it **keeps playing for the rest of the session**: a crash
     /// does not stop it and a replay does not restart it. The alternative (stop on
     /// crash, restart on replay) was rejected because it cuts the track mid-phrase
     /// every time and restarts it from the top on every retry, which in an endless
@@ -2556,24 +2561,33 @@ impl CarRunner {
     ///
     /// The practical consequence is that this must never be reached twice with the
     /// loop already running, or the player hears two copies of the track drifting
-    /// apart. Two independent things prevent that: the demo only calls it on the
-    /// `Ready → Playing` edge (and never returns to `Ready`), and the engine's audio
+    /// apart. Two independent things prevent that: the demo only calls it as the
+    /// first run begins (and never returns to `Ready`), and the engine's audio
     /// layer has a single loop channel where re-asking for the sound already looping
     /// starts nothing. `audio.loop_starts()` counts the starts that really happened,
     /// which is what the test pins.
     ///
     /// The freeway's traffic comes up with it, under it, on an audio layer of its
     /// own (layers loop beside the loop channel), and the same way: once a
-    /// session, kept running across crashes and replays.
+    /// session, kept running across crashes and replays. Opening on the title,
+    /// it is already playing: the title's own sound ([`Self::title_step`]).
     fn start_music(&mut self, ctx: &mut EngineCtx) {
         let Some(sounds) = &self.sounds else {
             return;
         };
-        let audio = ctx.audio();
-        audio.play_looping(sounds.music, config::MUSIC_VOLUME);
+        ctx.audio().play_looping(sounds.music, config::MUSIC_VOLUME);
         // The freeway's ambience comes up with it, under it, the same way: once.
+        self.start_traffic(ctx, config::TRAFFIC_VOLUME);
+    }
+
+    /// Start the freeway's ambience at `volume`, if it is not playing yet: once
+    /// a session, under the music, or on the title before it.
+    fn start_traffic(&mut self, ctx: &mut EngineCtx, volume: Volume) {
+        let Some(sounds) = &self.sounds else {
+            return;
+        };
         if self.traffic_layer.is_none() {
-            self.traffic_layer = Some(audio.play_layer(sounds.traffic, config::TRAFFIC_VOLUME));
+            self.traffic_layer = Some(ctx.audio().play_layer(sounds.traffic, volume));
         }
     }
 
@@ -4099,9 +4113,20 @@ impl CarRunner {
             return;
         };
         title.clock += dt;
+        let clock = title.clock;
         if title.ready() && ctx.input().is_key_just_pressed(Key::Space) {
             title.drive_in = Some(0.0);
             self.send_the_car_in(ctx);
+        }
+        // The freeway's sound comes up out of nothing as the title opens, up by
+        // the time the engine's logo is gone.
+        if self.traffic_layer.is_none() {
+            self.start_traffic(ctx, Volume::SILENT);
+            if let Some(traffic) = self.traffic_layer {
+                let rise = Duration::from_secs_f32((Title::engine_gone_at() - clock).max(0.0));
+                ctx.audio()
+                    .set_layer_volume(traffic, config::TITLE_TRAFFIC_VOLUME, rise);
+            }
         }
         self.drive_traffic(ctx, dt);
         self.drive_riders(ctx, dt);
@@ -4111,22 +4136,37 @@ impl CarRunner {
         self.drone_camera(ctx);
     }
 
-    /// The title's start key: the car comes in ([`GameState::Arriving`]). The
-    /// weather clears to fine for the run, the music and the freeway's sound
-    /// come up (the title is silent until now), and the engine starts,
-    /// roaring as the car comes in fast; it dies away to the hum as the player
-    /// takes it, unless Up is held.
+    /// The title's start key: the car comes in ([`GameState::Arriving`]), and
+    /// the weather clears to fine for the run. Its engine comes in from far
+    /// off: faint at first, louder and higher all the second it takes, to a
+    /// crescendo as the player takes it ([`Self::take_control`]). The title's
+    /// traffic sinks under it, over the same second, to its level under the
+    /// music.
     fn send_the_car_in(&mut self, ctx: &mut EngineCtx) {
         self.state = GameState::Arriving;
         self.begin_weather();
-        self.start_music(ctx);
-        self.start_engine(ctx);
-        if let Some(engine) = self.engine {
-            let rise = Duration::from_secs_f32(config::ENGINE_ROAR_FADE.0);
-            ctx.audio()
-                .set_layer_volume(engine.roar, config::ENGINE_ROAR_VOLUME, rise);
-            self.roaring = true;
+        let Some(sounds) = &self.sounds else {
+            return;
+        };
+        let (hum, roar) = (sounds.engine_hum, sounds.engine_roar);
+        let second = Duration::from_secs_f32(config::TITLE_DRIVE_IN);
+        let (far, crescendo) = (config::ENGINE_FAR_VOLUME, config::ENGINE_CRESCENDO_VOLUME);
+        let (low, high) = config::ENGINE_CRESCENDO_RATE;
+        let audio = ctx.audio();
+        let engine = EngineLayers {
+            hum: audio.play_layer(hum, far.0),
+            roar: audio.play_layer(roar, far.1),
+        };
+        for (layer, loud) in [(engine.hum, crescendo.0), (engine.roar, crescendo.1)] {
+            audio.set_layer_rate(layer, low, Duration::ZERO);
+            audio.set_layer_rate(layer, high, second);
+            audio.set_layer_volume(layer, loud, second);
         }
+        if let Some(traffic) = self.traffic_layer {
+            audio.set_layer_volume(traffic, config::TRAFFIC_VOLUME, second);
+        }
+        self.engine = Some(engine);
+        self.roaring = true;
     }
 
     /// One step of the car driving in from the title: up its lane to where
@@ -4151,7 +4191,18 @@ impl CarRunner {
         });
         let progress = title.progress().unwrap_or(1.0);
         let (s, speed) = title.car(progress, run_speed);
+        // The whoosh as it goes by the drone, begun so that its loudest moment
+        // is as the car is level with it.
+        let whoosh = !title.whooshed
+            && progress >= title.passing(run_speed) - config::PASS_BY_LEAD / config::TITLE_DRIVE_IN;
+        title.whooshed |= whoosh;
         self.s = s;
+        if whoosh {
+            if let Some(sounds) = &self.sounds {
+                ctx.audio()
+                    .play_once(sounds.pass_by, config::PASS_BY_VOLUME);
+            }
+        }
         self.brake_lit = progress >= config::DRONE_BRAKE_FROM;
         self.rebase(ctx);
         self.place_player(ctx);
@@ -4169,10 +4220,24 @@ impl CarRunner {
     }
 
     /// The car has driven in: the run begins, the player has it, and the
-    /// title is over. The world behind is let go as usual, the camera is the
-    /// chase camera from here (it is already where that would be), the HUD's
-    /// signs fade up over the scene, and a chaser is sent if the flags ask.
+    /// title is over. The engine's crescendo drops away, the roar gone and the
+    /// hum back to cruising, and the music cuts in. The world behind is let go
+    /// as usual, the camera is the chase camera from here (it is already where
+    /// that would be), the HUD's signs fade up over the scene, and a chaser is
+    /// sent if the flags ask.
     fn take_control(&mut self, ctx: &mut EngineCtx) {
+        if let Some(engine) = self.engine {
+            let drop = Duration::from_secs_f32(config::ENGINE_DROP);
+            let audio = ctx.audio();
+            audio.set_layer_volume(engine.roar, Volume::SILENT, drop);
+            audio.set_layer_volume(engine.hum, config::ENGINE_HUM_VOLUME, drop);
+            for layer in [engine.hum, engine.roar] {
+                audio.set_layer_rate(layer, 1.0, drop);
+            }
+            // Held Up brings the roar back as it would.
+            self.roaring = false;
+        }
+        self.start_music(ctx);
         self.state = GameState::Playing;
         self.title = None;
         self.brake_lit = false;
@@ -6279,6 +6344,7 @@ impl Game for CarRunner {
             crash_low: load(config::CRASH_LOW_ASSET),
             crash_high: load(config::CRASH_HIGH_ASSET),
             siren: load(config::SIREN_ASSET),
+            pass_by: load(config::PASS_BY_ASSET),
         };
         self.sounds = Some(sounds);
 
@@ -10152,7 +10218,7 @@ mod tests {
             "a headless run opens no audio device"
         );
         let files =
-            8 + config::CHIRP_ASSETS.len() + config::SKID_ASSETS.len() + config::HORN_ASSETS.len();
+            9 + config::CHIRP_ASSETS.len() + config::SKID_ASSETS.len() + config::HORN_ASSETS.len();
         assert_eq!(
             h.audio().sound_count(),
             files,
@@ -10169,6 +10235,7 @@ mod tests {
             sounds.crash_low,
             sounds.crash_high,
             sounds.siren,
+            sounds.pass_by,
         ];
         distinct.extend(
             sounds
@@ -14852,5 +14919,98 @@ mod tests {
         tap_start(&mut game, &mut h);
         assert_eq!(game.state, GameState::Playing, "no title, no drive-in");
         assert!(game.title.is_none());
+    }
+
+    #[test]
+    fn the_title_sounds_its_traffic_then_the_cars_crescendo_its_whoosh_and_the_drop() {
+        let mut game = CarRunner::new().with_intro();
+        let mut h = Headless::new();
+        h.run(&mut game, 2);
+        let sounds = game.sounds.clone().expect("loaded in init");
+        // The freeway's sound, alone, up out of silence as the title opens.
+        let traffic = game.traffic_layer.expect("the traffic is up");
+        assert_eq!(h.audio().layer_sound(traffic), Some(sounds.traffic));
+        assert_eq!(
+            h.audio().layer_volume(traffic),
+            Some(config::TITLE_TRAFFIC_VOLUME)
+        );
+        assert_eq!(h.audio().looping(), None, "no music on the title");
+        assert!(game.engine.is_none(), "nor the car, out of sight");
+        let frames = (Title::prompt_at() / FIXED_DT).ceil() as u32;
+        h.run(&mut game, frames);
+        assert_eq!(h.audio().looping(), None);
+        assert_eq!(
+            game.traffic_layer,
+            Some(traffic),
+            "the same traffic all along"
+        );
+
+        // The start key: the car's engine coming up from far off to its
+        // crescendo, its note rising, and the traffic sinking under it.
+        tap_start(&mut game, &mut h);
+        let engine = game.engine.expect("its engine");
+        let (crescendo, high) = (
+            config::ENGINE_CRESCENDO_VOLUME,
+            config::ENGINE_CRESCENDO_RATE.1,
+        );
+        assert_eq!(h.audio().layer_volume(engine.hum), Some(crescendo.0));
+        assert_eq!(h.audio().layer_volume(engine.roar), Some(crescendo.1));
+        for layer in [engine.hum, engine.roar] {
+            assert_eq!(h.audio().layer_rate(layer), Some(high), "its note rising");
+        }
+        assert_eq!(
+            h.audio().layer_volume(traffic),
+            Some(config::TRAFFIC_VOLUME)
+        );
+        assert_eq!(h.audio().looping(), None, "no music yet");
+
+        // The whoosh, once, begun ahead of the car going by the drone.
+        let title = game.title.expect("the title");
+        let passing = title.passing(game.run_speed());
+        let mut whooshed_at = None;
+        while game.state == GameState::Arriving {
+            let before = h.audio().one_shots_of(sounds.pass_by);
+            h.run(&mut game, 1);
+            if h.audio().one_shots_of(sounds.pass_by) > before {
+                assert!(whooshed_at.is_none(), "only once");
+                whooshed_at = game.title.and_then(|t| t.progress());
+            }
+        }
+        let at = whooshed_at.expect("the whoosh");
+        let lead = (passing - at) * config::TITLE_DRIVE_IN;
+        assert!(
+            (lead - config::PASS_BY_LEAD).abs() <= FIXED_DT + 1e-4,
+            "begun {lead}s before the pass",
+        );
+        assert_eq!(h.audio().one_shots_of(sounds.pass_by), 1);
+
+        // The drop: the crescendo falls away, the music cuts in.
+        assert_eq!(game.state, GameState::Playing);
+        assert_eq!(h.audio().looping(), Some(sounds.music));
+        assert_eq!(h.audio().loop_starts(), 1);
+        assert_eq!(h.audio().layer_volume(engine.roar), Some(Volume::SILENT));
+        assert_eq!(
+            h.audio().layer_volume(engine.hum),
+            Some(config::ENGINE_HUM_VOLUME)
+        );
+        for layer in [engine.hum, engine.roar] {
+            assert_eq!(h.audio().layer_rate(layer), Some(1.0), "back to cruising");
+        }
+        assert_eq!(
+            h.audio().layer_volume(traffic),
+            Some(config::TRAFFIC_VOLUME)
+        );
+        assert_eq!(
+            h.audio().layer_starts(),
+            3,
+            "the traffic and the engine's two"
+        );
+        // Up held brings the roar back, as it would.
+        h.input_mut().press_key(Key::Up);
+        h.run(&mut game, 1);
+        assert_eq!(
+            h.audio().layer_volume(engine.roar),
+            Some(config::ENGINE_ROAR_VOLUME)
+        );
     }
 }

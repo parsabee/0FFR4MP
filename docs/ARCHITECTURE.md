@@ -1237,15 +1237,15 @@ back in at the far end of the view, out of the fog, in its lane with room (`DRON
 fresh pace of its own; one in the car's lane comes back in out of the drone's sight ahead of it
 (`DRONE_LANE_CLEAR`), and an oncoming car goes round the other way.
 
-**The drive-in.** The start key does what starting a run did (the weather, which the title has been
-in since `init`; the music and the freeway's sound, so the title is silent; the engine, roaring),
-and the car comes in: from where it waited to where the run begins in `TITLE_DRIVE_IN`, slowing
+**The drive-in.** The start key clears the weather to fine, as starting a run does (the title has
+been in the run's weather since `init`), and the car comes in: from where it waited to where the run begins in `TITLE_DRIVE_IN`, slowing
 evenly to the run's speed (`Title::car`), braking from `DRONE_BRAKE_FROM`, the world streaming with
 it. The camera turns onto the car (`Title::on_the_car`), its lens widens from early on
 (`Title::widen`) so the car is never drawn huge as it comes by, and from `DRONE_FOLLOW_FROM` it
 goes over to the chase camera's place behind the car (`Title::follow`), easing in to arrive moving
 with it. At the end (counted in steps, snapped to exactly the end) `take_control` begins the run:
-the title goes, the camera is set where the chase camera wants it (it is there already), and a
+the title goes, the camera is set where the chase camera wants it (it is there already), the
+music starts ([below](#sound)), and a
 chaser is sent if the flags ask.
 
 ### Sound
@@ -1264,9 +1264,9 @@ error handling and no availability check at these call sites *on purpose*: the l
 and never requires an audio device, so the same code is audible in the windowed build and a silent
 no-op headlessly.
 
-**The music starts when the player does, and never restarts.** It comes up on the first `Space`
-— the title's start key, which sends the car in, or `Ready → Playing` in a game built without a
-title — so the title screen is silent, and then it keeps
+**The music starts when the player does, and never restarts.** It comes up as the first run
+begins — as the player takes the car the title drove in, or on `Ready → Playing`, the first
+`Space`, in a game built without a title — and then it keeps
 looping for the rest of the session: a crash does not stop it and a replay does not restart it. The
 alternative (stop on crash, restart on replay) cuts the track mid-phrase and restarts it from the
 top on every retry, which in a game you retry constantly is far more noticeable than a bed that
@@ -1276,6 +1276,19 @@ the player hears two copies of the track drifting apart. Two things prevent it �
 triggers on the transition, and the engine's layer has a **single loop channel** where re-asking for
 the sound already looping starts nothing. The freeway's traffic comes up on the same edge, on a
 layer of its own, and is kept the same way: started once a session, never again.
+
+**The title has a sound of its own, building to the drop.** The title opens silent, and the
+freeway's traffic layer starts at `Volume::SILENT` on its first step and fades up to
+`TITLE_TRAFFIC_VOLUME` (a few dB under where the music plays, the traffic alone) by
+`Title::engine_gone_at`, where it stays. The start key starts the engine's pair of layers far off
+(`ENGINE_FAR_VOLUME`) and fades them over the drive-in's second to a crescendo
+(`ENGINE_CRESCENDO_VOLUME`, the roar well over the music's level), their playback rate gliding up
+at the same time (`ENGINE_CRESCENDO_RATE`, through the engine's `set_layer_rate`), so the note
+rises as it closes in. Over the same second the traffic sinks to `TRAFFIC_VOLUME`. A one-shot
+whoosh (`pass_by.wav`, `PASS_BY_VOLUME`) is begun `PASS_BY_LEAD` before the car is level with the
+drone (`Title::passing`), so its loudest moment lands there. As the player takes the car
+(`take_control`), the crescendo drops over `ENGINE_DROP` (the roar to silence, the hum to
+`ENGINE_HUM_VOLUME`, both rates to 1) and the music cuts in.
 
 **The engine is a pair of layers per run.** [`start_engine`](../src/game.rs#L1005) starts a hum and
 a roar, the roar silent; while `Up` is held the roar fades up over the hum

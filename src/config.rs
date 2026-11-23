@@ -1206,6 +1206,9 @@ pub(crate) const CRASH_LOW_ASSET: &str = "crash_low.wav";
 pub(crate) const CRASH_HIGH_ASSET: &str = "crash_high.wav";
 /// The committed siren: an American police wail, looped while a cop chases.
 pub(crate) const SIREN_ASSET: &str = "siren.wav";
+/// The committed pass-by: a car going by fast, its note falling as it goes,
+/// played as the car driving in from the title goes by the drone.
+pub(crate) const PASS_BY_ASSET: &str = "pass_by.wav";
 
 // ---------------------------------------------------------------------------
 // Buildings
@@ -2751,3 +2754,41 @@ pub(crate) const SIREN_FAR_VOLUME: Volume = Volume(-24.0);
 pub(crate) const SIREN_NEAR_VOLUME: Volume = Volume(-13.0);
 /// Seconds the siren takes to die away once the cops give up.
 pub(crate) const SIREN_FADE: f32 = 1.2;
+
+// The title's sound (see `title.rs`). It opens silent: the freeway's traffic
+// comes up out of nothing, by the time the engine's logo is gone, to stand
+// alone, not loud but plainly heard. At the start key the car's engine comes
+// in from far off, louder and higher and louder, its crescendo topping out
+// over the music's level as the car goes by the drone with a whoosh, while the
+// traffic sinks to its level under the music. As the player takes the car the
+// crescendo drops away and the music cuts in.
+
+/// The traffic on the title: the freeway's sound on its own, about 3 dB under
+/// where the music plays (and 8 dB over where the traffic sits under it).
+pub(crate) const TITLE_TRAFFIC_VOLUME: Volume = Volume(-14.0);
+/// The car's engine as it sets off to drive in from the title, far off: its
+/// hum and its roar, each faint.
+pub(crate) const ENGINE_FAR_VOLUME: (Volume, Volume) = (Volume(-40.0), Volume(-44.0));
+/// ...coming up, in the second it takes, to its crescendo: the hum over its
+/// cruising level and the roar about 8 dB over the music...
+pub(crate) const ENGINE_CRESCENDO_VOLUME: (Volume, Volume) = (Volume(-16.0), Volume(-7.0));
+/// ...its note rising all the while, from this playback rate to this.
+pub(crate) const ENGINE_CRESCENDO_RATE: (f64, f64) = (0.7, 1.35);
+/// Seconds the crescendo takes to drop away as the player takes the car: the
+/// roar gone, the hum and its note back to cruising.
+pub(crate) const ENGINE_DROP: f32 = 0.3;
+/// The car going by the drone: its whoosh, about as loud as the crescendo...
+pub(crate) const PASS_BY_VOLUME: Volume = Volume(-8.0);
+/// ...begun this many seconds before the car reaches the drone: how far into
+/// the sound its loudest moment is.
+pub(crate) const PASS_BY_LEAD: f32 = 0.6;
+
+// The title's mix, checked at compile time: its traffic plainly over where it
+// sits under the music, the crescendo topping out over the music, its note
+// rising from under the engine's own to over it, and the whoosh peaking inside
+// the drive-in.
+const _: () = assert!(TITLE_TRAFFIC_VOLUME.0 > TRAFFIC_VOLUME.0 + 5.0);
+const _: () = assert!(ENGINE_CRESCENDO_VOLUME.1 .0 > MUSIC_VOLUME.0);
+const _: () = assert!(ENGINE_FAR_VOLUME.1 .0 < ENGINE_CRESCENDO_VOLUME.1 .0 - 30.0);
+const _: () = assert!(ENGINE_CRESCENDO_RATE.0 < 1.0 && ENGINE_CRESCENDO_RATE.1 > 1.0);
+const _: () = assert!(PASS_BY_LEAD < TITLE_DRIVE_IN);

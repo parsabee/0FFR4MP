@@ -66,6 +66,8 @@ pub(crate) struct Title {
     /// How many traffic cars have been brought back to the far end of the
     /// drone's view, each from its own hash.
     pub(crate) loops: u64,
+    /// Whether the whoosh of the car going by the drone has been played.
+    pub(crate) whooshed: bool,
 }
 
 impl Title {
@@ -77,6 +79,7 @@ impl Title {
             lane,
             drive_in: None,
             loops: 0,
+            whooshed: false,
         }
     }
 
@@ -156,6 +159,28 @@ impl Title {
         let s = self.entry_s() + cruise * t + rest * (1.0 - (1.0 - t) * (1.0 - t));
         let rate = f64::from(speed) + rest * 2.0 * (1.0 - t) / seconds;
         (s, rate as f32)
+    }
+
+    /// How far through the drive-in the car goes by the drone, coming in to
+    /// `speed` ([`Self::car`]): where it is level with it.
+    pub(crate) fn passing(&self, speed: f32) -> f32 {
+        let cruise = f64::from(speed) * f64::from(TITLE_DRIVE_IN);
+        let rest = (self.start - self.entry_s()) - cruise;
+        let to = self.drone_s() - self.entry_s();
+        // `entry + cruise·t + rest·(2t − t²) = drone`, the root in `0..1`.
+        let t = if rest.abs() < 1e-9 {
+            to / cruise
+        } else {
+            let b = cruise + 2.0 * rest;
+            (b - (b * b - 4.0 * rest * to).max(0.0).sqrt()) / (2.0 * rest)
+        };
+        t.clamp(0.0, 1.0) as f32
+    }
+
+    /// When, from launch, the engine's logo is gone: the title's traffic is up
+    /// by then.
+    pub(crate) const fn engine_gone_at() -> f32 {
+        ENGINE_AWAY + TITLE_ENGINE[2]
     }
 
     /// How far the camera has gone over from the drone to the chase camera's
@@ -295,6 +320,24 @@ mod tests {
                 (was, rate) = (s, now);
             }
         }
+    }
+
+    #[test]
+    fn it_goes_by_the_drone_where_it_is_level_with_it() {
+        let title = Title::new(500.0, 1);
+        for speed in crate::config::START_SPEEDS {
+            let at = title.passing(speed);
+            assert!((0.3..0.95).contains(&at), "{speed}: at {at}");
+            let (s, _) = title.car(at, speed);
+            assert!(
+                (s - title.drone_s()).abs() < 1e-3,
+                "{speed}: {s} for {}",
+                title.drone_s()
+            );
+        }
+        // The engine's logo is gone before the game's sign comes up.
+        assert!(Title::engine_gone_at() < SIGN_UP && Title::engine_gone_at() > ENGINE_AWAY);
+        assert_eq!(at(Title::engine_gone_at()).engine_logo(), 0.0);
     }
 
     #[test]
