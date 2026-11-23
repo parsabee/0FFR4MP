@@ -79,7 +79,7 @@ impl CarRunner {
         //    from a blacked-out car standing in for it in the showroom).
         let player = self.player_position();
         let turn = self.player_rotation();
-        let shown = !self.car_hidden() && self.blacked_out().is_none();
+        let shown = !self.car_hidden() && !self.blacked_out();
         lights.extend(
             self.player_car
                 .headlamps

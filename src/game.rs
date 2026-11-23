@@ -37,7 +37,8 @@ use crate::asset_root::asset_path;
 use crate::assets::{
     ambulance_fit, as_built_fit, color_layout, fit_transform, load_blacked_out_model,
     load_city_model, load_colour_map, load_model, load_painted_model, load_recoloured_model,
-    load_textured_mesh, pick_model, sign_fit, wall_fit, CellSwap, ColourMap, Model,
+    load_repainted_model, load_textured_mesh, pick_model, sign_fit, wall_fit, CellFill, CellSwap,
+    ColourMap, Model,
 };
 use crate::city::{roadside, CityModel, CityModels};
 use crate::components::{
@@ -53,11 +54,12 @@ use crate::menu::{self, Choice, MainChoice, PauseChoice, Pointer};
 use crate::rival::{self, Began, Move, Rage, Sight};
 use crate::rng::{civilian_for_slot, hash_u64, paint_for_slot, Rng};
 use crate::road::{ramp_progress, Crossing, Road};
+use crate::save::Save;
 use crate::scenery::{
     crossing_geometry, deck_geometry, exit_sign_legend, ground_geometry, rail_geometry,
     ramp_geometry, streetlight_geometry, terrain_geometry, wear_geometry, Geometry, Lot,
 };
-use crate::showroom::{Pick, Showroom};
+use crate::showroom::{self, Showroom};
 use crate::title::Title;
 use crate::traffic::{self, Car, Driver};
 use crate::vehicle::{reach, CarState, Footprint, Side};
@@ -174,10 +176,13 @@ pub(crate) struct CarRunner {
     /// one part per drawable mesh-node, fit to the road, plus where its headlamps
     /// are. Uploaded once and reused every frame.
     pub(crate) player_car: Model,
-    /// The models standing in, blacked out, for the types of car not to be
-    /// driven yet in the showroom ([`config::SHOWROOM_CARS`]), each by its
-    /// type's row.
-    pub(crate) blacked_out_cars: Vec<(usize, Model)>,
+    /// The player's car in each of its paints ([`config::CAR_PAINTS`]), by
+    /// row: its own, and the rest, its atlas's bodywork and stripes filled.
+    /// The paint driven ([`Self::driven`]) is the one drawn.
+    pub(crate) player_paints: Vec<Model>,
+    /// The player's car blacked out: in its place in the showroom while the
+    /// paint shown is locked.
+    pub(crate) blacked_out_car: Option<Model>,
     /// The **traffic** car models — the CC0
     /// `assets/{car,car2,police_car,suv,sports_car2,taxi}.glb`
     /// ([`crate::config::TRAFFIC_CAR_ASSETS`]), each painted model's bodywork in
@@ -228,6 +233,9 @@ pub(crate) struct CarRunner {
     pub(crate) traffic_layer: Option<LayerHandle>,
     /// The engine's layers while the car drives ([`Self::engine_sounds`]).
     pub(crate) engine: Option<EngineLayers>,
+    /// The showroom's music and idling engine, from the top of the way there
+    /// to the start of the way back ([`Self::showroom_sound_up`]).
+    pub(crate) showroom_sound: Option<ShowroomSound>,
     /// Whether the engine's roar is up (Up held).
     roaring: bool,
     /// The traffic cars that have honked at the player's this pass, kept while
@@ -253,8 +261,16 @@ pub(crate) struct CarRunner {
     /// How many times the showroom has been gone to this session: each picks
     /// a place of its own.
     showroom_visits: u64,
-    /// The car driven, in its paint ([`config::SHOWROOM_CARS`]).
-    pub(crate) driven: Pick,
+    /// The paint driven, by its row of [`config::CAR_PAINTS`]: picked in the
+    /// showroom, and kept ([`Self::save`]).
+    pub(crate) driven: usize,
+    /// The best score of any run, of this session or any before it: what
+    /// unlocks the paints ([`showroom::unlocked`]). Kept ([`Self::save`]).
+    pub(crate) best_ever: u64,
+    /// Where the save is kept, if it is ([`crate::save`]): read as the game
+    /// is built ([`Self::with_save`]); `None` in the tests, the smoke run and
+    /// a preview ([`Self::with_best`]), which keep nothing.
+    save: Option<std::path::PathBuf>,
     /// Seconds still to go of the HUD's signs fading up, once the car has
     /// driven in from the title: the scene is in view by then, so the signs
     /// come up over it, not out of black.
@@ -684,6 +700,8 @@ pub(crate) struct Sounds {
     /// A car going by fast, as the car driving in from the title goes by the
     /// drone.
     pub(crate) pass_by: SoundHandle,
+    /// The showroom's music: the driving theme as smooth jazz.
+    pub(crate) showroom_music: SoundHandle,
 }
 
 /// The engine's two layers while the car drives.
@@ -693,6 +711,16 @@ pub(crate) struct EngineLayers {
     pub(crate) hum: LayerHandle,
     /// The roar, faded in while Up is held.
     pub(crate) roar: LayerHandle,
+}
+
+/// The showroom's two layers while it is shown: its music, and the car's
+/// engine idling (the engine's hum, slowed).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ShowroomSound {
+    /// The music.
+    pub(crate) music: LayerHandle,
+    /// The engine, idling.
+    pub(crate) idle: LayerHandle,
 }
 
 /// The chase camera running into the back of the car, braked too long
@@ -1287,7 +1315,8 @@ impl CarRunner {
             ground_mesh: None,
             streetlamp_mesh: None,
             player_car: Model::default(),
-            blacked_out_cars: Vec::new(),
+            player_paints: Vec::new(),
+            blacked_out_car: None,
             traffic_cars: Vec::new(),
             buildings: Vec::new(),
             city: CityModels::default(),
@@ -1304,6 +1333,7 @@ impl CarRunner {
             sounds: None,
             traffic_layer: None,
             engine: None,
+            showroom_sound: None,
             roaring: false,
             honked: Vec::new(),
             picks: 0,
@@ -1313,7 +1343,9 @@ impl CarRunner {
             title: None,
             showroom: None,
             showroom_visits: 0,
-            driven: Pick::default(),
+            driven: 0,
+            best_ever: 0,
+            save: None,
             signs_fade: 0.0,
             pause_choice: PauseChoice::Resume,
             mouse_held: false,
@@ -1401,6 +1433,62 @@ impl CarRunner {
         self.rival_due = rival::gap(self.rival_every, seed);
         self.weather = WeatherClock::new(seed, self.weather_begin);
         self
+    }
+
+    /// The same game keeping its save at `path` ([`crate::save`]), if there is
+    /// one: the best score of any run read from it now, and the paint driven
+    /// (if it is still unlocked); and written to it as the best is beaten and
+    /// as the showroom is left.
+    pub(crate) fn with_save(mut self, path: Option<std::path::PathBuf>) -> Self {
+        if let Some(path) = &path {
+            let save = Save::load(path);
+            self.best_ever = save.best;
+            if showroom::unlocked(save.paint, save.best) {
+                self.driven = save.paint;
+            }
+        }
+        self.save = path;
+        self
+    }
+
+    /// The same game as if `best` were the best score of any run (`--best`),
+    /// its paints unlocked as that unlocks them: a preview, which keeps
+    /// nothing ([`Self::with_save`]).
+    pub(crate) fn with_best(mut self, best: u64) -> Self {
+        self.best_ever = best;
+        self.save = None;
+        self
+    }
+
+    /// Keep the save ([`Self::with_save`]), if it is kept: the best score of
+    /// any run and the paint driven. A save that can't be written is said,
+    /// and the game goes on.
+    fn keep_save(&self) {
+        let Some(path) = &self.save else {
+            return;
+        };
+        let save = Save {
+            best: self.best_ever,
+            paint: self.driven,
+        };
+        if let Err(error) = save.store(path) {
+            eprintln!("could not save to {}: {error}", path.display());
+        }
+    }
+
+    /// A run has ended with `score`: if it beats the best of any run, it is
+    /// the best now, kept, and any paint it unlocks is said.
+    fn beat_best_ever(&mut self, score: u64) {
+        if score <= self.best_ever {
+            return;
+        }
+        for (paint, row) in config::CAR_PAINTS.iter().enumerate() {
+            if !showroom::unlocked(paint, self.best_ever) && showroom::unlocked(paint, score) {
+                println!("unlocked: {}", row.name);
+            }
+        }
+        self.best_ever = score;
+        self.keep_save();
     }
 
     /// The same game with every run begun in `weather`, already set in,
@@ -2954,6 +3042,7 @@ impl CarRunner {
         self.new_best = beats_best(self.score(), self.best_score());
         self.best = self.best.max(self.points);
         self.state = GameState::GameOver;
+        self.beat_best_ever(self.score());
         println!(
             "GAME OVER — score {} — best {}. Press Space to replay.",
             self.score(),
@@ -4618,9 +4707,8 @@ impl CarRunner {
 
     /// The showroom's keys and the mouse this step, once the car is shown:
     /// Up and Down, or the mouse dragging or tapping it, turn the wheel of the
-    /// types of car ([`wheel::step`]); Left and Right, or the arrows either
-    /// side of its band, go through the paints of the one shown. The car shown, if it can be driven, is the
-    /// car driven. Escape, or the U-turn sign clicked, begins the way back
+    /// paints ([`wheel::step`]). The paint shown, if it is unlocked, is the
+    /// paint driven. Escape, or the U-turn sign clicked, begins the way back
     /// ([`Self::leave_the_showroom`]).
     fn showroom_keys(
         &mut self,
@@ -4631,45 +4719,40 @@ impl CarRunner {
         let rects = self.showroom_rects(&*ctx.renderer());
         let on =
             |rect: Option<[f32; 4]>| rect.is_some_and(|rect| pointer.clicked && pointer.over(rect));
-        let wheel = rects.map(|r| r.cars).unwrap_or_default();
+        let wheel = rects.map(|r| r.paints).unwrap_or_default();
         let (up, down, _) = Self::menu_keys(ctx);
         wheel::step(&mut show.wheel, wheel, pointer, (up, down, false));
-        let input = ctx.input();
-        let pressed = |key: Key| isize::from(input.is_key_just_pressed(key));
-        let paints = pressed(Key::Right) + isize::from(on(rects.map(|r| r.paints[1])))
-            - pressed(Key::Left)
-            - isize::from(on(rects.map(|r| r.paints[0])));
-        let pick = show.shown.to(show.wheel.picked()).repainted(paints);
-        show.shown = pick;
-        if !pick.locked() {
-            self.driven = pick;
+        show.shown = show.wheel.picked();
+        if showroom::unlocked(show.shown, self.best_ever) {
+            self.driven = show.shown;
         }
-        if input.is_key_just_pressed(Key::Escape) || on(rects.map(|r| r.back)) {
+        if ctx.input().is_key_just_pressed(Key::Escape) || on(rects.map(|r| r.back)) {
             self.leave_the_showroom(ctx, &mut show);
         }
         show
     }
 
-    /// While the showroom shows a type of car none of which can be driven
-    /// yet, that type (its row of [`config::SHOWROOM_CARS`]): its stand-in,
-    /// blacked out, is drawn in the car's place.
-    pub(crate) fn blacked_out(&self) -> Option<usize> {
+    /// Whether the showroom shows a paint not unlocked yet: the car is drawn
+    /// blacked out in its place.
+    pub(crate) fn blacked_out(&self) -> bool {
         self.showroom
             .filter(|show| show.there)
-            .map(|show| show.shown)
-            .filter(|pick| pick.locked())
-            .map(|pick| pick.car)
+            .is_some_and(|show| !showroom::unlocked(show.shown, self.best_ever))
     }
 
     /// The U-turn sign, or Escape, in the showroom: the way back begins. The main menu it
     /// goes back to is picked now, further on along the road: its drone's view
     /// begins past all that the showroom's road was streamed to, so that its
     /// traffic fills it ([`Self::title_start_from`]). Up in the sky, the
-    /// camera turns to the way that drone looks.
-    fn leave_the_showroom(&mut self, ctx: &EngineCtx, show: &mut Showroom) {
+    /// camera turns to the way that drone looks. The showroom's music and the
+    /// idling engine fade away as it rises ([`Self::showroom_sound_down`]),
+    /// and the paint driven is kept ([`Self::keep_save`]).
+    fn leave_the_showroom(&mut self, ctx: &mut EngineCtx, show: &mut Showroom) {
         let Some(title) = self.title else {
             return;
         };
+        self.showroom_sound_down(ctx);
+        self.keep_save();
         let streaming = ctx.scene().config();
         let far = show.s + f64::from(streaming.spawn_ahead + streaming.spawn_interval);
         let start = self.title_start_from(far);
@@ -4691,7 +4774,8 @@ impl CarRunner {
     /// the world moves on to the showroom: every car on the road goes, and
     /// the stream walks on to the showroom's place ([`Self::walk_to`]), with
     /// no traffic on any of it. The car is set down there in the middle lane,
-    /// to turn from where it is to be as the camera looks down at it.
+    /// to turn from where it is to be as the camera looks down at it; and the
+    /// showroom's music and the car's idling come in ([`Self::showroom_sound_up`]).
     fn move_to_the_showroom(&mut self, ctx: &mut EngineCtx) {
         let Some(mut show) = self.showroom else {
             return;
@@ -4707,6 +4791,38 @@ impl CarRunner {
         };
         self.brake_lit = false;
         self.place_player(ctx);
+        self.showroom_sound_up(ctx);
+    }
+
+    /// The showroom's sound comes in, from nothing, as the camera comes down
+    /// to the car from the top of its rise: its music
+    /// ([`config::SHOWROOM_MUSIC_ASSET`]), and the car's engine idling (its
+    /// hum, slowed to [`config::SHOWROOM_IDLE_RATE`]), soft under it.
+    fn showroom_sound_up(&mut self, ctx: &mut EngineCtx) {
+        let Some(sounds) = &self.sounds else {
+            return;
+        };
+        if self.showroom_sound.is_some() {
+            return;
+        }
+        let down = Duration::from_secs_f32(config::SHOWROOM_IN - Showroom::swap_at());
+        let audio = ctx.audio();
+        let music = audio.play_layer(sounds.showroom_music, Volume::SILENT);
+        audio.set_layer_volume(music, config::SHOWROOM_MUSIC_VOLUME, down);
+        let idle = audio.play_layer(sounds.engine_hum, Volume::SILENT);
+        audio.set_layer_rate(idle, config::SHOWROOM_IDLE_RATE, Duration::ZERO);
+        audio.set_layer_volume(idle, config::SHOWROOM_IDLE_VOLUME, down);
+        self.showroom_sound = Some(ShowroomSound { music, idle });
+    }
+
+    /// The showroom's sound goes, fading away as the camera rises on the way
+    /// back, gone by the top.
+    fn showroom_sound_down(&mut self, ctx: &mut EngineCtx) {
+        if let Some(sound) = self.showroom_sound.take() {
+            let rise = Duration::from_secs_f32(Showroom::swap_at());
+            ctx.audio().stop_layer(sound.music, rise);
+            ctx.audio().stop_layer(sound.idle, rise);
+        }
     }
 
     /// At the top of the rise on the way back, out of the camera's sight,
@@ -6960,6 +7076,7 @@ impl Game for CarRunner {
             crash_high: load(config::CRASH_HIGH_ASSET),
             siren: load(config::SIREN_ASSET),
             pass_by: load(config::PASS_BY_ASSET),
+            showroom_music: load(config::SHOWROOM_MUSIC_ASSET),
         };
         self.sounds = Some(sounds);
 
@@ -7057,24 +7174,34 @@ impl Game for CarRunner {
                 )
             })
             .collect();
-        // The showroom's stand-ins for the types of car not to be driven yet,
-        // each a shape of its own, blacked out.
-        let (black, _) = config::SHOWROOM_BLACKED_OUT;
-        self.blacked_out_cars = config::SHOWROOM_CARS
+        // The player's car in each of its paints: its own, and the rest, its
+        // bodywork's and its stripes' cells of its atlas filled.
+        let [body, stripes] = config::CAR_PAINT_CELLS;
+        self.player_paints = config::CAR_PAINTS
             .iter()
-            .enumerate()
-            .filter_map(|(row, car)| car.locked.map(|asset| (row, asset)))
-            .map(|(row, asset)| {
-                let model = load_blacked_out_model(
+            .map(|paint| match paint.colours {
+                None => self.player_car.clone(),
+                Some((bodywork, stripe)) => load_repainted_model(
                     &mut cache,
                     renderer,
-                    &asset_path(asset),
+                    &asset_path(config::PLAYER_CAR_ASSET),
                     fit_transform,
-                    [black[0], black[1], black[2]],
-                );
-                (row, model)
+                    CellFill {
+                        cells: [(body, bodywork), (stripes, stripe)],
+                        size: config::RIVAL_ATLAS_CELL,
+                    },
+                ),
             })
             .collect();
+        // And blacked out, for a paint not unlocked yet.
+        let (black, _) = config::SHOWROOM_BLACKED_OUT;
+        self.blacked_out_car = Some(load_blacked_out_model(
+            &mut cache,
+            renderer,
+            &asset_path(config::PLAYER_CAR_ASSET),
+            fit_transform,
+            [black[0], black[1], black[2]],
+        ));
         // The rival, after them: the player's car, black with a yellow stripe.
         debug_assert_eq!(self.traffic_cars.len(), config::RIVAL_CAR);
         self.traffic_cars.push(load_recoloured_model(
@@ -10952,7 +11079,7 @@ mod tests {
             "a headless run opens no audio device"
         );
         let files =
-            9 + config::CHIRP_ASSETS.len() + config::SKID_ASSETS.len() + config::HORN_ASSETS.len();
+            10 + config::CHIRP_ASSETS.len() + config::SKID_ASSETS.len() + config::HORN_ASSETS.len();
         assert_eq!(
             h.audio().sound_count(),
             files,
@@ -10970,6 +11097,7 @@ mod tests {
             sounds.crash_high,
             sounds.siren,
             sounds.pass_by,
+            sounds.showroom_music,
         ];
         distinct.extend(
             sounds
@@ -16053,11 +16181,35 @@ mod tests {
         press_unlockables(&mut game, &mut h);
         // The freeway's sound fades away as the camera rises off it.
         assert_eq!(h.audio().layer_volume(traffic), Some(Volume::SILENT));
+        assert_eq!(
+            game.showroom_sound, None,
+            "nothing yet: it comes at the top"
+        );
         let frames = h.frames_run();
         let moved = fly(&mut game, &mut h, |g| g.showroom.is_some_and(|s| s.ready()));
         assert_eq!(moved, 1, "the world moved on once, at the top");
         let seconds = (h.frames_run() - frames) as f32 * FIXED_DT;
         assert!((seconds - 2.5).abs() < 0.05, "in {seconds} s");
+        // The showroom's music up, and the car's engine idling soft under it,
+        // its hum slowed; no driving music.
+        let sounds = game.sounds.clone().expect("the sounds");
+        let sound = game.showroom_sound.expect("the showroom's sound");
+        let audio = h.audio();
+        assert_eq!(audio.layer_sound(sound.music), Some(sounds.showroom_music));
+        assert_eq!(
+            audio.layer_volume(sound.music),
+            Some(config::SHOWROOM_MUSIC_VOLUME)
+        );
+        assert_eq!(audio.layer_sound(sound.idle), Some(sounds.engine_hum));
+        assert_eq!(
+            audio.layer_volume(sound.idle),
+            Some(config::SHOWROOM_IDLE_VOLUME)
+        );
+        assert_eq!(
+            audio.layer_rate(sound.idle),
+            Some(config::SHOWROOM_IDLE_RATE)
+        );
+        assert_eq!(audio.looping(), None);
         // Further along, on a level road of three lanes, each its own, no
         // interchange near, and no traffic.
         let show = game.showroom.expect("the showroom");
@@ -16110,32 +16262,31 @@ mod tests {
             "{turned}"
         );
         assert_eq!(cars_on(&h), 0);
-        // Down the wheel of the types of car from the muscle cars: the
-        // crossovers and the sports cars, none to be driven yet, each its
-        // stand-in blacked out in the car's place, no headlamps lit, the car
-        // driven still the muscle car; and round to the muscle cars again.
-        // Left and Right: only the one paint.
+        // Down the wheel of the paints from the car's own: with no best yet,
+        // every other one locked, the car blacked out in its place, no
+        // headlamps lit, the paint driven still its own; and round, past the
+        // hidden one, to its own again. Space does nothing.
         let lights =
             |game: &CarRunner, h: &Headless| game.night_lights(h.scene().world(), 1.0).len();
         let lit = lights(&game, &h);
-        let stand_ins = [None, Some(2), Some(0), None];
-        for (step, stand_in) in stand_ins.into_iter().enumerate() {
+        let headlamps = game.player_car.headlamps.len();
+        assert_eq!(game.best_ever, 0);
+        for step in 0..=config::CAR_PAINTS.len() {
             if step > 0 {
                 tap(&mut game, &mut h, Key::Down);
             }
-            for key in [Key::Left, Key::Right, Key::Space] {
-                tap(&mut game, &mut h, key);
-            }
-            assert_eq!(game.blacked_out(), stand_in, "step {step}");
-            assert_eq!(game.driven, Pick::default());
-            let headlamps = game.player_car.headlamps.len();
-            let less = if stand_in.is_some() { headlamps } else { 0 };
+            tap(&mut game, &mut h, Key::Space);
+            let shown = step % config::CAR_PAINTS.len();
+            assert_eq!(game.showroom.map(|s| s.shown), Some(shown), "step {step}");
+            assert_eq!(game.blacked_out(), shown != 0, "step {step}");
+            assert_eq!(game.driven, 0);
+            let less = if shown != 0 { headlamps } else { 0 };
             assert_eq!(lights(&game, &h), lit - less, "step {step}");
         }
-        // Down, to the crossovers: the SUV, drawn flat black in the car's
-        // place, its own meshes coloured black, no clear coat, nothing lit.
+        // Down, to white with black stripes, locked: the car drawn flat black
+        // in its place, no clear coat, nothing lit.
         tap(&mut game, &mut h, Key::Down);
-        assert_eq!(game.showroom.map(|s| s.shown.car), Some(2));
+        assert_eq!(game.showroom.map(|s| s.shown), Some(1));
         let player = game.player.expect("the car");
         let at = h
             .scene()
@@ -16143,16 +16294,10 @@ mod tests {
             .get::<&TransformComponent>(player)
             .expect("placed")
             .transform;
-        let crossover = game
-            .blacked_out_cars
-            .iter()
-            .find(|(row, _)| *row == 2)
-            .map(|(_, model)| model.clone())
-            .expect("the SUV, blacked out");
-        assert!(crossover.parts.len() > 10, "its shape");
+        let blacked = game.blacked_out_car.clone().expect("the car, blacked out");
+        assert!(blacked.parts.len() > 3, "its shape");
         let draws = next_frame_draws(&mut game, &mut h);
-        // Its meshes, wherever on it.
-        let ours: Vec<_> = crossover.parts.iter().map(|part| part.mesh_in(0)).collect();
+        let ours: Vec<_> = blacked.parts.iter().map(|part| part.mesh_in(0)).collect();
         let mut drawn = draws.iter().filter(|d| ours.contains(&d.mesh));
         assert!(
             drawn
@@ -16162,27 +16307,109 @@ mod tests {
         );
         let (black, coat) = config::SHOWROOM_BLACKED_OUT;
         assert_eq!((black, coat), ([0.0, 0.0, 0.0, 1.0], 0.0), "flat black");
-        assert!(crossover.parts.iter().all(|part| drawn
-            .clone()
-            .any(|d| d.mesh == part.mesh_in(0)
+        assert!(blacked
+            .parts
+            .iter()
+            .all(|part| drawn.clone().any(|d| d.mesh == part.mesh_in(0)
                 && d.material.base_color == black
                 && d.material.clearcoat == coat)));
         assert!(
             drawn.all(|d| d.material.emissive == [0.0; 3]),
             "nothing lit"
         );
-        // A tap on the item over the band: the muscle car again, driven.
-        let wheel = game.showroom_rects(h.renderer()).expect("its wheel").cars;
+        // A tap on the item over the band: its own paint again.
+        let wheel = game.showroom_rects(h.renderer()).expect("its wheel").paints;
         let band = [
             wheel.band[0] + wheel.band[2] * 0.5,
             wheel.band[1] + wheel.band[3] * 0.5,
         ];
         h.run(&mut game, 30);
         tap_at(&mut game, &mut h, [band[0], band[1] - wheel.spacing]);
-        assert_eq!(game.showroom.map(|s| s.shown.car), Some(1));
-        assert_eq!(game.blacked_out(), None);
+        assert_eq!(game.showroom.map(|s| s.shown), Some(0));
+        assert!(!game.blacked_out());
         assert_eq!(game.state, GameState::Unlockables);
-        assert_eq!(game.driven, Pick::default());
+        assert_eq!(game.driven, 0);
+    }
+
+    #[test]
+    fn a_paint_unlocked_by_the_best_score_is_driven_as_it_is_picked_and_drawn_in_it() {
+        let (mut game, mut h) = on_the_title(5);
+        // A best of 45,000: white and blue unlocked, red not.
+        game.best_ever = 45_000;
+        press_unlockables(&mut game, &mut h);
+        fly(&mut game, &mut h, |g| g.showroom.is_some_and(|s| s.ready()));
+        tap(&mut game, &mut h, Key::Down);
+        tap(&mut game, &mut h, Key::Down);
+        assert_eq!(game.showroom.map(|s| s.shown), Some(2));
+        assert!(!game.blacked_out());
+        assert_eq!(game.driven, 2, "blue with white stripes, driven");
+        // Drawn in it: its own atlas, not the car's own.
+        let atlas = |model: &Model| model.parts.iter().find_map(|part| part.texture);
+        let blue = atlas(&game.player_paints[2]).expect("its atlas");
+        assert_ne!(Some(blue), atlas(&game.player_paints[0]));
+        let draws = next_frame_draws(&mut game, &mut h);
+        assert!(draws.iter().any(|d| d.texture == Some(blue)), "in blue");
+        // On to red: locked; the car blacked out, blue still driven.
+        tap(&mut game, &mut h, Key::Down);
+        assert!(game.blacked_out());
+        assert_eq!(game.driven, 2);
+        // Back, and on the road the car is blue.
+        tap(&mut game, &mut h, Key::Escape);
+        fly(&mut game, &mut h, |g| g.showroom.is_none());
+        let draws = next_frame_draws(&mut game, &mut h);
+        assert!(!draws
+            .iter()
+            .any(|d| d.texture == atlas(&game.player_paints[0])));
+    }
+
+    #[test]
+    fn the_best_of_any_run_is_kept_from_one_launch_to_the_next() {
+        let folder = std::env::temp_dir().join(format!("offramp-best-{}", std::process::id()));
+        let path = folder.join("save.txt");
+        let mut game = CarRunner::new().with_save(Some(path.clone()));
+        assert_eq!((game.best_ever, game.driven), (0, 0), "a fresh save");
+        // A run of 25,000: the best, kept, white and black unlocked.
+        game.beat_best_ever(25_000);
+        assert_eq!(
+            Save::load(&path),
+            Save {
+                best: 25_000,
+                paint: 0
+            }
+        );
+        assert!(showroom::unlocked(1, game.best_ever) && !showroom::unlocked(2, game.best_ever));
+        // A lower one leaves it.
+        game.beat_best_ever(10_000);
+        assert_eq!(Save::load(&path).best, 25_000);
+        // The next launch reads it, and drives the paint picked, if it is
+        // still unlocked.
+        Save {
+            best: 25_000,
+            paint: 1,
+        }
+        .store(&path)
+        .expect("kept");
+        let next = CarRunner::new().with_save(Some(path.clone()));
+        assert_eq!((next.best_ever, next.driven), (25_000, 1));
+        Save {
+            best: 25_000,
+            paint: 4,
+        }
+        .store(&path)
+        .expect("kept");
+        assert_eq!(CarRunner::new().with_save(Some(path.clone())).driven, 0);
+        // A preview keeps nothing.
+        let mut preview = CarRunner::new()
+            .with_save(Some(path.clone()))
+            .with_best(100_000);
+        assert_eq!(preview.best_ever, 100_000);
+        preview.beat_best_ever(150_000);
+        assert_eq!(Save::load(&path).best, 25_000);
+        std::fs::remove_dir_all(&folder).expect("cleaned up");
+        // A run's end makes its score the best of any, when it beats it.
+        let (mut game, mut h) = started();
+        assert!(drive_until_over(&mut game, &mut h, 3000), "a crash");
+        assert_eq!(game.best_ever, game.score());
     }
 
     #[test]
@@ -16195,11 +16422,16 @@ mod tests {
         // The U-turn sign stands where the pause button does while driving.
         let rects = game.showroom_rects(h.renderer()).expect("its buttons");
         assert_eq!(Some(rects.back), game.pause_button_rect(h.renderer()));
+        let sound = game.showroom_sound.expect("the showroom's sound");
         click(&mut game, &mut h, rects.back);
         assert!(
             game.showroom.is_some_and(|s| s.leaving.is_some()),
             "going back"
         );
+        // The showroom's music and the idling engine go as the camera rises.
+        assert_eq!(game.showroom_sound, None);
+        assert_eq!(h.audio().layer_volume(sound.music), None);
+        assert_eq!(h.audio().layer_volume(sound.idle), None);
         let moved = fly(&mut game, &mut h, |g| g.showroom.is_none());
         assert_eq!(moved, 1, "the world moved on once, at the top");
         // The main menu, UNLOCKABLES highlighted, taking its keys: its drone's
@@ -16242,7 +16474,10 @@ mod tests {
             Some(show.s),
             "a place of its own"
         );
+        let again = game.showroom_sound.expect("its sound again");
+        assert_ne!(again, sound, "begun afresh");
         tap(&mut game, &mut h, Key::Escape);
+        assert_eq!(h.audio().layer_volume(again.music), None);
         fly(&mut game, &mut h, |g| g.showroom.is_none());
         tap(&mut game, &mut h, Key::Up);
         tap(&mut game, &mut h, Key::Up);

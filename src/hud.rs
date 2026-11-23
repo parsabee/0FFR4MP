@@ -152,10 +152,10 @@ use crate::config::{
     LANE_WIDTH, PLAYER_Y, TITLE_ENGINE_MOST, TITLE_ENGINE_SIZE, TITLE_STACK_AT,
 };
 use crate::config::{
-    HUD_BROWSE_DIM, HUD_BROWSE_GAP, HUD_BROWSE_PT, HUD_BUTTON_DIM, HUD_BUTTON_FRAME,
-    HUD_BUTTON_GAP, HUD_BUTTON_MAIN_PT, HUD_BUTTON_PAD, HUD_BUTTON_SHADOW, HUD_BUTTON_WASH,
-    HUD_CAR_TYPE_PT, HUD_MENU_BOTTOM, HUD_SHOWROOM_TOP, HUD_U_TURN, HUD_WHEEL_GAP, SHOWROOM_CARS,
-    WHEEL_SPREAD_DEG,
+    CAR_PAINTS, HIDDEN_PAINT, HUD_BUTTON_DIM, HUD_BUTTON_FRAME, HUD_BUTTON_GAP, HUD_BUTTON_MAIN_PT,
+    HUD_BUTTON_PAD, HUD_BUTTON_SHADOW, HUD_BUTTON_WASH, HUD_MENU_BOTTOM, HUD_PAINT_HINT_PAD,
+    HUD_PAINT_HINT_PT, HUD_PAINT_PT, HUD_RIBBON_HIGH, HUD_RIBBON_LONG, HUD_RIBBON_STRIPE,
+    HUD_SHOWROOM_PT, HUD_U_TURN, HUD_WHEEL_GAP, WHEEL_SPREAD_DEG,
 };
 use crate::cops::Beacon;
 use crate::game::{Bonus, BonusKind, CarRunner, GameState};
@@ -384,30 +384,40 @@ fn main_legends() -> [&'static str; 3] {
 }
 const _: () = assert!(<MainChoice as Choice>::ALL.len() == 3);
 
-/// The showroom's types of car's names, in order round its wheel.
-fn car_legends() -> [&'static str; SHOWROOM_CARS.len()] {
-    SHOWROOM_CARS.map(|car| car.name)
+/// A colour of a paint (sRGB bytes) as the overlay draws it, `opaque`.
+fn paint_colour([r, g, b]: [u8; 3], opaque: f32) -> [f32; 4] {
+    [
+        f32::from(r) / 255.0,
+        f32::from(g) / 255.0,
+        f32::from(b) / 255.0,
+        opaque,
+    ]
 }
 
 /// Where the showroom's buttons stand, in drawable pixels
 /// ([`CarRunner::showroom_rects`]).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct ShowroomRects {
-    /// The wheel of the types of car.
-    pub(crate) cars: WheelRects,
-    /// The arrows either side of its band, for going through the paints of
-    /// the type shown: left, then right.
-    pub(crate) paints: [[f32; 4]; 2],
+    /// The wheel of the paints.
+    pub(crate) paints: WheelRects,
+    /// Where the hint plate hangs while the paint shown is locked (not a
+    /// button: it takes no clicks).
+    pub(crate) hint: [f32; 4],
     /// The U-turn sign for going back, in the top-right corner.
     pub(crate) back: [f32; 4],
 }
 
 /// Where the showroom's parts stand ([`HudAssets::showroom_layout`]).
 struct ShowroomLayout {
-    /// Its scale.
+    /// The wheel's scale.
     screen: Screen,
+    /// The score's signs' scale, which the UNLOCKABLES sign and the hint
+    /// plate stand at, where those stand while driving.
+    top: Screen,
     /// The UNLOCKABLES sign.
     sign: [f32; 4],
+    /// The size of its lettering, in pixels.
+    sign_px: f32,
     /// Its buttons.
     rects: ShowroomRects,
 }
@@ -938,7 +948,26 @@ impl HudAssets {
         top: f32,
         screen: &Screen,
     ) -> WheelRects {
-        let wide = self.wheel_width(legends, pt, screen);
+        self.wheel_rects_wide(
+            self.wheel_width(legends, pt, screen),
+            pt,
+            centre_x,
+            top,
+            screen,
+        )
+    }
+
+    /// Where a wheel `wide` wide stands ([`WheelRects`]), centred on
+    /// `centre_x` from `top` down, at `screen`'s scale, its band as tall as a
+    /// button lettered `pt` points.
+    fn wheel_rects_wide(
+        &self,
+        wide: f32,
+        pt: f32,
+        centre_x: f32,
+        top: f32,
+        screen: &Screen,
+    ) -> WheelRects {
         let tall = self.wheel_height(pt, screen);
         let band_h = self.button_height(pt, screen);
         let left = centre_x - wide * 0.5;
@@ -963,12 +992,7 @@ impl HudAssets {
         emit: &mut impl FnMut(OverlayQuad),
     ) {
         let band = rects.band;
-        let radius = HUD_BUTTON_FRAME.scaled(screen.ui).radius;
-        self.signs.rounded_rect(band, radius, HUD_BUTTON_WASH, emit);
-        if screen.glow[3] > 0.0 {
-            self.signs.halo(band, radius, screen.glow, emit);
-        }
-        self.signs.outline(band, radius, HUD_WHITE, emit);
+        self.wheel_band(band, screen, emit);
         let [cx, middle] = [band[0] + band[2] * 0.5, band[1] + band[3] * 0.5];
         for (i, legend) in legends.iter().enumerate() {
             let (down, size, opaque) = place(wheel.offset(i));
@@ -984,6 +1008,16 @@ impl HudAssets {
             let baseline = middle + down * rects.spacing + cap * 0.5;
             self.centred(legend, cx, baseline, style, emit);
         }
+    }
+
+    /// A wheel's band at `band`, highlighted as a menu's button is.
+    fn wheel_band(&self, band: [f32; 4], screen: &Screen, emit: &mut impl FnMut(OverlayQuad)) {
+        let radius = HUD_BUTTON_FRAME.scaled(screen.ui).radius;
+        self.signs.rounded_rect(band, radius, HUD_BUTTON_WASH, emit);
+        if screen.glow[3] > 0.0 {
+            self.signs.halo(band, radius, screen.glow, emit);
+        }
+        self.signs.outline(band, radius, HUD_WHITE, emit);
     }
 
     /// A button's height at `screen`'s scale, its lettering `pt` points.
@@ -1120,108 +1154,117 @@ impl HudAssets {
         }
     }
 
-    /// The width of the showroom's wheel of the types of car with the arrows
-    /// either side of it, at `screen`'s scale.
-    fn browse_width(&self, screen: &Screen) -> f32 {
-        self.wheel_width(&car_legends(), HUD_CAR_TYPE_PT, screen)
-            + 2.0 * (screen.pt(HUD_BROWSE_GAP) + screen.pt(HUD_BROWSE_PT))
+    /// The paints' wheel's band at `screen`'s scale: as tall as a menu's
+    /// button lettered [`HUD_PAINT_PT`], and as wide as a ribbon needs.
+    fn paints_band(&self, screen: &Screen) -> [f32; 2] {
+        let frame = HUD_BUTTON_FRAME.scaled(screen.ui);
+        let high = self.button_height(HUD_PAINT_PT, screen);
+        let ribbon = high * HUD_RIBBON_HIGH * HUD_RIBBON_LONG;
+        [
+            ribbon + 2.0 * (screen.pt(HUD_BUTTON_PAD[0]) + frame.edge()),
+            high,
+        ]
     }
 
-    /// The UNLOCKABLES sign's width at `screen`'s scale: as wide as the
-    /// game-over board, or as its lettering needs.
-    fn unlockables_width(&self, screen: &Screen) -> f32 {
-        let frame = HUD_PLAQUE_FRAME.scaled(screen.ui);
-        let legend = Style::new(screen.pt(HUD_PAUSED_PT), HUD_WHITE).tracked(HUD_TRACK_WORDMARK);
-        let needs =
-            self.width("UNLOCKABLES", legend) + 2.0 * (screen.pt(HUD_PAUSED_PAD) + frame.edge());
-        needs.max(screen.pt(HUD_BOARD_WIDTH))
+    /// The lettering of the hint plate's hint at `screen`'s scale: black.
+    fn hint_legend(&self, screen: &Screen) -> Style {
+        Style::new(screen.pt(HUD_PAINT_HINT_PT), HUD_INK).tracked(HUD_TRACK_STRIP)
     }
 
-    /// Where the showroom's parts stand on `screen` ([`ShowroomLayout`]), its
-    /// U-turn sign at `back` (the pause button's corner square): the
-    /// UNLOCKABLES sign high, over the sky (under the U-turn sign, if the two
-    /// would meet), and low, at the foot, where the main menu's wheel stands,
-    /// the wheel of the types of car, the arrows for the paints either side of
-    /// its band, leaving the car clear between them. Each is measured at its tuned size and shrinks, if it
-    /// must, to fit the safe area's width; then all of them together, if they
-    /// must, to fit its height.
-    fn showroom_layout(&self, screen: &Screen, back: [f32; 4]) -> ShowroomLayout {
+    /// The hint plate's width at `screen`'s scale: as wide as the widest hint
+    /// needs, so that it stands the same whichever it shows, and at least
+    /// `square` wide.
+    fn paint_hint_width(&self, screen: &Screen, square: f32) -> f32 {
+        let frame = HUD_SCORE_FRAME.scaled(screen.ui);
+        let legend = self.hint_legend(screen);
+        let room = 2.0 * (screen.pt(HUD_PAINT_HINT_PAD) + frame.edge());
+        let widest = CAR_PAINTS
+            .iter()
+            .map(|paint| self.width(paint.hint, legend))
+            .fold(0.0, f32::max);
+        (widest + room).max(square)
+    }
+
+    /// Where the showroom's parts stand on `screen` ([`ShowroomLayout`]),
+    /// the signs along the top laid out as `layout` has them while driving:
+    /// the UNLOCKABLES sign where the score's plate stands, as tall, and as
+    /// wide as its lettering needs (its lettering smaller, if it must be, to
+    /// stand clear of the U-turn sign); the hint plate's place under it, where
+    /// the spare life's sign and the "×2" stand; the U-turn sign in the
+    /// pause button's corner square; and low, at the foot, where the main
+    /// menu's wheel stands, the wheel of the paints, leaving the car clear.
+    /// The wheel shrinks, if it must, to fit the safe area's width, and
+    /// under the hint, its height.
+    fn showroom_layout(&self, screen: &Screen, layout: TopLayout) -> ShowroomLayout {
+        let tops = self.top_rects(HUD_SCORE_ROOM, layout, screen);
+        let top = screen.scaled(screen.tuning.score * layout.score);
+        let back = tops.pause;
+        // The sign.
+        let frame = HUD_SCORE_FRAME.scaled(top.ui);
+        let room = 2.0 * (top.pt(HUD_SCORE_PAD[0]) + frame.edge());
+        let tuned = Style::new(top.pt(HUD_SHOWROOM_PT), HUD_WHITE).tracked(HUD_TRACK_WORDMARK);
+        let clear = back[0] - top.pt(HUD_DOUBLE_GAP) - tops.plate[0];
+        let wide = self.width("UNLOCKABLES", tuned) + room;
+        let sign_px = tuned.px * ((clear - room) / (wide - room)).min(1.0);
+        let sign_w = wide.min(clear);
+        let sign = [tops.plate[0], tops.plate[1], sign_w, tops.plate[3]];
+        // The hint plate's place, under it, where the spare life's sign
+        // stands: as tall as it.
+        let square = tops.life[3];
+        let hint = [
+            sign[0],
+            tops.life[1],
+            self.paint_hint_width(&top, square),
+            square,
+        ];
+        // The wheel.
         let tuned = screen.scaled(screen.tuning.title);
         let margin = screen.pt(HUD_MARGIN);
-        let [_, top, width, height] = screen.safe;
-        let widest = self
-            .unlockables_width(&tuned)
-            .max(self.browse_width(&tuned));
-        let wide = tuned.scaled(((width - 2.0 * margin) / widest).min(1.0));
+        let [_, safe_top, width, height] = screen.safe;
+        let wide = tuned.scaled(((width - 2.0 * margin) / self.paints_band(&tuned)[0]).min(1.0));
+        let under = hint[1] + hint[3] - safe_top + screen.pt(HUD_TITLE_GAP);
+        let tall = |s: &Screen| self.wheel_height(HUD_PAINT_PT, s) + s.pt(HUD_MENU_BOTTOM);
+        let s = wide.scaled(((height - under) / tall(&wide)).min(1.0));
         let [cx, _] = screen.centre();
-        // Under the U-turn sign, if it stands where the sign would.
-        let sign_top = |s: &Screen| {
-            let w = self.unlockables_width(s);
-            let at = top + s.pt(HUD_SHOWROOM_TOP);
-            let clear = s.pt(HUD_STACK_GAP);
-            let meets = cx + w * 0.5 + clear > back[0] && at < back[1] + back[3] + clear;
-            if meets {
-                back[1] + back[3] + clear
-            } else {
-                at
-            }
-        };
-        let tall = |s: &Screen| {
-            sign_top(s) - top
-                + self.paused_height(s)
-                + s.pt(HUD_TITLE_GAP)
-                + self.wheel_height(HUD_CAR_TYPE_PT, s)
-                + s.pt(HUD_MENU_BOTTOM)
-        };
-        let s = wide.scaled((height / tall(&wide)).min(1.0));
-        let sign_w = self.unlockables_width(&s);
-        let sign = [
-            cx - sign_w * 0.5,
-            sign_top(&s),
-            sign_w,
-            self.paused_height(&s),
-        ];
         let wheel_top =
-            top + height - s.pt(HUD_MENU_BOTTOM) - self.wheel_height(HUD_CAR_TYPE_PT, &s);
-        let cars = self.wheel_rects(&car_legends(), HUD_CAR_TYPE_PT, cx, wheel_top, &s);
-        let row = cars.band;
-        let (arrow, gap) = (s.pt(HUD_BROWSE_PT), s.pt(HUD_BROWSE_GAP));
-        let mid = row[1] + row[3] * 0.5 - arrow * 0.5;
+            safe_top + height - s.pt(HUD_MENU_BOTTOM) - self.wheel_height(HUD_PAINT_PT, &s);
+        let paints =
+            self.wheel_rects_wide(self.paints_band(&s)[0], HUD_PAINT_PT, cx, wheel_top, &s);
         ShowroomLayout {
             screen: s,
+            top,
             sign,
-            rects: ShowroomRects {
-                cars,
-                paints: [
-                    [row[0] - gap - arrow, mid, arrow, arrow],
-                    [row[0] + row[2] + gap, mid, arrow, arrow],
-                ],
-                back,
-            },
+            sign_px,
+            rects: ShowroomRects { paints, hint, back },
         }
     }
 
-    /// The showroom's signs ([`Self::showroom_layout`]): the green
-    /// UNLOCKABLES sign; at the foot, the wheel of the types of car, turned as
-    /// `show`'s is, and either side of its band the arrows for the paints of
-    /// the one shown, dimmed while it has only the one; and in the corner, at
-    /// `back`, the U-turn sign: a white regulatory sign, black bordered, its
+    /// The showroom's signs ([`Self::showroom_layout`], the signs along the
+    /// top as `layout` has them): the green UNLOCKABLES sign; under it, while
+    /// the paint shown is locked (with a best score of `best`), a yellow plate
+    /// with the word hinting how to unlock it; at the foot, the wheel of the
+    /// paints, turned as `show`'s is ([`Self::paint_wheel`]); and in the
+    /// corner, the U-turn sign: a white regulatory sign, black bordered, its
     /// black arrow turning back.
     fn showroom(
         &self,
         screen: &Screen,
-        back: [f32; 4],
+        layout: TopLayout,
         show: &Showroom,
+        best: u64,
         emit: &mut impl FnMut(OverlayQuad),
     ) {
-        let layout = self.showroom_layout(screen, back);
-        let s = &layout.screen;
-        let frame = HUD_PLAQUE_FRAME.scaled(s.ui);
+        let layout = self.showroom_layout(screen, layout);
+        let top = &layout.top;
+        let frame = HUD_SCORE_FRAME.scaled(top.ui);
         self.signs
-            .plate(layout.sign, frame, HUD_GREEN, HUD_WHITE, s.glow, emit);
-        let legend = Style::new(s.pt(HUD_PAUSED_PT), HUD_WHITE)
-            .tracked(HUD_TRACK_WORDMARK)
-            .glowing(s.glow);
+            .plate(layout.sign, frame, HUD_GREEN, HUD_WHITE, top.glow, emit);
+        let legend = Style {
+            px: layout.sign_px,
+            ..Style::new(top.pt(HUD_SHOWROOM_PT), HUD_WHITE)
+                .tracked(HUD_TRACK_WORDMARK)
+                .glowing(top.glow)
+        };
         let cap = self.cap_px(legend.px);
         let [x, y, w, h] = layout.sign;
         self.centred(
@@ -1232,24 +1275,73 @@ impl HudAssets {
             emit,
         );
 
-        let rects = &layout.rects;
-        let legends = car_legends();
-        self.wheel(rects.cars, &legends, &show.wheel, HUD_CAR_TYPE_PT, s, emit);
-        let ink = if show.shown.paints() > 1 {
-            HUD_WHITE
-        } else {
-            [1.0, 1.0, 1.0, HUD_BROWSE_DIM]
-        };
-        let mut shadow = HUD_BUTTON_SHADOW;
-        shadow[3] *= ink[3];
-        for (rect, arrow) in rects.paints.iter().zip([Arrow::Left, Arrow::Right]) {
-            let centre = [rect[0] + rect[2] * 0.5, rect[1] + rect[3] * 0.5];
+        if let Some(word) = crate::showroom::hint(show.shown, best) {
+            let plate = layout.rects.hint;
             self.signs
-                .arrow(centre, rect[2] * 1.18, arrow, shadow, emit);
-            self.signs.arrow(centre, rect[2], arrow, ink, emit);
+                .plate(plate, frame, HUD_YELLOW, HUD_INK, NO_GLOW, emit);
+            let legend = self.hint_legend(top);
+            let cap = self.cap_px(legend.px);
+            let [x, y, w, h] = plate;
+            self.centred(word, x + w * 0.5, y + (h + cap) * 0.5, legend, emit);
         }
 
-        self.u_turn_sign(rects.back, screen, emit);
+        self.paint_wheel(layout.rects.paints, &show.wheel, best, &layout.screen, emit);
+        self.u_turn_sign(layout.rects.back, screen, emit);
+    }
+
+    /// The wheel of the car's paints at `rects`, turned as `wheel` is: its
+    /// band highlighted as a menu's button is, and round it each paint as a
+    /// ribbon, in its bodywork's colour with one stripe along it in its
+    /// stripes', edged in white, smaller and fainter round from the band. A
+    /// hidden one still locked, with a best score of `best`, stands as its
+    /// name ([`HIDDEN_PAINT`]) instead.
+    fn paint_wheel(
+        &self,
+        rects: WheelRects,
+        wheel: &Wheel,
+        best: u64,
+        screen: &Screen,
+        emit: &mut impl FnMut(OverlayQuad),
+    ) {
+        self.wheel_band(rects.band, screen, emit);
+        let band = rects.band;
+        let [cx, middle] = [band[0] + band[2] * 0.5, band[1] + band[3] * 0.5];
+        let high = band[3] * HUD_RIBBON_HIGH;
+        for (i, paint) in CAR_PAINTS.iter().enumerate() {
+            let (down, size, opaque) = place(wheel.offset(i));
+            if opaque <= 0.0 || size <= 0.0 {
+                continue;
+            }
+            let y = middle + down * rects.spacing;
+            if crate::showroom::hidden(i, best) {
+                let mut shadow = HUD_BUTTON_SHADOW;
+                shadow[3] *= opaque;
+                let style = Style::new(screen.pt(HUD_PAINT_PT) * size, [1.0, 1.0, 1.0, opaque])
+                    .tracked(HUD_TRACK_BUTTON)
+                    .glowing(shadow);
+                let cap = self.cap_px(style.px);
+                self.centred(HIDDEN_PAINT, cx, y + cap * 0.5, style, emit);
+                continue;
+            }
+            let (body, stripe) = paint.swatch();
+            let h = high * size;
+            let w = h * HUD_RIBBON_LONG;
+            let ribbon = [cx - w * 0.5, y - h * 0.5, w, h];
+            let radius = h * 0.25;
+            let mut shadow = HUD_BUTTON_SHADOW;
+            shadow[3] *= opaque;
+            self.signs.halo(ribbon, radius, shadow, emit);
+            self.signs
+                .rounded_rect(ribbon, radius, paint_colour(body, opaque), emit);
+            let thick = h * HUD_RIBBON_STRIPE;
+            self.signs.fill(
+                [ribbon[0], y - thick * 0.5, w, thick],
+                paint_colour(stripe, opaque),
+                emit,
+            );
+            self.signs
+                .outline(ribbon, radius, [1.0, 1.0, 1.0, 0.9 * opaque], emit);
+        }
     }
 
     /// The U-turn sign filling `rect`: a white regulatory sign, its corners
@@ -2222,14 +2314,12 @@ impl CarRunner {
     }
 
     /// Where the showroom's buttons stand on `renderer`'s screen
-    /// ([`ShowroomRects`]): the wheel of the types of car, the paint arrows
-    /// either side of its band, and the U-turn sign in the pause button's
-    /// corner square.
+    /// ([`ShowroomRects`]): the wheel of the paints, the hint plate's place,
+    /// and the U-turn sign in the pause button's corner square.
     pub(crate) fn showroom_rects(&self, renderer: &dyn Renderer) -> Option<ShowroomRects> {
         let hud = self.hud.as_ref()?;
         let (screen, layout) = self.top_layout_on(hud, renderer);
-        let back = hud.top_rects(HUD_SCORE_ROOM, layout, &screen).pause;
-        Some(hud.showroom_layout(&screen, back).rects)
+        Some(hud.showroom_layout(&screen, layout).rects)
     }
 
     /// Where the pause menu's buttons stand on `renderer`'s screen, RESUME
@@ -2336,9 +2426,8 @@ impl CarRunner {
                     }
                     let signs = show.signs();
                     if signs > 0.0 {
-                        let back = hud.top_rects(HUD_SCORE_ROOM, layout, &screen).pause;
                         let mut emit = faded(signs, &mut emit);
-                        hud.showroom(&screen, back, show, &mut emit);
+                        hud.showroom(&screen, layout, show, self.best_ever, &mut emit);
                     }
                 }
             }
@@ -4568,8 +4657,8 @@ mod tests {
                     "{what}: the sign over the wheel"
                 );
                 // The showroom: within the safe area, its sign clear of the
-                // U-turn sign, and the wheel of the types of car under it, the
-                // arrows for the paints beside its band.
+                // U-turn sign, the hint plate's place under it, and the wheel
+                // of the paints under that.
                 fit(&mut showroom, &mut sh);
                 let quads = hud_frame(&mut showroom, &mut sh);
                 assert_within_safe(&quads, safe, &format!("{what} showroom"));
@@ -4577,15 +4666,19 @@ mod tests {
                 let sign = bounds(sign_quads(&showroom, &quads, HUD_GREEN));
                 let back = rects.back;
                 assert!(
-                    sign[2] <= back[0] || sign[1] >= back[1] + back[3],
+                    sign[2] <= back[0],
                     "{what}: the sign clear of the U-turn sign"
                 );
-                let [left, right] = rects.paints;
-                let (band, area) = (rects.cars.band, rects.cars.area);
-                assert!(area[1] >= sign[3], "{what}: the wheel under the sign");
+                let (hint, area) = (rects.hint, rects.paints.area);
+                assert!(hint[1] > sign[1], "{what}: the hint under the sign");
                 assert!(
-                    left[0] + left[2] <= band[0] && right[0] >= band[0] + band[2],
-                    "{what}: the arrows beside its band"
+                    hint[1] + hint[3] <= area[1],
+                    "{what}: the wheel under the hint"
+                );
+                let [_, top, width, _] = safe;
+                assert!(
+                    hint[0] >= safe[0] && hint[0] + hint[2] <= safe[0] + width && hint[1] >= top,
+                    "{what}: the hint within the safe area"
                 );
                 // Paused: the pause menu within the safe area.
                 fit(&mut paused, &mut ph);
@@ -4625,8 +4718,17 @@ mod tests {
         x >= within[0] && x <= within[0] + within[2] && y >= within[1] && y <= within[1] + within[3]
     }
 
+    /// How many of `quads` are drawn in `colour` with their middles in
+    /// `rect`.
+    fn coloured_in(quads: &[OverlayQuad], colour: [f32; 4], rect: [f32; 4]) -> usize {
+        quads
+            .iter()
+            .filter(|q| q.color == colour && middle_in(q.rect, rect))
+            .count()
+    }
+
     #[test]
-    fn the_showroom_shows_its_sign_a_wheel_of_the_types_of_car_and_a_u_turn_sign() {
+    fn the_showroom_has_its_sign_where_the_score_stands_a_wheel_of_ribbons_and_a_u_turn_sign() {
         let (mut game, mut h) = in_the_showroom();
         let quads = hud_frame(&mut game, &mut h);
         let (sw, sh) = h.renderer().surface_size();
@@ -4637,74 +4739,28 @@ mod tests {
                 .any(|q| q.fill == OverlayFill::Solid && q.rect == [0.0, 0.0, w, ht]),
             "nothing over the scene"
         );
-        // Its lettering: the sign and the types of car, no more.
+        // Its lettering: the sign, and over the wheel's band the hidden
+        // paint, round from the last; no hint, the car's own paint shown.
         assert_eq!(
             text_quads(&game, &quads).len(),
-            glyphs_in(
-                &game,
-                &["UNLOCKABLES", "SPORTS CARS", "MUSCLE CARS", "CROSSOVERS"]
-            ),
+            glyphs_in(&game, &["UNLOCKABLES", "..."]),
         );
-        // The green sign high; the wheel low, where the main menu's stands, the
-        // middle of the screen clear for the car: the muscle cars in its band,
-        // the crossovers under them and the sports cars over them.
-        let sign = bounds(sign_quads(&game, &quads, HUD_GREEN));
-        assert!(sign[3] < 0.3 * ht, "the sign high: {sign:?}");
+        assert!(sign_quads(&game, &quads, HUD_YELLOW).is_empty(), "no hint");
+        // The green sign where the score's plate stands while driving, as
+        // tall, clear of the U-turn sign, which stands where the pause button
+        // does: a white sign, its arrow in ink.
+        let tops = top_rects_of(&game, &h);
         let rects = game.showroom_rects(h.renderer()).expect("its buttons");
+        let sign = bounds(sign_quads(&game, &quads, HUD_GREEN));
+        let plate = tops.plate;
+        let outset = (sign[3] - sign[1] - plate[3]) * 0.5;
         assert!(
-            rects.cars.area[1] > 0.55 * ht,
-            "the wheel low: {:?}",
-            rects.cars
+            (0.0..8.0).contains(&outset)
+                && (sign[0] + outset - plate[0]).abs() < 1.0
+                && (sign[1] + outset - plate[1]).abs() < 1.0,
+            "where the score stands: {sign:?} {plate:?}"
         );
-        assert!(
-            rects.cars.area[1] + rects.cars.area[3] < ht,
-            "on the screen"
-        );
-        assert_highlights(&game, &quads, rects.cars.band);
-        assert_wheel(
-            &game,
-            &quads,
-            rects.cars,
-            ["SPORTS CARS", "MUSCLE CARS", "CROSSOVERS"],
-        );
-        // Either side of its band the arrows for the paints, dimmed: only the
-        // one.
-        let beside = |game: &CarRunner, rects: &ShowroomRects, quads: &[OverlayQuad]| {
-            let dimmed = [1.0, 1.0, 1.0, HUD_BROWSE_DIM];
-            let arrows = sign_quads(game, quads, dimmed);
-            assert_eq!(arrows.len(), 2);
-            let [left, right] = rects.paints;
-            for (arrow, rect) in arrows.iter().zip([left, right]) {
-                assert!(middle_in(arrow.rect, rect));
-            }
-            let band = rects.cars.band;
-            let middle = |r: [f32; 4]| r[1] + r[3] * 0.5;
-            assert!((middle(left) - middle(band)).abs() < 0.5);
-            assert!((middle(right) - middle(band)).abs() < 0.5);
-            assert!(left[0] + left[2] <= band[0] && right[0] >= band[0] + band[2]);
-        };
-        beside(&game, &rects, &quads);
-        // Down: the wheel turns, the crossovers up into its band; the band
-        // and the arrows stand still.
-        h.input_mut().press_key(Key::Down);
-        h.run(&mut game, 1);
-        h.input_mut().release_key(Key::Down);
-        h.run(&mut game, 30);
-        let quads = hud_frame(&mut game, &mut h);
-        assert_eq!(
-            game.showroom_rects(h.renderer()),
-            Some(rects),
-            "standing still"
-        );
-        assert_wheel(
-            &game,
-            &quads,
-            rects.cars,
-            ["MUSCLE CARS", "CROSSOVERS", "SPORTS CARS"],
-        );
-        beside(&game, &rects, &quads);
-        // The U-turn sign where the pause button stands while driving: a white
-        // sign, its arrow in ink.
+        assert!(sign[2] < rects.back[0], "clear of the U-turn sign");
         assert_eq!(Some(rects.back), game.pause_button_rect(h.renderer()));
         let in_corner = |q: &&&OverlayQuad| middle_in(q.rect, rects.back);
         assert!(sign_quads(&game, &quads, HUD_WHITE)
@@ -4714,6 +4770,100 @@ mod tests {
             .iter()
             .any(|q| in_corner(&q)));
         assert!(rects.back[0] > 0.75 * w && rects.back[1] < 0.2 * ht);
+        // The wheel low, where the main menu's stands, the middle of the
+        // screen clear for the car; in its band the car's own paint as a
+        // ribbon, yellow with a black stripe; under it, fainter, white's.
+        let wheel = rects.paints;
+        assert!(wheel.area[1] > 0.55 * ht, "the wheel low: {wheel:?}");
+        assert!(wheel.area[1] + wheel.area[3] < ht, "on the screen");
+        assert_highlights(&game, &quads, wheel.band);
+        let ribbon = |paint: usize, opaque: f32| {
+            let (body, stripe) = CAR_PAINTS[paint].swatch();
+            (paint_colour(body, opaque), paint_colour(stripe, opaque))
+        };
+        let (yellow, black) = ribbon(0, 1.0);
+        assert!(
+            coloured_in(&quads, yellow, wheel.band) > 0,
+            "a yellow ribbon"
+        );
+        assert!(coloured_in(&quads, black, wheel.band) > 0, "a black stripe");
+        let under = [
+            wheel.area[0],
+            wheel.band[1] + wheel.band[3],
+            wheel.area[2],
+            wheel.area[1] + wheel.area[3] - wheel.band[1] - wheel.band[3],
+        ];
+        let (white, _) = CAR_PAINTS[1].swatch();
+        assert!(
+            quads
+                .iter()
+                .any(|q| q.color[..3] == paint_colour(white, 1.0)[..3]
+                    && q.color[3] < 0.8
+                    && middle_in(q.rect, under)),
+            "white under it, fainter"
+        );
+        // Down: white's ribbon turns up into the band, the band standing
+        // still; white is locked, and its hint hangs under the sign, where the
+        // spare life's sign stands while driving, on a yellow plate, in black.
+        let turn = |game: &mut CarRunner, h: &mut Headless, key: Key| {
+            h.input_mut().press_key(key);
+            h.run(game, 1);
+            h.input_mut().release_key(key);
+            h.run(game, 30);
+        };
+        turn(&mut game, &mut h, Key::Down);
+        let quads = hud_frame(&mut game, &mut h);
+        assert_eq!(
+            game.showroom_rects(h.renderer()),
+            Some(rects),
+            "standing still"
+        );
+        let (white, black) = ribbon(1, 1.0);
+        assert!(
+            coloured_in(&quads, white, wheel.band) > 0
+                && coloured_in(&quads, black, wheel.band) > 0
+        );
+        let hint = rects.hint;
+        assert_eq!(
+            [hint[0], hint[1], hint[3]],
+            [plate[0], tops.life[1], tops.life[3]]
+        );
+        let drawn = bounds(sign_quads(&game, &quads, HUD_YELLOW));
+        let centre = |b: [f32; 4]| [(b[0] + b[2]) * 0.5, (b[1] + b[3]) * 0.5];
+        let [px, py] = centre(drawn);
+        assert!(
+            (px - (hint[0] + hint[2] * 0.5)).abs() < 1.0
+                && (py - (hint[1] + hint[3] * 0.5)).abs() < 1.0,
+            "the plate where it hangs: {drawn:?} {hint:?}"
+        );
+        assert_eq!(
+            text_quads(&game, &quads).len(),
+            glyphs_in(&game, &["UNLOCKABLES", "20K"]),
+        );
+        // On round to the hidden one, in the band as its name: no hint.
+        for _ in 0..4 {
+            turn(&mut game, &mut h, Key::Down);
+        }
+        let quads = hud_frame(&mut game, &mut h);
+        assert_eq!(game.showroom.map(|s| s.shown), Some(CAR_PAINTS.len() - 1));
+        assert!(sign_quads(&game, &quads, HUD_YELLOW).is_empty(), "no hint");
+        assert_eq!(
+            text_quads(&game, &quads).len(),
+            glyphs_in(&game, &["UNLOCKABLES", "..."]),
+        );
+        // With a best of 100,000, it is unlocked: the rival's ribbon, black
+        // with a yellow stripe, and no name.
+        game.best_ever = 100_000;
+        let quads = hud_frame(&mut game, &mut h);
+        let (black, yellow) = ribbon(CAR_PAINTS.len() - 1, 1.0);
+        assert!(
+            coloured_in(&quads, black, wheel.band) > 0
+                && coloured_in(&quads, yellow, wheel.band) > 0
+        );
+        assert_eq!(
+            text_quads(&game, &quads).len(),
+            glyphs_in(&game, &["UNLOCKABLES"]),
+        );
     }
 
     #[test]

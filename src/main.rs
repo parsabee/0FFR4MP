@@ -222,6 +222,7 @@ mod render;
 mod rival;
 mod rng;
 mod road;
+mod save;
 mod scenery;
 mod showroom;
 mod signs;
@@ -408,6 +409,12 @@ struct Cli {
     /// goes wrong (Ctrl-Cmd-M).
     #[arg(long)]
     diagnostics: bool,
+
+    /// Preview the showroom's paints as if SCORE were your best: the paints
+    /// it unlocks are unlocked, for this launch only. Nothing is saved, not
+    /// your best nor the paint you pick.
+    #[arg(long, value_name = "SCORE")]
+    best: Option<u64>,
 }
 
 /// A number of seconds for a flag: more than none, and finite.
@@ -645,7 +652,13 @@ fn main() {
     // Opening on the title: the logos, the drone's view of the freeway and
     // the car driving in (`title.rs`). The smoke run and the tests start at
     // once.
-    let mut game = cli.game().with_intro();
+    // Its save kept (the best score of any run, which unlocks the showroom's
+    // paints, and the paint driven), but for a preview of the paints.
+    let game = cli.game().with_intro();
+    let mut game = match cli.best {
+        Some(best) => game.with_best(best),
+        None => game.with_save(save::default_path()),
+    };
     run_windowed(
         &mut game,
         stickshift_core::RunConfig {

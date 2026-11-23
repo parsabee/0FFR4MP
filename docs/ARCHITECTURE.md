@@ -822,6 +822,7 @@ the binary is installed.
 | `road_wear.gltf` | the wear atlas: four worn pieces of asphalt (a crack along the road, one across it, a patch, a sealed crack) laid here and there on the road | baked by `gen_asphalt` from `asphalt_src.jpg` |
 | `font.bin` | SDF font atlas for the HUD | baked by `gen_font` from `font.ttf` (Overpass ExtraBold, SIL OFL 1.1 — licence text in `assets/font-OFL.txt`) |
 | `runner_loop.wav` | the looping driving music | generated with Claude for this project, CC0 (16-bit stereo PCM, ~27 s) |
+| `showroom_jazz.wav` | the showroom's music, looped on a layer: the driving theme as smooth jazz (A minor, 96 BPM, 16 bars) | generated with Claude for this project, synthesised note by note, CC0 (16-bit stereo PCM, 40 s, seamless) |
 | `traffic_ambience.wav` | the freeway's traffic, layered under the music | recorded from an overpass by msx2plus (Freesound), CC0 (16-bit mono PCM, 30 s loop) |
 | `engine_hum.wav`, `engine_roar.wav` | the engine at medium and high revs, layered while the car drives | the same rally car by Pól (Freesound), CC0 (16-bit mono PCM, 7.2 s loops) |
 | `tyre_chirp_{1,2,3}.wav` | a chirp as `Up` is pressed, in turn | therisingorder, audible-edge (Freesound), CC0 (16-bit mono PCM, ~0.5 s) |
@@ -1258,7 +1259,7 @@ chaser is sent if the flags ask.
 
 ### Pausing and the menus
 
-**The main menu is a wheel** ([`wheel.rs`](../src/wheel.rs)), as are the showroom's types of car:
+**The main menu is a wheel** ([`wheel.rs`](../src/wheel.rs)), as are the showroom's paints:
 its items (`MainChoice`: DRIVE, DRIVING SCHOOL and UNLOCKABLES) stand round a drum turning through
 a band in its middle (`wheel::place`: an item `offset` round from the band stands
 `sin(offset·WHEEL_SPREAD_DEG)` down, as big as its cosine, and fades out half way round to the
@@ -1343,23 +1344,42 @@ it turns in fills `SHOWROOM_FRAME` of the view's width, so it fits an upright ph
 `SHOWROOM_EYE` over the road, looking back down the road as the drone does.
 
 **The signs** fade up as the camera looks down (`Showroom::signs`) while the main menu's fade as it
-looks up (`Showroom::menu`): a green UNLOCKABLES sign high, and at the foot, where the main menu's
-wheel stands, a wheel of the types of car (`SHOWROOM_CARS`: each type's name, how many paints it
-comes in, and if none of it can be driven yet, the traffic car standing in for it), with arrows
-either side of its band for the paints of the type shown, dimmed (`HUD_BROWSE_DIM`) while it has
-only the one. The pick is a `Pick` (a type and its paint); the one shown is the one driven
-(`CarRunner::driven`), so there is nothing to confirm, but for a type not to be driven yet, which
-leaves the car driven as it was.
+looks up (`Showroom::menu`). They stand where the driving HUD's do (`top_rects`, as the run's
+`TopLayout` has them): a green UNLOCKABLES sign where the score's plate stands and as tall, its
+lettering (`HUD_SHOWROOM_PT`) shrunk if need be to stand clear of the U-turn sign; and at the
+foot, where the main menu's wheel stands, a wheel of the player's car's paints (`CAR_PAINTS`: each
+one's name, its bodywork's and its stripes' colours, the best score that unlocks it, the word
+hinting how, and whether it is hidden while it is locked). Each paint on the wheel is a ribbon
+(`paint_wheel`): a rounded bar in its bodywork's colour (`CarPaint::swatch`; the car's own from
+`CAR_OWN_COLOURS`) with one stripe along it in its stripes', edged in white, `HUD_RIBBON_*` its
+proportions. The paint shown (`Showroom::shown`) is the one driven (`CarRunner::driven`), so
+there is nothing to confirm, but for one not unlocked yet (`showroom::unlocked`, against
+`CarRunner::best_ever`), which leaves the paint driven as it was; its hint (`showroom::hint`)
+stands on a yellow sign under the UNLOCKABLES sign, where the spare life's sign stands while
+driving and as tall, the same width whichever it shows. A hidden paint, while it is locked
+(`showroom::hidden`), stands on the wheel as `HIDDEN_PAINT`, with no ribbon and no hint.
 
-**Blacked out.** A type not to be driven yet (the sports cars and the crossovers, so far) stands in
-the car's place as a model of its own (`SHOWROOM_CARS`' `locked`: the traffic's `sports_car2.glb` and
-`suv.glb`), blacked out
-(`CarRunner::blacked_out`, `PlacedModel::BlackedOut`): its meshes uploaded at start-up with every
-vertex coloured `SHOWROOM_BLACKED_OUT` (`load_blacked_out_model`; the vertex-colour pipeline ignores
-a material's base colour, so the colour has to be in the mesh), drawn with no clear coat and
-nothing on it lit, and no headlamps cast from it at night. Every light the shader adds is in
-proportion to a surface's colour, so a black one stays black: a flat silhouette. The muscle cars
-are the player's own car, the one type that can be driven, and the one shown to begin with.
+**The paints.** Each is the player's car with two cells of its colour atlas filled
+(`CAR_PAINT_CELLS`, the cells the rival swaps: the bodywork's yellow and the stripes' black) before
+the atlas is uploaded (`load_repainted_model`, `fill_cells`), its meshes shared with the car as it
+is; all are loaded at start-up (`CarRunner::player_paints`) and the player is drawn in the one
+driven. The last is the rival's own (black, a yellow stripe).
+
+**Blacked out.** A paint not unlocked yet stands the car in its place blacked out
+(`CarRunner::blacked_out`, `PlacedModel::BlackedOut`, `CarRunner::blacked_out_car`): its parts
+coloured per vertex uploaded again in `SHOWROOM_BLACKED_OUT` (`load_blacked_out_model`; the
+vertex-colour pipeline ignores a material's base colour), its textured parts blacked by their
+material's base colour as they are drawn, with no clear coat and nothing on it lit, and no
+headlamps cast from it at night. Every light the shader adds is in proportion to a surface's
+colour, so a black one stays black: a flat silhouette.
+
+**The save** ([`save.rs`](../src/save.rs)): the best score of any run (`CarRunner::best_ever`) and
+the paint driven, a `key value` line each in `~/Library/Application Support/Offramp/save.txt`
+(`save::default_path`). The windowed launch reads it (`with_save`); a run that beats the best
+writes it (`beat_best_ever`, saying any paint it unlocks), as does leaving the showroom. Written
+beside its place and moved in, so never half written; a missing or unreadable one is a fresh
+save. The tests and the smoke run keep none, and `--best` (`with_best`) previews the paints as if
+its score were the best, keeping nothing.
 
 The U-turn sign for
 going back stands in the pause button's corner square (`top_rects(..).pause`): a white regulatory
@@ -1372,7 +1392,11 @@ everything the showroom streamed (`title_start_from(show.s + spawn_ahead + spawn
 the walk fills its view with traffic; the camera turns to its drone's heading up in the sky. At
 the top, `move_to_the_drone` makes it the `Title` and walks there, clearing the car's lane as QUIT
 does. The freeway's traffic layer fades to silence over the rise there and back up to
-`TITLE_TRAFFIC_VOLUME` over the fall back. When the move is done the `Showroom` goes and the game is
+`TITLE_TRAFFIC_VOLUME` over the fall back. At the top on the way there, `showroom_sound_up` starts
+two layers from silence, up over the fall: the showroom's music (`SHOWROOM_MUSIC_ASSET` at
+`SHOWROOM_MUSIC_VOLUME`) and the car idling (the engine's hum at `SHOWROOM_IDLE_RATE`, soft at
+`SHOWROOM_IDLE_VOLUME`); BACK stops both over the rise (`showroom_sound_down`). The loop channel,
+the driving music's, is left alone. When the move is done the `Showroom` goes and the game is
 `Ready` on the title, UNLOCKABLES highlighted.
 
 ### Sound
