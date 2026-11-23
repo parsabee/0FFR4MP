@@ -540,6 +540,9 @@ pub(crate) const CHASE_HALF_LIFE: f32 = 0.052;
 /// the road wanders around ([`crate::road`]), and the way every model faces in
 /// its own space.
 pub(crate) const FORWARD: Vec3 = Vec3::new(0.0, 0.0, -1.0);
+/// The chase camera's vertical field of view, in degrees: the engine
+/// camera's own.
+pub(crate) const CAMERA_FOV_DEG: f32 = 45.0;
 /// Near clip distance of the chase camera. Raised from the engine default `0.1`,
 /// which keeps the depth buffer precise enough out at the far city band (a few
 /// centimetres at 450); nothing is ever closer than ~6 units to the camera, which
@@ -1792,6 +1795,89 @@ pub(crate) const HUD_TRACK_HINT: f32 = 0.2;
 pub(crate) const HUD_FADE_SECONDS: f32 = 0.75;
 /// Opaque black, used for the title screen and the fade that dissolves it.
 pub(crate) const HUD_BLACK_COLOR: [f32; 4] = [0.0, 0.0, 0.0, 1.0];
+
+// ---------------------------------------------------------------------------
+// The title (see `title.rs`)
+// ---------------------------------------------------------------------------
+//
+// Seconds, one stage after another from launch: black; the engine's logo up,
+// held and away; black again; the game's sign up and held; the black lifting
+// on the drone's view; the instructions up. About six seconds in all.
+
+/// Black before the engine's logo comes up.
+pub(crate) const TITLE_LEAD: f32 = 0.4;
+/// The engine's logo: fading up, held, and fading away.
+pub(crate) const TITLE_ENGINE: [f32; 3] = [0.7, 1.3, 0.6];
+/// Black between the engine's logo and the game's sign.
+pub(crate) const TITLE_BETWEEN: f32 = 0.3;
+/// The game's sign fading up.
+pub(crate) const TITLE_LOGO_IN: f32 = 0.7;
+/// The sign held on black, then the black lifting on the drone's view.
+pub(crate) const TITLE_REVEAL: [f32; 2] = [0.2, 1.4];
+/// The instructions: after the view is clear, fading up. The start key
+/// counts from when they begin to.
+pub(crate) const TITLE_PROMPT: [f32; 2] = [0.2, 0.5];
+/// From the start key to the player having the car.
+pub(crate) const TITLE_DRIVE_IN: f32 = 1.0;
+/// The sign and the instructions fading away as the car comes in.
+pub(crate) const TITLE_OUT: f32 = 0.3;
+/// The engine's logo, as wide as this share of the safe area's shorter side
+/// (about two fifths of a desktop window's width, three quarters of an
+/// upright phone's)...
+pub(crate) const TITLE_ENGINE_SIZE: f32 = 0.72;
+/// ...and never wider than this share of its width.
+pub(crate) const TITLE_ENGINE_MOST: f32 = 0.85;
+/// The committed image of the engine's logo: Stick Shift Engine's
+/// `logo-dark.svg`, on a quad of its own for the importer to decode.
+pub(crate) const ENGINE_LOGO_ASSET: &str = "engine_logo.gltf";
+/// Over the drone's view, the middle of the title's sign and the start
+/// prompt under it stands this share of the safe area down: high, over the
+/// sky, clear of the road coming at the drone.
+pub(crate) const TITLE_STACK_AT: f32 = 0.3;
+/// Over the drone's view, the start prompt and the steering hint each stand
+/// on a dark band, so they read over the scene, this much wider than them
+/// each side and over and under them, in points...
+pub(crate) const TITLE_SCRIM_PAD: [f32; 2] = [14.0, 8.0];
+/// ...in this colour: the HUD's ink, mostly opaque.
+pub(crate) const TITLE_SCRIM: [f32; 4] = [17.0 / 255.0, 19.0 / 255.0, 17.0 / 255.0, 0.6];
+
+/// The drone: how far out from the right guardrail it hovers.
+pub(crate) const DRONE_OUT: f32 = 2.0;
+/// ...how high above the road.
+pub(crate) const DRONE_HEIGHT: f32 = 7.0;
+/// ...and where it looks: this far back down the road, this far across it,
+/// this high over it.
+pub(crate) const DRONE_LOOK: [f32; 3] = [80.0, -1.0, 0.0];
+/// Its hover: each way (along the road, across it, up), how far it sways,
+/// over how many seconds, from where in its sway it begins.
+pub(crate) const DRONE_SWAY: [[f32; 3]; 3] = [[0.2, 5.7, 2.0], [0.25, 4.3, 1.0], [0.18, 3.1, 0.0]];
+/// Its lens: a long one, its vertical field of view this many degrees,
+/// drawing the traffic coming up the road in close.
+pub(crate) const DRONE_FOV_DEG: f32 = 22.0;
+/// How far back down the road from the drone the car comes in from: out of
+/// the haze, small through the drone's long lens.
+pub(crate) const DRONE_ENTRY: f32 = 110.0;
+/// How far past the drone the car is as the player takes it: about as far as
+/// the chase camera trails it, so the drone only rises and swings in over the
+/// road to be the chase camera. And where a run begins at the road's start,
+/// the drone hovers just short of a streetlight on its side, which so stands
+/// behind it, out of its view, not in front of it.
+pub(crate) const DRONE_PASS: f32 = 13.0;
+/// How far back down the road from the drone the world is kept standing for
+/// its view: past the distance fog, so traffic comes in out of it.
+pub(crate) const DRONE_VIEW: f32 = 180.0;
+/// Its car's lane is kept clear of traffic from the end of its view to this
+/// far ahead of it, so the car comes in down an open lane.
+pub(crate) const DRONE_LANE_CLEAR: f32 = 25.0;
+/// The room a traffic car needs in its lane to be brought back in at the end
+/// of the drone's view.
+pub(crate) const DRONE_ROOM: f32 = 14.0;
+/// The share of the drive-in at which the drone begins to leave its place
+/// for the chase camera's.
+pub(crate) const DRONE_FOLLOW_FROM: f32 = 0.45;
+/// The share of the drive-in at which the car's brake lights come on, as it
+/// slows to the run's speed.
+pub(crate) const DRONE_BRAKE_FROM: f32 = 0.55;
 
 // ---------------------------------------------------------------------------
 // Time of day

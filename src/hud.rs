@@ -17,7 +17,12 @@
 //! - **Title** (`Ready`): the logo, a green guide sign reading OFF-RAMP with an
 //!   exit arrow, over the black title screen. Under it "PRESS [SPACE] TO START",
 //!   the key drawn as a key cap, and at the foot a quiet
-//!   "← → STEER  ↑ ACCELERATE" hint.
+//!   "← → STEER  ↑ ACCELERATE" hint. Opening on the title ([`crate::title`]):
+//!   first Stick Shift Engine's logo alone on black; then the sign, high, over
+//!   the drone's view as the black lifts, and the prompt low over the hint,
+//!   each on a dark band to read over the scene; all at the opacities the
+//!   title gives them, the sign and the instructions fading as the car comes
+//!   in (`Arriving`).
 //! - **Playing**: the score on a green plate in the top-left corner, like a
 //!   mile marker, its digits tabular, so it holds still as the score counts up.
 //!   Under it, two square signs side by side, each in a place of its own: on
@@ -134,7 +139,8 @@ use crate::config::{
     HUD_SCORE_PAD, HUD_SCORE_PT, HUD_SCORE_ROOM, HUD_STACK_GAP, HUD_STRIP_PAD, HUD_STRIP_PT,
     HUD_THREAD, HUD_TITLE_GAP, HUD_TRACK_HINT, HUD_TRACK_KEY, HUD_TRACK_LABEL, HUD_TRACK_PROMPT,
     HUD_TRACK_ROW, HUD_TRACK_STRIP, HUD_TRACK_WORDMARK, HUD_WHITE, HUD_WORDMARK, HUD_YELLOW,
-    LANE_WIDTH, PLAYER_Y,
+    LANE_WIDTH, PLAYER_Y, TITLE_ENGINE_MOST, TITLE_ENGINE_SIZE, TITLE_SCRIM, TITLE_SCRIM_PAD,
+    TITLE_STACK_AT,
 };
 use crate::cops::Beacon;
 use crate::game::{Bonus, BonusKind, CarRunner, GameState};
@@ -206,22 +212,70 @@ pub(crate) struct HudAssets {
     /// How big the signs along the top stand, and the screen that was worked
     /// out for ([`TopLayout`]): worked out again only when the screen changes.
     layout: Cell<Option<(ScreenKey, TopLayout)>>,
+    /// Stick Shift Engine's logo, for the title's opening.
+    pub(crate) engine_logo: EngineLogo,
+}
+
+/// Stick Shift Engine's logo, uploaded: its texture and its size in pixels.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct EngineLogo {
+    /// Its texture: the logo's own colours on clear.
+    pub(crate) texture: TextureHandle,
+    /// How wide and tall it is, in pixels.
+    pub(crate) size: [u32; 2],
 }
 
 impl HudAssets {
-    /// Load the font atlas at `font_path`, generate the sign kit, and upload
-    /// both through the render seam.
-    pub(crate) fn load(renderer: &mut dyn Renderer, font_path: &str) -> Self {
+    /// Load the font atlas at `font_path` and the engine's logo at
+    /// `logo_path`, generate the sign kit, and upload them all through the
+    /// render seam.
+    pub(crate) fn load(renderer: &mut dyn Renderer, font_path: &str, logo_path: &str) -> Self {
         let (font, font_glow) = load_font(renderer, font_path);
         let cap = cap_height(&font);
         let signs = SignKit::new(renderer);
+        let engine_logo = load_engine_logo(renderer, logo_path);
         Self {
             font,
             font_glow,
             cap,
             signs,
             layout: Cell::new(None),
+            engine_logo,
         }
+    }
+}
+
+/// Load the engine's logo: a glTF quad wearing it, so the engine's importer
+/// decodes its image (the game has no image decoder of its own), uploaded
+/// as a texture.
+///
+/// # Panics
+/// If the file is missing or wears no image: it is a committed asset.
+fn load_engine_logo(renderer: &mut dyn Renderer, path: &str) -> EngineLogo {
+    let scene = stickshift_assets::import_gltf(path)
+        .unwrap_or_else(|e| panic!("import the engine's logo {path}: {e}"));
+    let image = scene
+        .meshes
+        .first()
+        .and_then(|mesh| mesh.base_color.as_ref())
+        .unwrap_or_else(|| panic!("{path} wears no image"));
+    let texture = renderer.create_texture(&TextureData {
+        width: image.width,
+        height: image.height,
+        rgba8: &image.rgba8,
+        color_space: ColorSpace::Srgb,
+    });
+    EngineLogo {
+        texture,
+        size: [image.width, image.height],
+    }
+}
+
+/// `emit`, each quad as opaque as it was times `alpha`.
+fn faded(alpha: f32, emit: &mut impl FnMut(OverlayQuad)) -> impl FnMut(OverlayQuad) + '_ {
+    move |mut quad| {
+        quad.color[3] *= alpha;
+        emit(quad);
     }
 }
 
@@ -673,6 +727,21 @@ impl HudAssets {
     /// and the prompt are centred on the safe area, or where that would crowd
     /// the hints, in the room above them.
     fn title(&self, screen: &Screen, emit: &mut impl FnMut(OverlayQuad)) {
+        self.title_at(screen, None, 1.0, 1.0, emit);
+    }
+
+    /// [`Self::title`], over the title's drone view: the sign and the start
+    /// prompt centred together on a point `at` that share of the safe area
+    /// down (or, `None`, on its middle), the sign `sign` opaque and the prompt
+    /// and the steering hint `prompt` opaque.
+    fn title_at(
+        &self,
+        screen: &Screen,
+        at: Option<f32>,
+        sign: f32,
+        prompt_alpha: f32,
+        emit: &mut impl FnMut(OverlayQuad),
+    ) {
         let title = screen.scaled(screen.tuning.title);
         let hints = screen.scaled(screen.tuning.hints);
         let margin = screen.pt(HUD_MARGIN);
@@ -694,13 +763,74 @@ impl HudAssets {
         let gap = badge.pt(HUD_TITLE_GAP);
         let foot_top = top + height - hints.pt(HUD_HINT_BOTTOM) - self.hint_size(&hints)[1];
         let stack = badge_h + gap + self.prompt_height(&prompt);
-        let [cx, cy] = screen.centre();
+        let [cx, middle] = screen.centre();
+        let cy = at.map_or(middle, |share| top + height * share);
         let stack_top = (cy - stack * 0.5)
             .min(foot_top - hints.pt(HUD_HINT_CLEARANCE) - stack)
             .max(top);
-        self.badge([cx - badge_w * 0.5, stack_top], &badge, emit);
-        self.prompt("TO START", cx, stack_top + badge_h + gap, &prompt, emit);
-        self.steer_hint(foot_top, &hints, emit);
+        // Over the drone's view, the sign stands high, over the sky, and the
+        // prompt low, over the hint, leaving the road coming at the drone
+        // between them clear.
+        let (badge_top, prompt_top) = match at {
+            Some(_) => (
+                (cy - badge_h * 0.5).max(top),
+                foot_top - hints.pt(HUD_HINT_CLEARANCE) - self.prompt_height(&prompt),
+            ),
+            None => (stack_top, stack_top + badge_h + gap),
+        };
+        if sign > 0.0 {
+            self.badge(
+                [cx - badge_w * 0.5, badge_top],
+                &badge,
+                &mut faded(sign, emit),
+            );
+        }
+        if prompt_alpha > 0.0 {
+            let mut emit = faded(prompt_alpha, emit);
+            // Over the drone's view, each on a dark band of its own.
+            if at.is_some() {
+                let band = |screen: &Screen, [w, h]: [f32; 2], top: f32| {
+                    let [pad_x, pad_y] = TITLE_SCRIM_PAD.map(|p| screen.pt(p));
+                    [
+                        cx - w * 0.5 - pad_x,
+                        top - pad_y,
+                        w + 2.0 * pad_x,
+                        h + 2.0 * pad_y,
+                    ]
+                };
+                let size = [
+                    self.prompt_width("TO START", &prompt),
+                    self.prompt_height(&prompt),
+                ];
+                let rect = band(&prompt, size, prompt_top);
+                let radius = prompt.pt(HUD_KEY_RADIUS) * 2.0;
+                self.signs
+                    .rounded_rect(rect, radius, TITLE_SCRIM, &mut emit);
+                let rect = band(&hints, self.hint_size(&hints), foot_top);
+                let radius = hints.pt(HUD_KEY_RADIUS) * 2.0;
+                self.signs
+                    .rounded_rect(rect, radius, TITLE_SCRIM, &mut emit);
+            }
+            self.prompt("TO START", cx, prompt_top, &prompt, &mut emit);
+            self.steer_hint(foot_top, &hints, &mut emit);
+        }
+    }
+
+    /// Stick Shift Engine's logo, `alpha` opaque, in the middle of the safe
+    /// area: as wide as [`TITLE_ENGINE_SIZE`] of its shorter side, and no
+    /// wider than [`TITLE_ENGINE_MOST`] of its width.
+    fn engine_logo(&self, screen: &Screen, alpha: f32, emit: &mut impl FnMut(OverlayQuad)) {
+        let [_, _, width, height] = screen.safe;
+        let [w, h] = self.engine_logo.size.map(|px| px.max(1) as f32);
+        let wide = (width.min(height) * TITLE_ENGINE_SIZE).min(width * TITLE_ENGINE_MOST);
+        let tall = wide * h / w;
+        let [cx, cy] = screen.centre();
+        emit(OverlayQuad {
+            rect: [cx - wide * 0.5, cy - tall * 0.5, wide, tall],
+            uv: [0.0, 0.0, 1.0, 1.0],
+            color: [1.0, 1.0, 1.0, alpha],
+            fill: OverlayFill::Textured(self.engine_logo.texture),
+        });
     }
 
     /// The controls of [`steer_hint`](Self::steer_hint): each's keys, and what
@@ -1530,7 +1660,15 @@ impl CarRunner {
             glow: glow_color(self.day.look().night),
             tuning,
         };
-        let mut emit = |quad: OverlayQuad| renderer.draw_overlay_quad(&quad);
+        // As the run begins from the title, the signs fade up over the scene.
+        let signs = match self.state {
+            GameState::Playing | GameState::Crashing => self.signs_alpha(),
+            _ => 1.0,
+        };
+        let mut emit = |mut quad: OverlayQuad| {
+            quad.color[3] *= signs;
+            renderer.draw_overlay_quad(&quad);
+        };
 
         // The camera's cracked lens, braked too long: first of all, over the
         // scene and under everything else, its core where the car is.
@@ -1557,7 +1695,16 @@ impl CarRunner {
         //   Playing  — the opening fade retiring that black over HUD_FADE_SECONDS.
         //   GameOver — a partial dim that keeps the crashed scene readable behind.
         let wash = match self.state {
-            GameState::Ready => Some(HUD_BLACK_COLOR),
+            // Opening on the title, black that lifts on the drone's view.
+            GameState::Ready => match &self.title {
+                Some(title) => (title.black() > 0.0).then(|| {
+                    let mut c = HUD_BLACK_COLOR;
+                    c[3] = title.black();
+                    c
+                }),
+                None => Some(HUD_BLACK_COLOR),
+            },
+            GameState::Arriving => None,
             GameState::Playing | GameState::Crashing => {
                 let alpha = self.fade_alpha();
                 (alpha > 0.0).then(|| {
@@ -1573,7 +1720,21 @@ impl CarRunner {
         }
 
         match self.state {
+            // The title's opening: the engine's logo, then the game's sign and
+            // the instructions, each at its own opacity of the moment, the sign
+            // and the instructions fading away as the car comes in.
+            GameState::Ready | GameState::Arriving if self.title.is_some() => {
+                if let Some(title) = &self.title {
+                    let engine = title.engine_logo();
+                    if engine > 0.0 {
+                        hud.engine_logo(&screen, engine, &mut emit);
+                    }
+                    let (sign, prompt) = (title.sign(), title.prompt());
+                    hud.title_at(&screen, Some(TITLE_STACK_AT), sign, prompt, &mut emit);
+                }
+            }
             GameState::Ready => hud.title(&screen, &mut emit),
+            GameState::Arriving => {}
             GameState::Playing | GameState::Crashing => {
                 // The signs along the top: as big as this screen allows them
                 // clear of the road and of each other, worked out once for it.
@@ -1674,6 +1835,7 @@ mod tests {
 
     use crate::config::HUD_FADE_SECONDS;
     use crate::daytime::{Phase, TimeOfDay};
+    use crate::title::Title;
 
     #[test]
     fn stack_str_formats_without_allocating() {
@@ -3198,5 +3360,181 @@ mod tests {
         assert!(game.bonuses.is_empty());
         let gone = hud_frame(&mut game, &mut h);
         assert!(ink_quads(&game, &gone).is_empty());
+    }
+
+    /// Boot a game opening on its title, and run it to `seconds` from launch,
+    /// the next [`hud_frame`] being the frame after.
+    fn opening_at(seconds: f32) -> (CarRunner, Headless) {
+        let (mut game, mut h) = boot(CarRunner::new().with_intro());
+        let frames = (seconds / stickshift_core::FIXED_DT).round() as u32;
+        h.run(&mut game, frames.saturating_sub(1));
+        (game, h)
+    }
+
+    /// The frame's quads drawing the engine's logo.
+    fn engine_logo_quads<'q>(game: &CarRunner, quads: &'q [OverlayQuad]) -> Vec<&'q OverlayQuad> {
+        let logo = OverlayFill::Textured(hud_of(game).engine_logo.texture);
+        quads.iter().filter(|q| q.fill == logo).collect()
+    }
+
+    #[test]
+    fn the_title_opens_on_the_engines_logo_then_the_sign_then_the_drones_view_and_instructions() {
+        // The engine's logo, alone on black, in the middle of the screen.
+        let (mut game, mut h) = opening_at(1.6);
+        let (w, ht) = h.renderer().surface_size();
+        let (w, ht) = (w as f32, ht as f32);
+        let quads = hud_frame(&mut game, &mut h);
+        let wash = assert_wash_first(&quads, (w as u32, ht as u32), "the engine's logo");
+        assert_eq!(wash, HUD_BLACK_COLOR, "on black");
+        let logo = engine_logo_quads(&game, &quads);
+        assert_eq!(logo.len(), 1, "the engine's logo, once");
+        assert_eq!(logo[0].color, [1.0; 4], "in its own colours, all there");
+        let [x, y, lw, lh] = logo[0].rect;
+        assert!(((x + lw * 0.5) - w * 0.5).abs() < 1.0 && ((y + lh * 0.5) - ht * 0.5).abs() < 1.0);
+        let [iw, ih] = hud_of(&game).engine_logo.size;
+        assert!(
+            (lw / lh - iw as f32 / ih as f32).abs() < 1e-3,
+            "not stretched"
+        );
+        assert!(lw > 0.3 * w && lw < 0.9 * w, "{lw} of {w}");
+        assert!(text_quads(&game, &quads).is_empty(), "and nothing else");
+        assert!(sign_quads(&game, &quads, HUD_GREEN).is_empty());
+
+        // Then the game's sign, alone on black.
+        let (mut game, mut h) = opening_at(Title::reveal_at() - 0.05);
+        let quads = hud_frame(&mut game, &mut h);
+        let wash = assert_wash_first(&quads, (w as u32, ht as u32), "the sign");
+        assert_eq!(wash, HUD_BLACK_COLOR, "still on black");
+        assert!(
+            engine_logo_quads(&game, &quads).is_empty(),
+            "the engine's logo gone"
+        );
+        assert!(
+            !sign_quads(&game, &quads, HUD_GREEN).is_empty(),
+            "the sign up"
+        );
+        assert_eq!(
+            text_quads(&game, &quads).len(),
+            glyphs_in(&game, &[HUD_WORDMARK]),
+            "the sign's legend alone: no instructions yet",
+        );
+
+        // Then the drone's view, no black over it: the sign high over it and
+        // the instructions low, on their bands, the middle of the screen clear.
+        let (mut game, mut h) = opening_at(Title::prompt_at() + 1.0);
+        let quads = hud_frame(&mut game, &mut h);
+        assert!(
+            !quads
+                .iter()
+                .any(|q| q.fill == OverlayFill::Solid && q.rect == [0.0, 0.0, w, ht]),
+            "no black over the drone's view",
+        );
+        let expected = glyphs_in(
+            &game,
+            &[
+                HUD_WORDMARK,
+                "PRESS",
+                "SPACE",
+                "TO START",
+                "STEER",
+                "ACCELERATE",
+                "BRAKE",
+            ],
+        );
+        assert_eq!(
+            text_quads(&game, &quads).len(),
+            expected,
+            "the sign and the instructions"
+        );
+        let sign = bounds(sign_quads(&game, &quads, HUD_GREEN));
+        assert!(sign[3] < 0.5 * ht, "the sign high: {sign:?}");
+        let font = OverlayFill::Sdf(hud_of(&game).font.texture);
+        let legends: Vec<&OverlayQuad> = quads
+            .iter()
+            .filter(|q| q.fill == font && q.rect[1] > sign[3])
+            .collect();
+        let prompt = bounds(legends);
+        assert!(prompt[1] > 0.6 * ht, "the instructions low: {prompt:?}");
+        assert!(
+            !sign_quads(&game, &quads, TITLE_SCRIM).is_empty(),
+            "on dark bands, to read over the scene",
+        );
+    }
+
+    #[test]
+    fn the_sign_and_instructions_fade_away_as_the_car_comes_in_and_the_score_fades_up() {
+        let (mut game, mut h) = opening_at(Title::prompt_at() + 0.5);
+        h.input_mut().press_key(Key::Space);
+        h.run(&mut game, 1);
+        h.input_mut().release_key(Key::Space);
+        assert_eq!(game.state, GameState::Arriving);
+        // Going as the car comes in.
+        let fading = hud_frame(&mut game, &mut h);
+        let alphas: Vec<f32> = text_quads(&game, &fading)
+            .iter()
+            .map(|q| q.color[3])
+            .collect();
+        assert!(
+            !alphas.is_empty() && alphas.iter().all(|&a| a > 0.0 && a < 1.0),
+            "{alphas:?}"
+        );
+        h.run(
+            &mut game,
+            (crate::config::TITLE_OUT / stickshift_core::FIXED_DT) as u32,
+        );
+        let gone = hud_frame(&mut game, &mut h);
+        assert!(text_quads(&game, &gone).is_empty(), "the instructions gone");
+        assert!(gone.is_empty(), "and nothing at all over the car coming in");
+        // The player has it: the score up over the scene, fading up.
+        while game.state == GameState::Arriving {
+            h.run(&mut game, 1);
+        }
+        let first = hud_frame(&mut game, &mut h);
+        let surface = h.renderer().surface_size();
+        let plate: Vec<&OverlayQuad> = first
+            .iter()
+            .filter(|q| in_score_corner(q, surface))
+            .collect();
+        assert!(!plate.is_empty(), "the score is up");
+        assert!(plate.iter().all(|q| q.color[3] < 0.5), "fading up");
+        assert!(
+            !first.iter().any(|q| q.fill == OverlayFill::Solid
+                && q.color[3] > 0.0
+                && q.rect[2] == surface.0 as f32),
+            "no black to fade from",
+        );
+        h.run(
+            &mut game,
+            (HUD_FADE_SECONDS / stickshift_core::FIXED_DT) as u32,
+        );
+        let up = hud_frame(&mut game, &mut h);
+        let plate: Vec<&OverlayQuad> = up.iter().filter(|q| in_score_corner(q, surface)).collect();
+        assert!(plate.iter().any(|q| q.color[3] == 1.0), "all there");
+    }
+
+    #[test]
+    fn the_title_fits_an_upright_phone_and_a_wide_window() {
+        for (w, ht) in [(393u32, 852u32), (2560, 1080), (800, 600)] {
+            let (mut game, mut h) = opening_at(Title::prompt_at() + 1.0);
+            h.renderer_mut().resize_surface(w, ht, 1.0);
+            let quads = hud_frame(&mut game, &mut h);
+            assert_within_surface(&quads, (w, ht), "the title");
+            let sign = bounds(sign_quads(&game, &quads, HUD_GREEN));
+            let font = OverlayFill::Sdf(hud_of(&game).font.texture);
+            let below = bounds(
+                quads
+                    .iter()
+                    .filter(|q| q.fill == font && q.rect[1] > sign[3]),
+            );
+            assert!(
+                below[1] > sign[3],
+                "{w}x{ht}: the instructions under the sign"
+            );
+            let (mut game, mut h) = opening_at(1.6);
+            h.renderer_mut().resize_surface(w, ht, 1.0);
+            let quads = hud_frame(&mut game, &mut h);
+            assert_within_surface(&quads, (w, ht), "the engine's logo");
+            assert_eq!(engine_logo_quads(&game, &quads).len(), 1);
+        }
     }
 }

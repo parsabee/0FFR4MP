@@ -147,8 +147,8 @@ OFFRAMP_ASSETS=/path/to/assets cargo run -p offramp -- --smoke
 ```
 
 Only the files the demo loads ship in an installed `assets/` (the models, `road.gltf` and `road_wear.gltf`, the two
-WAVs, `font.bin` and its licence `font-OFL.txt`); the baker sources (`asphalt_src.jpg`,
-`font.ttf`) stay in the source tree.
+WAVs, `font.bin` and its licence `font-OFL.txt`, and the engine's logo, `engine_logo.gltf` and
+`engine_logo.png`); the baker sources (`asphalt_src.jpg`, `font.ttf`) stay in the source tree.
 
 ### Controls
 
@@ -158,7 +158,7 @@ WAVs, `font.bin` and its licence `font-OFL.txt`); the baker sources (`asphalt_sr
 | `Right` | Steer right, for as long as it is held |
 | `Up` | Accelerate, for as long as it is held |
 | `Down` | Brake, for up to 0.3 s: any longer and the camera runs into the car |
-| `Space` | Start the run from the title screen; replay after a crash |
+| `Space` | Start the run, once the title's instructions are up; replay after a crash |
 | `Escape` | Quit (handled by the engine's windowed entry) |
 
 The car drives forward by itself, speeding up as the run goes on, and the arrow keys
@@ -316,9 +316,27 @@ across you when you're driving beside it in its own lane, and it goes back if yo
 in while it's moving over. Cars in one lane follow each other rather than squeeze past
 side by side. If you touch a car, it's because you drove into it.
 
+### The title
+
+A session opens on black. Stick Shift Engine's logo fades up and away, then the game's
+own sign fades up: a green guide sign reading OFF-RAMP with an exit arrow. Then the
+black lifts on the freeway seen from a drone hovering beside it, swaying a little,
+looking back down the road through a long lens at the traffic coming up it. The
+instructions come up at the foot of the screen, "PRESS [SPACE] TO START" over the
+controls, each on a dark band so it reads over the scene. Nothing skips any of it: the
+start key is taken once the instructions are up, about six seconds in.
+
+Your car waits out of sight, far back down the road, and its lane stays open: the
+traffic keeps to its lanes on the title, and keeps coming however long you watch. Press
+`Space` and the car comes up that lane out of the haze, fast. It goes past the drone,
+braking down to the run's speed, while the drone swings round behind it and its lens
+widens: it becomes the chase camera. One second after the key the car is yours, and the
+score fades up. A replay after a crash starts straight away, as it always has.
+
+### The HUD
+
 The HUD is freeway signage, in Overpass (the open-source descendant of the US
-freeway-sign lettering). The title screen is the logo, a green guide sign reading
-OFF-RAMP with an exit arrow, over a "PRESS [SPACE] TO START" prompt. While you drive,
+freeway-sign lettering). While you drive,
 the score sits on a small green plate in the top-left corner, like a mile marker.
 While a cop chases you, a yellow POLICE PURSUIT plaque drops into the top-right corner
 opposite it, two beacons on its top edge flashing red and blue with the cop's roof bar,
@@ -648,7 +666,8 @@ One line per module in [`src/`](src), and what it owns:
 | [`game.rs`](src/game.rs) | `CarRunner`, the `stickshift_core::Game` implementation: steering input, the state machine, the difficulty ramp, scoring, spare lives and the revive, the day clock and the curves' ramp, streaming the road in lots along it (including where traffic and the cops spawn, and building and freeing each lot's meshes), the chase (cops spotting the player, driving the chasing cops, the PIT and losing them), the rebase bookkeeping, collision with traffic and the guardrails, the traffic step, the chase camera, every sound (the music, traffic and engine beds and what sets off each one-shot), and the wreck's steam, smoke and flames. |
 | [`lighting.rs`](src/lighting.rs) | The night lights a frame adds: the player's headlight beams, a chasing cop's flashing roof bar, the streetlights and every traffic car's beam, in priority order, fading in far ahead and inside the renderer's light budget. |
 | [`render.rs`](src/render.rs) | The render pass: pushes the time of day's sun and sky and adds the night lights, gathers this frame's transforms from the ECS world, and records the draws grouped by pipeline and texture, with glowing parts emissive after dark. Allocates no GPU resources. |
-| [`hud.rs`](src/hud.rs) | The on-screen HUD, laid out as freeway signs: loads the SDF font atlas and draws the title screen, the score plate and the spare life's and "×2" signs beside it, the POLICE PURSUIT and ROAD RAGE signs, the game-over plaque and board, their night glow, and the screen washes through the engine's 2D overlay seam. Allocation-free, letter-spaced text via `StackStr` + `FontAtlas::layout`. |
+| [`title.rs`](src/title.rs) | The title a session opens on: when each part of it is up (the engine's logo, the game's sign, the black lifting on the drone's view, the instructions), the drone's sway, and the drive-in, from the start key to the player having the car (the car's way up the road, slowing evenly to the run's speed; the camera going over from the drone to the chase; its lens widening). Pure timing and motion; `game.rs` keeps the drone's world and traffic going and points the camera, `hud.rs` draws it. |
+| [`hud.rs`](src/hud.rs) | The on-screen HUD, laid out as freeway signs: loads the SDF font atlas and the engine's logo and draws the title (the engine's logo, the game's sign and the instructions, each fading as the title has it), the score plate and the spare life's and "×2" signs beside it, the POLICE PURSUIT and ROAD RAGE signs, the game-over plaque and board, their night glow, and the screen washes through the engine's 2D overlay seam. Allocation-free, letter-spaced text via `StackStr` + `FontAtlas::layout`. |
 | [`signs.rs`](src/signs.rs) | The sign kit the HUD is built from: rounded plates (nine-sliced), key-cap outlines, arrows, the multiplication sign and the spare life's heart as signed-distance fields generated at startup, and the glow atlas for their night glow. |
 
 ## Asset bakers (`examples/`)
@@ -712,6 +731,7 @@ font's full licence text is committed alongside it as `assets/font-OFL.txt`.
 | `city/retro/*.glb` (what lies about in the factories' field: `truck-grey`, `pallet`, `planks`, `detail-bricks-type-a`, `detail-block`, `detail-beam`, `detail-dumpster-closed`, `detail-barrier-strong-type-a`) | **Kenney** Retro Urban Kit 2.0 ([kenney.nl](https://www.kenney.nl)), their textures embedded | CC0 1.0 — public domain, no attribution required |
 | `sign_highway.glb` (the exit signs over the road) | **Kenney** City Kit (Roads) 2.2, its `sign-highway` model, its left panel taken off and its colour map embedded ([kenney.nl](https://kenney.nl/assets/city-kit-roads)) | CC0 1.0 — public domain, no attribution required |
 | `forest/*.glb` (the woods on the interchanges' open ground: `tree_pineTallA`–`D`, `tree_pineSmallC`, `plant_bush`, `plant_bushLarge`, `plant_flatTall`, `plant_flatShort`, `log_large`, `stump_old`, `rock_largeA`) | **Kenney** Nature Kit 2.1 ([kenney.nl](https://kenney.nl/assets/nature-kit)), recoloured in code to a northwest wood's | CC0 1.0 — public domain, no attribution required |
+| `engine_logo.png`, and `engine_logo.gltf`, a quad wearing it (the title's opening) | **Stick Shift Engine**'s logo, its `docs/images/logo-dark.svg` ([StickShiftEngine](https://github.com/parsabee/StickShiftEngine)) rendered 1024 pixels wide on clear | Apache License 2.0, as the engine is |
 | `asphalt_src.jpg` (baked into `road.gltf` and `road_wear.gltf`) | **Poly Haven** [`asphalt_02`](https://polyhaven.com/a/asphalt_02) diffuse | CC0 1.0 — public domain, no attribution required |
 | `font.ttf` (baked into `font.bin`) | **Overpass** ExtraBold, © 2021 The Overpass Project Authors ([RedHatOfficial/Overpass](https://github.com/RedHatOfficial/Overpass)) | SIL Open Font License 1.1 — see `assets/font-OFL.txt` |
 | `runner_loop.wav` (music) | Generated for this project with **Claude** (Anthropic) | CC0 1.0 — public domain, no attribution required |

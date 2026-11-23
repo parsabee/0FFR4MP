@@ -70,24 +70,34 @@ impl CarRunner {
         if night <= 0.0 {
             return lights;
         }
-        let player = self.player_position();
+        // Picked from the car, nearest first, or through the title from in
+        // front of its camera ([`CarRunner::light_focus`]).
+        let (focus, ahead) = self.light_focus();
 
-        // 1. The player's headlights: a beam from each lamp, turned with the car.
+        // 1. The player's headlights: a beam from each lamp, turned with the car
+        //    (none while it waits, out of sight, for the title's start key).
+        let player = self.player_position();
         let turn = self.player_rotation();
-        let ahead = self.player_forward();
-        lights.extend(self.player_car.headlamps.iter().map(|lamp| {
-            beam(
-                player + turn * *lamp,
-                turn * FORWARD,
-                HEADLIGHT_INTENSITY * night,
-                HEADLIGHT_RANGE,
-                (HEADLIGHT_INNER_DEG, HEADLIGHT_OUTER_DEG),
-            )
-        }));
+        let shown = !self.car_hidden();
+        lights.extend(
+            self.player_car
+                .headlamps
+                .iter()
+                .filter(|_| shown)
+                .map(|lamp| {
+                    beam(
+                        player + turn * *lamp,
+                        turn * FORWARD,
+                        HEADLIGHT_INTENSITY * night,
+                        HEADLIGHT_RANGE,
+                        (HEADLIGHT_INNER_DEG, HEADLIGHT_OUTER_DEG),
+                    )
+                }),
+        );
 
         // ...and while it brakes, its brake lights' red glow on the road
         // behind it, from the middle of its back at its lamps' height.
-        if self.brake_lit {
+        if self.brake_lit && shown {
             let lamps = &self.player_car.headlamps;
             let height = if lamps.is_empty() {
                 0.6
@@ -136,9 +146,9 @@ impl CarRunner {
             .iter()
             .map(|(_, (t, _))| t.transform.to_matrix().transform_point3(lamp))
             .collect();
-        streetlights.sort_by(|a, b| a.distance(player).total_cmp(&b.distance(player)));
+        streetlights.sort_by(|a, b| a.distance(focus).total_cmp(&b.distance(focus)));
         for at in streetlights {
-            let fade = far_fade(player, ahead, at, STREETLIGHT_RANGE);
+            let fade = far_fade(focus, ahead, at, STREETLIGHT_RANGE);
             if fade > 0.0 {
                 lights.push(Light::spot(
                     at,
@@ -160,7 +170,7 @@ impl CarRunner {
             .iter()
             .map(|(_, (t, _, variant))| (t.transform.position, t.transform.rotation, variant.0))
             .collect();
-        traffic.sort_by(|a, b| a.0.distance(player).total_cmp(&b.0.distance(player)));
+        traffic.sort_by(|a, b| a.0.distance(focus).total_cmp(&b.0.distance(focus)));
         for (at, turn, variant) in traffic {
             let Some(model) = pick_model(&self.traffic_cars, variant) else {
                 continue;
@@ -170,7 +180,7 @@ impl CarRunner {
             }
             let centre = model.headlamps.iter().sum::<Vec3>() / model.headlamps.len() as f32;
             let from = at + turn * centre;
-            let fade = far_fade(player, ahead, from, TRAFFIC_BEAM_RANGE);
+            let fade = far_fade(focus, ahead, from, TRAFFIC_BEAM_RANGE);
             if fade > 0.0 {
                 lights.push(beam(
                     from,
