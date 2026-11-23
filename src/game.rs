@@ -1742,14 +1742,19 @@ impl CarRunner {
         let (road, here) = (&self.road, self.s);
         let mut cars: Vec<Car> = ctx
             .world()
-            .query::<(&TrafficVariant, &Driver)>()
+            .query::<(&TrafficVariant, &Driver, Option<&Cop>)>()
             .without::<&Chasing>()
             .iter()
-            .filter_map(|(entity, (variant, driver))| {
+            .filter_map(|(entity, (variant, driver, cop))| {
                 let half = pick_model(&self.traffic_cars, variant.0)?.footprint;
                 if driver.wrecked || !road.holds(driver.s) {
                     return None;
                 }
+                // About to take an exit (a cop never does): how far to go.
+                let pace = f64::from(config::RAMP_PACE_DISTANCE);
+                let hurry = lanes::nearing_exit(road, driver.s, pace)
+                    .filter(|&(lane, _)| driver.exits && cop.is_none() && driver.lane == lane)
+                    .map(|(_, left)| left as f32);
                 entities.push(entity);
                 Some(Car {
                     id: entities.len() - 1,
@@ -1765,6 +1770,7 @@ impl CarRunner {
                     rails: lanes::rails(road, driver.s),
                     joinable: lanes::joinable(road, driver.s),
                     shift: lanes::shift(road, driver.s),
+                    hurry,
                 })
             })
             .collect();
@@ -1851,10 +1857,11 @@ impl CarRunner {
         let _ = world.insert_one(entity, rider);
     }
 
-    /// Drive every car on a ramp one step: along the ramp at an easy speed,
-    /// down off the end of an exit (gone into the crossing road's traffic),
-    /// and off the top of an entrance onto the road, where its waiting driver
-    /// takes over in the lane it joins.
+    /// Drive every car on a ramp one step: along the ramp at an easy speed
+    /// (but down an exit at the run's own speed for its first
+    /// [`config::RAMP_PACE_DISTANCE`]), down off the end of an exit (gone into
+    /// the crossing road's traffic), and off the top of an entrance onto the
+    /// road, where its waiting driver takes over in the lane it joins.
     fn drive_riders(&mut self, ctx: &mut EngineCtx, dt: f32) {
         let shape = lanes::shape();
         let pace = self.run_speed();
@@ -1866,12 +1873,17 @@ impl CarRunner {
             &mut RampRider,
             Option<&PhysicsBodyComponent>,
         )>() {
-            let cruise = match (rider.ramp, &rider.driver) {
-                (Ramp::Entrance, Some(driver)) => driver.share * pace,
-                _ => (rider.speed * 0.98).max(config::RAMP_SPEED),
+            let pacing = rider.ramp == Ramp::Exit
+                && rider.t - rider.from < f64::from(config::RAMP_PACE_DISTANCE);
+            let (cruise, speed_up) = match (rider.ramp, &rider.driver) {
+                (Ramp::Entrance, Some(driver)) => (driver.share * pace, config::TRAFFIC_ACCEL),
+                _ if pacing => (pace, config::RAMP_PACE_ACCEL),
+                _ => (
+                    (rider.speed * 0.98).max(config::RAMP_SPEED),
+                    config::TRAFFIC_ACCEL,
+                ),
             };
-            let accel = (cruise - rider.speed)
-                .clamp(-config::TRAFFIC_BRAKE * dt, config::TRAFFIC_ACCEL * dt);
+            let accel = (cruise - rider.speed).clamp(-config::TRAFFIC_BRAKE * dt, speed_up * dt);
             rider.speed += accel;
             rider.t += f64::from(rider.speed * dt);
             let (position, rotation) = rider.pose(&self.road);
@@ -2347,6 +2359,10 @@ impl CarRunner {
                 continue;
             };
             entities.push(entity);
+            let pace = f64::from(config::RAMP_PACE_DISTANCE);
+            let hurry = lanes::oncoming_nearing_exit(road, driver.s, pace)
+                .filter(|&(lane, _)| driver.exits && driver.lane == lane)
+                .map(|(_, left)| left as f32);
             cars.push(Car {
                 id: entities.len() - 1,
                 driver: driver.clone(),
@@ -2364,6 +2380,7 @@ impl CarRunner {
                 rails: lanes::rails(road, driver.s),
                 joinable: lanes::joinable(road, driver.s),
                 shift: lanes::oncoming_shift(road, driver.s),
+                hurry,
             });
         }
         // The player, as far as they are concerned: nowhere near, at its speed
@@ -12127,6 +12144,55 @@ mod tests {
             seen.len()
         );
         assert!(exiting > 0, "the rest of its traffic takes its exits");
+    }
+
+    #[test]
+    fn a_car_taking_an_exit_keeps_the_runs_speed_for_100_feet_either_side_of_the_gore() {
+        // Along a drive past many exits: every car leaving the road does so at
+        // about the run's speed, holds it for the first 100 feet of its ramp,
+        // and only then eases off along it.
+        let (mut game, mut h) = start(CarRunner::new().with_cops(CopSettings {
+            most: 0,
+            every: 600.0,
+        }));
+        let mut pilot = Autopilot::new();
+        let window = f64::from(config::RAMP_PACE_DISTANCE);
+        let (mut taken, mut held, mut eased) = (0, 0, 0);
+        let mut seen: HashSet<Entity> = HashSet::new();
+        for _ in 0..60 * 150 {
+            take_the_wheel(&game, &mut h, &mut pilot);
+            h.run(&mut game, 1);
+            if game.state != GameState::Playing {
+                continue;
+            }
+            let pace = game.run_speed();
+            for (entity, rider) in h.world().query::<&RampRider>().iter() {
+                if rider.ramp != Ramp::Exit || rider.mirrored {
+                    continue;
+                }
+                let along = rider.t - rider.from;
+                if seen.insert(entity) {
+                    // Just taken: at about the run's speed.
+                    assert!(
+                        rider.speed > 0.9 * pace,
+                        "left at {} of {pace}",
+                        rider.speed
+                    );
+                    taken += 1;
+                } else if along < window - 1.0 {
+                    assert!(
+                        rider.speed > 0.9 * pace,
+                        "{along} down: {} of {pace}",
+                        rider.speed
+                    );
+                    held += 1;
+                } else if along > window + 20.0 && rider.speed < 0.85 * pace {
+                    eased += 1;
+                }
+            }
+        }
+        assert!(taken > 3, "cars took exits: {taken}");
+        assert!(held > 0 && eased > 0, "held {held}, eased {eased}");
     }
 
     #[test]
