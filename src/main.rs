@@ -55,7 +55,7 @@
 //!
 //! A spare life saves a run from its crash: the crash plays out, and then the
 //! car is back on the road where it came to rest, flickering, the traffic
-//! passing through it for a few seconds. A blue sign with a white heart stands
+//! passing through it for a few seconds. A round blue sign with a white cross stands
 //! beside the score while the player holds one. An ambulance comes every five
 //! minutes of driving (`--ambulance-every <SECONDS>`), its roof lamps flashing,
 //! and keeps to the road, never taking an exit:
@@ -115,11 +115,14 @@
 //!   longer than 0.3 s, the chase camera (which does not brake) runs into the
 //!   car, its lens cracks, and the run is over; braking again before the speed
 //!   is back leaves less time before it does.
-//! - **Space** — start the run once the title's instructions are up (the car
-//!   drives in, and a second later it is yours), skip the rest of a crash, and
-//!   replay after one.
+//! - **Space** — press the highlighted button of the main menu (DRIVE: the car
+//!   drives in, and a second later it is yours) or the pause menu, skip the
+//!   rest of a crash, and replay after one. **Up** and **Down** move between a
+//!   menu's buttons, and the mouse clicks them.
 //!   It is ignored mid-run, so a stray press cannot throw away a good score.
-//! - **Escape** — quit (handled by the engine's windowed entry).
+//! - **Escape** — pause the run, and resume it (the pause button, top right,
+//!   does too). Quit with Cmd-Q or the window's close button, or from the
+//!   pause menu back to the main menu.
 //! - **Graphics menu** (menu bar) — shadows, shadow distance, draw distance,
 //!   resolution, full screen. The engine's windowed entry provides it and saves
 //!   the choices for the next launch; the demo adds no code for it.
@@ -209,6 +212,7 @@ mod game;
 mod hud;
 mod lanes;
 mod lighting;
+mod menu;
 mod render;
 mod rival;
 mod rng;
@@ -641,6 +645,9 @@ fn main() {
             record: recording,
             device,
             diagnostics: cli.diagnostics_config(),
+            // Escape pauses the run (`GameState::Paused`); Cmd-Q and the
+            // window's close button quit.
+            quit_on_escape: false,
             ..stickshift_core::RunConfig::default()
         },
     );

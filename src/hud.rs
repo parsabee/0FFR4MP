@@ -19,17 +19,26 @@
 //!   the key drawn as a key cap, and at the foot a quiet
 //!   "← → STEER  ↑ ACCELERATE" hint. Opening on the title ([`crate::title`]):
 //!   first Stick Shift Engine's logo alone on black; then the sign, high, over
-//!   the drone's view as the black lifts, and the prompt low over the hint,
-//!   each on a dark band to read over the scene; all at the opacities the
-//!   title gives them, the sign and the instructions fading as the car comes
-//!   in (`Arriving`).
+//!   the drone's view as the black lifts, and low, the main menu's buttons
+//!   (DRIVE over DRIVING SCHOOL: white lettering on nothing, a soft shadow
+//!   under it to read over the scene, the highlighted one outlined in white),
+//!   and no hint; all at the opacities the title gives them, the sign and the
+//!   menu fading as the car comes in (`Arriving`).
 //! - **Playing**: the score on a green plate in the top-left corner, like a
 //!   mile marker, its digits tabular, so it holds still as the score counts up.
 //!   Under it, two square signs side by side, each in a place of its own: on
-//!   the left, while a spare life is held, a blue sign with a white heart; on
+//!   the left, while a spare life is held, a round blue sign with a white
+//!   cross; on
 //!   the right, while the score counts double, a white regulatory sign reading
 //!   "×2" (its "×" drawn by the sign kit, the font being ASCII). The plate and
-//!   the two make a square. Over the car, each bonus on a sign with rounded
+//!   the two make a square. The top right is its mirror: two squares, the pause
+//!   button (a stop sign: a red octagon, white bordered, reading STOP) in the
+//!   corner and beside it, while
+//!   it rains, the slippery road sign (a yellow warning diamond, a car skidding
+//!   on it, its wavy tracks behind it), over the POLICE PURSUIT or ROAD RAGE
+//!   sign while a chase is on.
+//! - **Paused**: the driving HUD dimmed, and over it a green PAUSED sign over
+//!   two buttons, RESUME and QUIT. Over the car, each bonus on a sign with rounded
 //!   corners picturing what it was for, "+points" beside the picture, rising and
 //!   fading out: threading the needle a white sign, a needle and red thread;
 //!   getting away from the cops a yellow one, a police car and an arrow sweeping
@@ -132,18 +141,23 @@ use crate::config::{
     HUD_CHASE_PAD, HUD_DESIGN_SHORT, HUD_DIM_COLOR, HUD_DOUBLE_FRAME, HUD_DOUBLE_GAP,
     HUD_FIT_LEAST, HUD_FIT_STEP, HUD_GLOW_MAX, HUD_GLOW_RGB, HUD_GREEN, HUD_HINT_ARROW_PT,
     HUD_HINT_BOTTOM, HUD_HINT_CLEARANCE, HUD_HINT_COLOR, HUD_HINT_GAP, HUD_HINT_GROUP_GAP,
-    HUD_HINT_KEY, HUD_HINT_PT, HUD_INK, HUD_KEY_PAD, HUD_KEY_RADIUS, HUD_LIFE_HEART, HUD_MARGIN,
-    HUD_PLAQUE_FRAME, HUD_PLAQUE_PAD, HUD_PLAQUE_PT, HUD_PROMPT_GAP, HUD_PROMPT_PT, HUD_RAGE_LABEL,
-    HUD_RAGE_LEGEND, HUD_REPLAY_GAP, HUD_ROAD_CLEAR, HUD_ROAD_HALF, HUD_ROAD_REACH,
-    HUD_SCALE_RANGE, HUD_SCORE_FRAME, HUD_SCORE_GAP, HUD_SCORE_LABEL_PT, HUD_SCORE_MIN_DIGITS,
-    HUD_SCORE_PAD, HUD_SCORE_PT, HUD_SCORE_ROOM, HUD_STACK_GAP, HUD_STRIP_PAD, HUD_STRIP_PT,
-    HUD_THREAD, HUD_TITLE_GAP, HUD_TRACK_HINT, HUD_TRACK_KEY, HUD_TRACK_LABEL, HUD_TRACK_PROMPT,
-    HUD_TRACK_ROW, HUD_TRACK_STRIP, HUD_TRACK_WORDMARK, HUD_WHITE, HUD_WORDMARK, HUD_YELLOW,
-    LANE_WIDTH, PLAYER_Y, TITLE_ENGINE_MOST, TITLE_ENGINE_SIZE, TITLE_SCRIM, TITLE_SCRIM_PAD,
-    TITLE_STACK_AT,
+    HUD_HINT_KEY, HUD_HINT_PT, HUD_INK, HUD_KEY_PAD, HUD_KEY_RADIUS, HUD_LIFE_CROSS, HUD_MARGIN,
+    HUD_PAUSED_PAD, HUD_PAUSED_PT, HUD_PLAQUE_FRAME, HUD_PLAQUE_PAD, HUD_PLAQUE_PT, HUD_PROMPT_GAP,
+    HUD_PROMPT_PT, HUD_RAGE_LABEL, HUD_RAGE_LEGEND, HUD_REPLAY_GAP, HUD_ROAD_CLEAR, HUD_ROAD_HALF,
+    HUD_ROAD_REACH, HUD_SCALE_RANGE, HUD_SCORE_FRAME, HUD_SCORE_GAP, HUD_SCORE_LABEL_PT,
+    HUD_SCORE_MIN_DIGITS, HUD_SCORE_PAD, HUD_SCORE_PT, HUD_SCORE_ROOM, HUD_STACK_GAP, HUD_STOP_RED,
+    HUD_STOP_WORD, HUD_STRIP_PAD, HUD_STRIP_PT, HUD_THREAD, HUD_TITLE_GAP, HUD_TRACK_BUTTON,
+    HUD_TRACK_HINT, HUD_TRACK_KEY, HUD_TRACK_LABEL, HUD_TRACK_PROMPT, HUD_TRACK_ROW,
+    HUD_TRACK_STOP, HUD_TRACK_STRIP, HUD_TRACK_WORDMARK, HUD_WHITE, HUD_WORDMARK, HUD_YELLOW,
+    LANE_WIDTH, PLAYER_Y, TITLE_ENGINE_MOST, TITLE_ENGINE_SIZE, TITLE_STACK_AT,
+};
+use crate::config::{
+    HUD_BUTTON_DIM, HUD_BUTTON_FRAME, HUD_BUTTON_GAP, HUD_BUTTON_MAIN_PT, HUD_BUTTON_PAD,
+    HUD_BUTTON_PT, HUD_BUTTON_SHADOW, HUD_BUTTON_WASH, HUD_MENU_BOTTOM,
 };
 use crate::cops::Beacon;
 use crate::game::{Bonus, BonusKind, CarRunner, GameState};
+use crate::menu::{Choice, MainChoice, PauseChoice};
 use crate::signs::{inset, Arrow, Picture, SignFrame, SignKit};
 
 /// A tiny fixed-capacity string, so the HUD can format numbers each frame without
@@ -347,17 +361,43 @@ impl TopLayout {
     }
 }
 
+/// Where the main menu's parts stand over the title's drone view
+/// ([`HudAssets::title_menu`]): each part's scale, and where it stands.
+struct TitleMenu {
+    /// The sign: its scale and its top-left corner.
+    badge: (Screen, [f32; 2]),
+    /// The buttons: their scale and where each stands, top to bottom.
+    buttons: (Screen, [[f32; 4]; 2]),
+}
+
+/// Where the pause menu's parts stand ([`HudAssets::pause_menu_layout`]).
+struct PauseMenu {
+    /// Its scale.
+    screen: Screen,
+    /// The PAUSED sign.
+    sign: [f32; 4],
+    /// RESUME and QUIT, top to bottom.
+    buttons: [[f32; 4]; 2],
+}
+
 /// The screen a [`TopLayout`] was worked out for: its size and safe area in
 /// pixels and its pixels per HUD point, as bits, so any change shows.
 type ScreenKey = [u32; 8];
 
-/// Where the score's plate and its two signs stand, and the alert sign:
-/// `[x, y, w, h]` in pixels.
+/// Where the signs along the top stand, `[x, y, w, h]` in pixels: in the
+/// top left a square of the score's plate over its two signs, and in the top
+/// right its mirror, two squares (one kept free, then the pause button) over
+/// the alert sign.
 #[derive(Debug, Clone, Copy)]
 struct TopRects {
     plate: [f32; 4],
     life: [f32; 4],
     double: [f32; 4],
+    /// The square kept free beside the pause button, for a button to come.
+    spare: [f32; 4],
+    /// The pause button.
+    pause: [f32; 4],
+    /// The alert sign, under the two.
     alert: [f32; 4],
 }
 
@@ -727,21 +767,6 @@ impl HudAssets {
     /// and the prompt are centred on the safe area, or where that would crowd
     /// the hints, in the room above them.
     fn title(&self, screen: &Screen, emit: &mut impl FnMut(OverlayQuad)) {
-        self.title_at(screen, None, 1.0, 1.0, emit);
-    }
-
-    /// [`Self::title`], over the title's drone view: the sign and the start
-    /// prompt centred together on a point `at` that share of the safe area
-    /// down (or, `None`, on its middle), the sign `sign` opaque and the prompt
-    /// and the steering hint `prompt` opaque.
-    fn title_at(
-        &self,
-        screen: &Screen,
-        at: Option<f32>,
-        sign: f32,
-        prompt_alpha: f32,
-        emit: &mut impl FnMut(OverlayQuad),
-    ) {
         let title = screen.scaled(screen.tuning.title);
         let hints = screen.scaled(screen.tuning.hints);
         let margin = screen.pt(HUD_MARGIN);
@@ -763,56 +788,207 @@ impl HudAssets {
         let gap = badge.pt(HUD_TITLE_GAP);
         let foot_top = top + height - hints.pt(HUD_HINT_BOTTOM) - self.hint_size(&hints)[1];
         let stack = badge_h + gap + self.prompt_height(&prompt);
-        let [cx, middle] = screen.centre();
-        let cy = at.map_or(middle, |share| top + height * share);
+        let [cx, cy] = screen.centre();
         let stack_top = (cy - stack * 0.5)
             .min(foot_top - hints.pt(HUD_HINT_CLEARANCE) - stack)
             .max(top);
-        // Over the drone's view, the sign stands high, over the sky, and the
-        // prompt low, over the hint, leaving the road coming at the drone
-        // between them clear.
-        let (badge_top, prompt_top) = match at {
-            Some(_) => (
-                (cy - badge_h * 0.5).max(top),
-                foot_top - hints.pt(HUD_HINT_CLEARANCE) - self.prompt_height(&prompt),
-            ),
-            None => (stack_top, stack_top + badge_h + gap),
-        };
-        if sign > 0.0 {
-            self.badge(
-                [cx - badge_w * 0.5, badge_top],
-                &badge,
-                &mut faded(sign, emit),
-            );
+        self.badge([cx - badge_w * 0.5, stack_top], &badge, emit);
+        self.prompt("TO START", cx, stack_top + badge_h + gap, &prompt, emit);
+        self.steer_hint(foot_top, &hints, emit);
+    }
+
+    /// Where the main menu's parts stand over the title's drone view on
+    /// `screen` ([`TitleMenu`]): the sign high, over the sky; the buttons low,
+    /// at the foot ([`HUD_MENU_BOTTOM`]), leaving the road coming at the drone
+    /// clear between them. Each is measured at its tuned size and shrinks, if
+    /// it must, to fit the safe area's width on its own; then both shrink
+    /// together, if they must, to fit its height.
+    fn title_menu(&self, screen: &Screen) -> TitleMenu {
+        let title = screen.scaled(screen.tuning.title);
+        let margin = screen.pt(HUD_MARGIN);
+        let [_, top, width, height] = screen.safe;
+        let fits = |wide: f32| ((width - 2.0 * margin) / wide).min(1.0);
+        let pts = [HUD_BUTTON_MAIN_PT, HUD_BUTTON_PT];
+        let badge = title.scaled(fits(self.badge_size(&title)[0]));
+        let buttons = title.scaled(fits(self.menu_width::<MainChoice>(pts, &title)));
+        let tall = self.badge_size(&badge)[1]
+            + badge.pt(HUD_TITLE_GAP)
+            + self.menu_height(pts, &buttons)
+            + buttons.pt(HUD_MENU_BOTTOM);
+        let fit = ((height - margin) / tall).min(1.0);
+        let (badge, buttons) = (badge.scaled(fit), buttons.scaled(fit));
+
+        let [badge_w, badge_h] = self.badge_size(&badge);
+        let [cx, _] = screen.centre();
+        let badge_top = (top + height * TITLE_STACK_AT - badge_h * 0.5).max(top);
+        let menu_top =
+            (top + height - buttons.pt(HUD_MENU_BOTTOM) - self.menu_height(pts, &buttons))
+                .max(badge_top + badge_h + badge.pt(HUD_TITLE_GAP));
+        let rects = self.menu_rects::<MainChoice>(pts, cx, menu_top, None, &buttons);
+        TitleMenu {
+            badge: (badge, [cx - badge_w * 0.5, badge_top]),
+            buttons: (buttons, [rects[0], rects[1]]),
         }
-        if prompt_alpha > 0.0 {
-            let mut emit = faded(prompt_alpha, emit);
-            // Over the drone's view, each on a dark band of its own.
-            if at.is_some() {
-                let band = |screen: &Screen, [w, h]: [f32; 2], top: f32| {
-                    let [pad_x, pad_y] = TITLE_SCRIM_PAD.map(|p| screen.pt(p));
-                    [
-                        cx - w * 0.5 - pad_x,
-                        top - pad_y,
-                        w + 2.0 * pad_x,
-                        h + 2.0 * pad_y,
-                    ]
-                };
-                let size = [
-                    self.prompt_width("TO START", &prompt),
-                    self.prompt_height(&prompt),
-                ];
-                let rect = band(&prompt, size, prompt_top);
-                let radius = prompt.pt(HUD_KEY_RADIUS) * 2.0;
-                self.signs
-                    .rounded_rect(rect, radius, TITLE_SCRIM, &mut emit);
-                let rect = band(&hints, self.hint_size(&hints), foot_top);
-                let radius = hints.pt(HUD_KEY_RADIUS) * 2.0;
-                self.signs
-                    .rounded_rect(rect, radius, TITLE_SCRIM, &mut emit);
+    }
+
+    /// The main menu over the title's drone view ([`Self::title_menu`]): the
+    /// sign `sign` opaque, and the buttons (`choice` highlighted) `menu`
+    /// opaque.
+    fn main_menu(
+        &self,
+        screen: &Screen,
+        sign: f32,
+        menu: f32,
+        choice: MainChoice,
+        emit: &mut impl FnMut(OverlayQuad),
+    ) {
+        let layout = self.title_menu(screen);
+        if sign > 0.0 {
+            let (badge, corner) = &layout.badge;
+            self.badge(*corner, badge, &mut faded(sign, emit));
+        }
+        if menu <= 0.0 {
+            return;
+        }
+        let mut emit = faded(menu, emit);
+        let (buttons, rects) = &layout.buttons;
+        let pts = [HUD_BUTTON_MAIN_PT, HUD_BUTTON_PT];
+        for ((&c, &rect), pt) in MainChoice::ALL.iter().zip(rects).zip(pts) {
+            self.button(rect, c.legend(), pt, c == choice, buttons, &mut emit);
+        }
+    }
+
+    /// A button's height at `screen`'s scale, its lettering `pt` points.
+    fn button_height(&self, pt: f32, screen: &Screen) -> f32 {
+        let frame = HUD_BUTTON_FRAME.scaled(screen.ui);
+        self.cap_px(screen.pt(pt)) + 2.0 * (screen.pt(HUD_BUTTON_PAD[1]) + frame.edge())
+    }
+
+    /// The width a menu's buttons share at `screen`'s scale, each choice's
+    /// lettering at its own of `pts`: as wide as the widest needs.
+    fn menu_width<C: Choice>(&self, pts: [f32; 2], screen: &Screen) -> f32 {
+        let frame = HUD_BUTTON_FRAME.scaled(screen.ui);
+        C::ALL
+            .iter()
+            .zip(pts)
+            .map(|(c, pt)| {
+                let style = Style::new(screen.pt(pt), HUD_WHITE).tracked(HUD_TRACK_BUTTON);
+                self.width(c.legend(), style)
+            })
+            .fold(0.0, f32::max)
+            + 2.0 * (screen.pt(HUD_BUTTON_PAD[0]) + frame.edge())
+    }
+
+    /// The height of a menu's buttons one over another at `screen`'s scale.
+    fn menu_height(&self, pts: [f32; 2], screen: &Screen) -> f32 {
+        pts.iter()
+            .map(|&pt| self.button_height(pt, screen))
+            .sum::<f32>()
+            + screen.pt(HUD_BUTTON_GAP)
+    }
+
+    /// Where a menu's buttons stand, one over another, centred on `centre_x`
+    /// from `top` down, each choice's lettering at its own of `pts`: as wide as
+    /// `width`, or the widest needs.
+    fn menu_rects<C: Choice>(
+        &self,
+        pts: [f32; 2],
+        centre_x: f32,
+        top: f32,
+        width: Option<f32>,
+        screen: &Screen,
+    ) -> Vec<[f32; 4]> {
+        let wide = width.unwrap_or_else(|| self.menu_width::<C>(pts, screen));
+        let mut y = top;
+        pts.iter()
+            .take(C::ALL.len())
+            .map(|&pt| {
+                let tall = self.button_height(pt, screen);
+                let rect = [centre_x - wide * 0.5, y, wide, tall];
+                y += tall + screen.pt(HUD_BUTTON_GAP);
+                rect
+            })
+            .collect()
+    }
+
+    /// A menu's button filling `rect`, its `legend` `pt` points: white
+    /// lettering on nothing, a soft dark shadow under it so it reads over the
+    /// scene; highlighted (`on`), a faint white wash and a white outline round
+    /// it (glowing as the night has the signs glow), otherwise the lettering a
+    /// little faded.
+    fn button(
+        &self,
+        rect: [f32; 4],
+        legend: &str,
+        pt: f32,
+        on: bool,
+        screen: &Screen,
+        emit: &mut impl FnMut(OverlayQuad),
+    ) {
+        let radius = HUD_BUTTON_FRAME.scaled(screen.ui).radius;
+        if on {
+            self.signs.rounded_rect(rect, radius, HUD_BUTTON_WASH, emit);
+            if screen.glow[3] > 0.0 {
+                self.signs.halo(rect, radius, screen.glow, emit);
             }
-            self.prompt("TO START", cx, prompt_top, &prompt, &mut emit);
-            self.steer_hint(foot_top, &hints, &mut emit);
+            self.signs.outline(rect, radius, HUD_WHITE, emit);
+        }
+        let ink = if on { HUD_WHITE } else { HUD_BUTTON_DIM };
+        let style = Style::new(screen.pt(pt), ink)
+            .tracked(HUD_TRACK_BUTTON)
+            .glowing(HUD_BUTTON_SHADOW);
+        let cap = self.cap_px(style.px);
+        let baseline = rect[1] + (rect[3] + cap) * 0.5;
+        self.centred(legend, rect[0] + rect[2] * 0.5, baseline, style, emit);
+    }
+
+    /// Where the pause menu's parts stand on `screen` ([`PauseMenu`]),
+    /// centred on the safe area: a green sign reading PAUSED, as wide as the
+    /// game-over board, and under it RESUME and QUIT as wide; at their tuned
+    /// size, or smaller, if they must be, to fit the safe area.
+    fn pause_menu_layout(&self, screen: &Screen) -> PauseMenu {
+        let tuned = screen.scaled(screen.tuning.board);
+        let margin = screen.pt(HUD_MARGIN);
+        let [_, _, safe_w, safe_h] = screen.safe;
+        let pts = [HUD_BUTTON_MAIN_PT; 2];
+        let wide = tuned.scaled(((safe_w - 2.0 * margin) / tuned.pt(HUD_BOARD_WIDTH)).min(1.0));
+        let tall =
+            |s: &Screen| self.paused_height(s) + s.pt(HUD_STACK_GAP) + self.menu_height(pts, s);
+        let s = wide.scaled(((safe_h - 2.0 * margin) / tall(&wide)).min(1.0));
+        let width = s.pt(HUD_BOARD_WIDTH);
+        let [cx, cy] = screen.centre();
+        let top = cy - tall(&s) * 0.5;
+        let sign = [cx - width * 0.5, top, width, self.paused_height(&s)];
+        let below = top + sign[3] + s.pt(HUD_STACK_GAP);
+        let rects = self.menu_rects::<PauseChoice>(pts, cx, below, Some(width), &s);
+        PauseMenu {
+            screen: s,
+            sign,
+            buttons: [rects[0], rects[1]],
+        }
+    }
+
+    /// The PAUSED sign's height at `screen`'s scale.
+    fn paused_height(&self, screen: &Screen) -> f32 {
+        let frame = HUD_PLAQUE_FRAME.scaled(screen.ui);
+        self.cap_px(screen.pt(HUD_PAUSED_PT)) + 2.0 * (screen.pt(HUD_PAUSED_PAD) + frame.edge())
+    }
+
+    /// The pause menu ([`Self::pause_menu_layout`]), `choice` highlighted.
+    fn pause_menu(&self, screen: &Screen, choice: PauseChoice, emit: &mut impl FnMut(OverlayQuad)) {
+        let layout = self.pause_menu_layout(screen);
+        let s = &layout.screen;
+        let frame = HUD_PLAQUE_FRAME.scaled(s.ui);
+        self.signs
+            .plate(layout.sign, frame, HUD_GREEN, HUD_WHITE, s.glow, emit);
+        let legend = Style::new(s.pt(HUD_PAUSED_PT), HUD_WHITE)
+            .tracked(HUD_TRACK_WORDMARK)
+            .glowing(s.glow);
+        let cap = self.cap_px(legend.px);
+        let [x, y, w, h] = layout.sign;
+        self.centred("PAUSED", x + w * 0.5, y + (h + cap) * 0.5, legend, emit);
+        for (&c, &rect) in PauseChoice::ALL.iter().zip(&layout.buttons) {
+            self.button(rect, c.legend(), HUD_BUTTON_MAIN_PT, c == choice, s, emit);
         }
     }
 
@@ -908,12 +1084,18 @@ impl HudAssets {
     }
 
     /// The height of the score plate (and of each of the two signs under it,
-    /// and of the alert sign) on `screen`: half the side of the square they
-    /// stand in, less the gap ([`HudAssets::top_rects`]).
+    /// and in the top right, of the pause button, the square beside it and
+    /// the alert sign) on `screen`: half the side of the square each corner's
+    /// signs stand in, less the gap ([`HudAssets::top_rects`]). The square is
+    /// as wide as the score plate needs, or the wider of the alert signs, so
+    /// the two corners stand the same.
     fn row_height(&self, screen: &Screen) -> f32 {
         let [w, h] = self.plate_size(HUD_SCORE_ROOM, screen);
+        let alert = self
+            .alert_width(HUD_CHASE_LABEL, HUD_CHASE_LEGEND, screen)
+            .max(self.alert_width(HUD_RAGE_LABEL, HUD_RAGE_LEGEND, screen));
         let gap = screen.pt(HUD_DOUBLE_GAP);
-        (w.max(2.0 * h + gap) - gap) * 0.5
+        (w.max(alert).max(2.0 * h + gap) - gap) * 0.5
     }
 
     /// An alert sign's width on `screen`, the wider of its label and legend
@@ -931,8 +1113,9 @@ impl HudAssets {
     /// Where the signs along the top stand under `layout`, for `score` on
     /// `screen`: in the top-left corner of the safe area a square of the
     /// score's plate over the spare life's sign and the "×2" sign (each a
-    /// square, side by side, each in a place of its own), and the alert sign
-    /// (room for the wider of the two) in the top right.
+    /// square, side by side, each in a place of its own); and in the top
+    /// right its mirror, the same size, two squares (one kept free, then the
+    /// pause button in the corner) over the alert sign.
     fn top_rects(&self, score: u64, layout: TopLayout, screen: &Screen) -> TopRects {
         let alert_screen = &screen.scaled(screen.tuning.score * layout.alert);
         let screen = &screen.scaled(screen.tuning.score * layout.score);
@@ -955,21 +1138,21 @@ impl HudAssets {
         let row_y = plate[1] + square + gap;
         let life = [plate[0], row_y, square, square];
         let double = [plate[0] + square + gap, row_y, square, square];
-        let alert_w = self
-            .alert_width(HUD_CHASE_LABEL, HUD_CHASE_LEGEND, alert_screen)
-            .max(self.alert_width(HUD_RAGE_LABEL, HUD_RAGE_LEGEND, alert_screen));
-        let alert_margin = alert_screen.pt(HUD_MARGIN);
-        let alert = [
-            alert_screen.safe[0] + alert_screen.safe[2] - alert_margin - alert_w,
-            alert_screen.safe[1] + alert_margin,
-            alert_w,
-            self.row_height(alert_screen),
-        ];
+        // The top right, the same square turned over: two squares a gap
+        // apart (the pause button in the corner) over the alert sign.
+        let gap = alert_screen.pt(HUD_DOUBLE_GAP);
+        let square = self.row_height(alert_screen);
+        let side = 2.0 * square + gap;
+        let margin = alert_screen.pt(HUD_MARGIN);
+        let right = alert_screen.safe[0] + alert_screen.safe[2] - margin;
+        let top = alert_screen.safe[1] + margin;
         TopRects {
             plate,
             life,
             double,
-            alert,
+            spare: [right - side, top, square, square],
+            pause: [right - square, top, square, square],
+            alert: [right - side, top + square + gap, side, square],
         }
     }
 
@@ -986,7 +1169,8 @@ impl HudAssets {
             && road.is_none_or(|road| lefts.iter().all(|q| road.clear_of(*q, true, clear)))
     }
 
-    /// Whether the alert sign stands within the safe area, clear of the
+    /// Whether the top right's signs (the pause button, the square beside
+    /// it and the alert sign) stand within the safe area, clear of the
     /// score's signs and of the `road` (if known), under `layout`.
     fn alert_fits(&self, layout: TopLayout, road: Option<RoadView>, screen: &Screen) -> bool {
         let r = self.top_rects(HUD_SCORE_ROOM, layout, screen);
@@ -997,9 +1181,11 @@ impl HudAssets {
             .fold(0.0, f32::max)
             + screen.pt(HUD_DOUBLE_GAP);
         let [x, y, _, h] = screen.safe;
-        r.alert[0] >= past.max(x)
-            && r.alert[1] + r.alert[3] <= y + h
-            && road.is_none_or(|road| road.clear_of(r.alert, false, clear))
+        [r.spare, r.pause, r.alert].iter().all(|q| {
+            q[0] >= past.max(x)
+                && q[1] + q[3] <= y + h
+                && road.is_none_or(|road| road.clear_of(*q, false, clear))
+        })
     }
 
     /// How big the signs along the top stand on `screen` ([`TopLayout`]),
@@ -1092,9 +1278,9 @@ impl HudAssets {
     }
 
     /// The spare life's sign, `shown` of the way up (`0` gone, `1` there),
-    /// filling `rect` (a square under the score plate): a blue
-    /// motorist-services sign, a white border and a white heart, and holding
-    /// more than one life, how many beside the heart.
+    /// filling `rect` (a square under the score plate): a round blue
+    /// motorist-services sign, a white border and a white cross, and holding
+    /// more than one life, how many beside the cross.
     fn life_sign(
         &self,
         rect: [f32; 4],
@@ -1108,39 +1294,56 @@ impl HudAssets {
             color[3] *= shown;
             color
         };
-        let frame = HUD_DOUBLE_FRAME.scaled(screen.ui);
-        let digit = Style::new(screen.pt(HUD_SCORE_PT), fade(HUD_WHITE));
+        let digit = Style::new(screen.pt(HUD_SCORE_PT) * 0.75, fade(HUD_WHITE));
         let count = (lives > 1).then(|| number(u64::from(lives)));
-        // The heart, and a count beside it if there is one, both within the
-        // square: the heart smaller to make room.
-        let full = rect[3] * HUD_LIFE_HEART;
+        // The cross, and a count beside it if there is one, both within the
+        // circle: the cross smaller to make room.
+        let full = rect[3] * HUD_LIFE_CROSS;
         let count_w = count
             .as_ref()
             .map_or(0.0, |n| self.width(n.as_str(), digit));
-        let heart = if count.is_some() {
+        let cross = if count.is_some() {
             (full - count_w).clamp(full * 0.5, full) / 1.2
         } else {
             full
         };
-        let between = heart * 0.2;
+        let between = cross * 0.2;
         let extra = count.as_ref().map_or(0.0, |_| between + count_w);
         let mut glow = screen.glow;
         glow[3] *= shown;
-        self.signs
-            .plate(rect, frame, fade(HUD_BLUE), fade(HUD_WHITE), glow, emit);
-        let left = rect[0] + (rect[2] - heart - extra) * 0.5;
+        self.round_sign(rect, fade(HUD_BLUE), fade(HUD_WHITE), glow, screen, emit);
+        let left = rect[0] + (rect[2] - cross - extra) * 0.5;
         let middle = rect[1] + rect[3] * 0.5;
         self.signs
-            .heart([left + heart * 0.5, middle], heart, fade(HUD_WHITE), emit);
+            .cross([left + cross * 0.5, middle], cross, fade(HUD_WHITE), emit);
         if let Some(n) = count {
             let cap = self.cap_px(digit.px);
             self.text(
                 n.as_str(),
-                [left + heart + between, middle + cap * 0.5],
+                [left + cross + between, middle + cap * 0.5],
                 digit,
                 emit,
             );
         }
+    }
+
+    /// A round sign filling `rect` (a square): a disc of `fill`, its border
+    /// in `border`, the "×2" sign's, inset from its edge, glowing `glow`.
+    fn round_sign(
+        &self,
+        rect: [f32; 4],
+        fill: [f32; 4],
+        border: [f32; 4],
+        glow: [f32; 4],
+        screen: &Screen,
+        emit: &mut impl FnMut(OverlayQuad),
+    ) {
+        // A plate whose corners' radius is half its side is a disc.
+        let frame = SignFrame {
+            radius: rect[2].min(rect[3]) * 0.5,
+            ..HUD_DOUBLE_FRAME.scaled(screen.ui)
+        };
+        self.signs.plate(rect, frame, fill, border, glow, emit);
     }
 
     /// The "×2" sign while the score counts double, filling `rect` (a square
@@ -1168,10 +1371,11 @@ impl HudAssets {
     }
 
     /// An alert sign, `shown` of the way up (`0` gone, `1` there), in the
-    /// top-right corner of the safe area: an alert plaque as tall as the score
-    /// plate opposite it, its small label over its large legend, and on its
-    /// top edge, if it has them, two beacons, red and blue, the lit one
-    /// glowing. As it comes up it drops into place and fades in.
+    /// top-right corner of the safe area, under the pause button and the
+    /// square beside it: an alert plaque as wide as the two and as tall as the
+    /// score plate opposite it, its small label over its large legend, and on
+    /// its top edge, if it has them, two beacons, red and blue, the lit one
+    /// glowing. As it comes up it rises into place and fades in.
     fn alert_sign(
         &self,
         shown: f32,
@@ -1185,30 +1389,23 @@ impl HudAssets {
             color[3] *= shown;
             color
         };
+        let place = self.top_rects(HUD_SCORE_ROOM, layout, screen).alert;
         let screen = &screen.scaled(screen.tuning.score * layout.alert);
         let frame = HUD_CHASE_FRAME.scaled(screen.ui);
         let label =
             Style::new(screen.pt(HUD_SCORE_LABEL_PT), fade(sign.ink)).tracked(HUD_TRACK_LABEL);
         let legend = Style::new(screen.pt(HUD_SCORE_PT), fade(sign.ink));
-        let pad_x = screen.pt(HUD_CHASE_PAD);
         let gap = screen.pt(HUD_SCORE_GAP);
         let (label_cap, legend_cap) = (self.cap_px(label.px), self.cap_px(legend.px));
-        // As tall as the score plate.
-        let height = self.row_height(screen);
         let (label_w, legend_w) = (
             self.width(sign.label, label),
             self.width(sign.legend, legend),
         );
-        let width = label_w.max(legend_w) + 2.0 * (pad_x + frame.edge());
-        let margin = screen.pt(HUD_MARGIN);
+        // Under the pause button and the square beside it, as wide as the
+        // two: it rises into its place as it comes up.
         let ease = shown * shown * (3.0 - 2.0 * shown);
-        let drop = (1.0 - ease) * screen.pt(HUD_CHASE_DROP);
-        let plate = [
-            screen.safe[0] + screen.safe[2] - margin - width,
-            screen.safe[1] + margin - drop,
-            width,
-            height,
-        ];
+        let rise = (1.0 - ease) * screen.pt(HUD_CHASE_DROP);
+        let plate = [place[0], place[1] + rise, place[2], place[3]];
         self.signs
             .plate(plate, frame, fade(sign.fill), fade(sign.ink), NO_GLOW, emit);
         // The lettering, centred in the plaque: the label over the legend.
@@ -1255,6 +1452,58 @@ impl HudAssets {
             self.signs
                 .plate(rect, rim, fade(lens), fade(HUD_INK), glow, emit);
         }
+    }
+
+    /// The slippery road sign, `shown` of the way up (`0` gone, `1` there),
+    /// in the square beside the pause button under `layout`: a yellow warning
+    /// diamond filling it, a black border inset from its edge, and on it a car
+    /// from behind, skidding, its two wavy tracks behind it. As it comes up it
+    /// rises into place and fades in, as the alert sign does.
+    fn slippery_sign(
+        &self,
+        shown: f32,
+        layout: TopLayout,
+        screen: &Screen,
+        emit: &mut impl FnMut(OverlayQuad),
+    ) {
+        let shown = shown.clamp(0.0, 1.0);
+        let fade = |mut color: [f32; 4]| {
+            color[3] *= shown;
+            color
+        };
+        let rect = self.top_rects(HUD_SCORE_ROOM, layout, screen).spare;
+        let screen = &screen.scaled(screen.tuning.score * layout.alert);
+        let ease = shown * shown * (3.0 - 2.0 * shown);
+        let rise = (1.0 - ease) * screen.pt(HUD_CHASE_DROP);
+        let side = rect[2].min(rect[3]);
+        let centre = [rect[0] + rect[2] * 0.5, rect[1] + rect[3] * 0.5 + rise];
+        self.signs
+            .picture(Picture::Diamond, centre, side, fade(HUD_YELLOW), emit);
+        for picture in [Picture::DiamondBorder, Picture::SkidCar, Picture::SkidMarks] {
+            self.signs
+                .picture(picture, centre, side, fade(HUD_INK), emit);
+        }
+    }
+
+    /// The pause button, in the top right's corner square under `layout`: a
+    /// stop sign, a red octagon filling the square, its white border inset
+    /// from its edge, and on it STOP in white, glowing as the night has the
+    /// signs' lettering glow.
+    fn pause_button(&self, layout: TopLayout, screen: &Screen, emit: &mut impl FnMut(OverlayQuad)) {
+        let rect = self.top_rects(HUD_SCORE_ROOM, layout, screen).pause;
+        let side = rect[2].min(rect[3]);
+        let centre = [rect[0] + rect[2] * 0.5, rect[1] + rect[3] * 0.5];
+        self.signs
+            .picture(Picture::Octagon, centre, side, HUD_STOP_RED, emit);
+        self.signs
+            .picture(Picture::OctagonBorder, centre, side, HUD_WHITE, emit);
+        // STOP across its middle, as wide as its share of the side.
+        let unit = self.width("STOP", Style::new(1.0, HUD_WHITE).tracked(HUD_TRACK_STOP));
+        let legend = Style::new(side * HUD_STOP_WORD / unit.max(f32::EPSILON), HUD_WHITE)
+            .tracked(HUD_TRACK_STOP)
+            .glowing(screen.glow);
+        let cap = self.cap_px(legend.px);
+        self.centred("STOP", centre[0], centre[1] + cap * 0.5, legend, emit);
     }
 
     /// A bonus's sign, for `points` paid for `kind`: a sign with rounded
@@ -1407,8 +1656,8 @@ impl HudAssets {
         }
     }
 
-    /// A spare life picked up from an ambulance: the spare life's sign, a blue
-    /// sign with a white heart, as big as a bonus's sign, centred over
+    /// A spare life picked up from an ambulance: the spare life's sign, a
+    /// round blue sign with a white cross, as big as a bonus's sign, centred over
     /// `anchor` and risen `rise` pixels from it, drawn at `alpha`, as a bonus
     /// rises and fades.
     fn life_bonus_sign(
@@ -1435,12 +1684,11 @@ impl HudAssets {
         ];
         let mut glow = screen.glow;
         glow[3] *= alpha;
-        self.signs
-            .plate(rect, frame, fade(HUD_BLUE), fade(HUD_WHITE), glow, emit);
-        let heart = height * HUD_LIFE_HEART;
-        self.signs.heart(
+        self.round_sign(rect, fade(HUD_BLUE), fade(HUD_WHITE), glow, screen, emit);
+        let cross = height * HUD_LIFE_CROSS;
+        self.signs.cross(
             [rect[0] + height * 0.5, rect[1] + height * 0.5],
-            heart,
+            cross,
             fade(HUD_WHITE),
             emit,
         );
@@ -1636,16 +1884,14 @@ impl CarRunner {
         })
     }
 
-    pub(crate) fn draw_hud(&self, renderer: &mut dyn Renderer, view_projection: Mat4) {
-        let Some(hud) = self.hud.as_ref() else {
-            return;
-        };
-
+    /// The HUD's screen on `renderer` as it is now ([`Screen`]): its safe
+    /// area, sized for the window (its points, whatever the render scale) and
+    /// tuned for the device, if it is one; and its key, for the signs along
+    /// the top's layout.
+    fn hud_screen(&self, renderer: &dyn Renderer) -> (Screen, ScreenKey) {
         let (surface_w, surface_h) = renderer.surface_size();
         let (screen_w, screen_h) = (surface_w as f32, surface_h as f32);
         let [inset_top, inset_right, inset_bottom, inset_left] = renderer.safe_area_insets();
-        // Sized for the window (its points, whatever the render scale) and
-        // tuned for the device, if it is one.
         let pixels_per_point = renderer.surface_scale().max(f32::EPSILON);
         let tuning = HudTuning::for_device(self.device);
         let scale = hud_scale([screen_w / pixels_per_point, screen_h / pixels_per_point]);
@@ -1660,6 +1906,65 @@ impl CarRunner {
             glow: glow_color(self.day.look().night),
             tuning,
         };
+        let key: ScreenKey = [
+            surface_w,
+            surface_h,
+            inset_top.to_bits(),
+            inset_right.to_bits(),
+            inset_bottom.to_bits(),
+            inset_left.to_bits(),
+            screen.ui.to_bits(),
+            0,
+        ];
+        (screen, key)
+    }
+
+    /// How big the signs along the top stand on `renderer`'s screen
+    /// ([`TopLayout`]), worked out once for it.
+    fn top_layout_on(&self, hud: &HudAssets, renderer: &dyn Renderer) -> (Screen, TopLayout) {
+        let (screen, key) = self.hud_screen(renderer);
+        let (w, h) = renderer.surface_size();
+        let layout = hud.top_layout(
+            key,
+            || self.resting_road_view([w as f32, h as f32]),
+            &screen,
+        );
+        (screen, layout)
+    }
+
+    /// Where the pause button stands on `renderer`'s screen, in drawable
+    /// pixels.
+    pub(crate) fn pause_button_rect(&self, renderer: &dyn Renderer) -> Option<[f32; 4]> {
+        let hud = self.hud.as_ref()?;
+        let (screen, layout) = self.top_layout_on(hud, renderer);
+        Some(hud.top_rects(HUD_SCORE_ROOM, layout, &screen).pause)
+    }
+
+    /// Where the main menu's buttons stand on `renderer`'s screen, DRIVE then
+    /// DRIVING SCHOOL, in drawable pixels.
+    pub(crate) fn main_menu_rects(&self, renderer: &dyn Renderer) -> Option<[[f32; 4]; 2]> {
+        let hud = self.hud.as_ref()?;
+        let (screen, _) = self.hud_screen(renderer);
+        Some(hud.title_menu(&screen).buttons.1)
+    }
+
+    /// Where the pause menu's buttons stand on `renderer`'s screen, RESUME
+    /// then QUIT, in drawable pixels.
+    pub(crate) fn pause_menu_rects(&self, renderer: &dyn Renderer) -> Option<[[f32; 4]; 2]> {
+        let hud = self.hud.as_ref()?;
+        let (screen, _) = self.hud_screen(renderer);
+        Some(hud.pause_menu_layout(&screen).buttons)
+    }
+
+    pub(crate) fn draw_hud(&self, renderer: &mut dyn Renderer, view_projection: Mat4) {
+        let Some(hud) = self.hud.as_ref() else {
+            return;
+        };
+
+        let (screen, _) = self.hud_screen(renderer);
+        let (_, layout) = self.top_layout_on(hud, renderer);
+        let (surface_w, surface_h) = renderer.surface_size();
+        let (screen_w, screen_h) = (surface_w as f32, surface_h as f32);
         // As the run begins from the title, the signs fade up over the scene.
         let signs = match self.state {
             GameState::Playing | GameState::Crashing => self.signs_alpha(),
@@ -1714,6 +2019,8 @@ impl CarRunner {
                 })
             }
             GameState::GameOver => Some(HUD_DIM_COLOR),
+            // Paused, the dim goes over the driving HUD, under the menu.
+            GameState::Paused => None,
         };
         if let Some(color) = wash {
             emit(OverlayQuad::solid([0.0, 0.0, screen_w, screen_h], color));
@@ -1721,38 +2028,24 @@ impl CarRunner {
 
         match self.state {
             // The title's opening: the engine's logo, then the game's sign and
-            // the instructions, each at its own opacity of the moment, the sign
-            // and the instructions fading away as the car comes in.
+            // the main menu, each at its own opacity of the moment, the sign
+            // and the menu fading away as the car comes in.
             GameState::Ready | GameState::Arriving if self.title.is_some() => {
                 if let Some(title) = &self.title {
                     let engine = title.engine_logo();
                     if engine > 0.0 {
                         hud.engine_logo(&screen, engine, &mut emit);
                     }
-                    let (sign, prompt) = (title.sign(), title.prompt());
-                    hud.title_at(&screen, Some(TITLE_STACK_AT), sign, prompt, &mut emit);
+                    let (sign, menu) = (title.sign(), title.prompt());
+                    hud.main_menu(&screen, sign, menu, title.choice, &mut emit);
                 }
             }
             GameState::Ready => hud.title(&screen, &mut emit),
             GameState::Arriving => {}
-            GameState::Playing | GameState::Crashing => {
+            GameState::Playing | GameState::Crashing | GameState::Paused => {
                 // The signs along the top: as big as this screen allows them
-                // clear of the road and of each other, worked out once for it.
-                let key: ScreenKey = [
-                    surface_w,
-                    surface_h,
-                    inset_top.to_bits(),
-                    inset_right.to_bits(),
-                    inset_bottom.to_bits(),
-                    inset_left.to_bits(),
-                    screen.ui.to_bits(),
-                    0,
-                ];
-                let layout = hud.top_layout(
-                    key,
-                    || self.resting_road_view([screen_w, screen_h]),
-                    &screen,
-                );
+                // clear of the road and of each other, worked out once for it
+                // (`layout`).
                 hud.score_plate(
                     self.score(),
                     self.doubled,
@@ -1785,6 +2078,14 @@ impl CarRunner {
                         beacons: None,
                     };
                     hud.alert_sign(self.rage_sign, sign, layout, &screen, &mut emit);
+                }
+                // The pause button, while driving, and beside it while it
+                // rains, the slippery road sign.
+                if self.state != GameState::Crashing {
+                    hud.pause_button(layout, &screen, &mut emit);
+                }
+                if self.wet_sign > 0.0 {
+                    hud.slippery_sign(self.wet_sign, layout, &screen, &mut emit);
                 }
                 // Over the car, where it is on the screen.
                 let over = self.player_position() + Vec3::Y * HUD_BONUS_ABOVE;
@@ -1822,6 +2123,15 @@ impl CarRunner {
                 &mut emit,
             ),
         }
+        // Paused: the scene and the driving HUD dimmed, and the pause menu
+        // over them.
+        if self.state == GameState::Paused {
+            emit(OverlayQuad::solid(
+                [0.0, 0.0, screen_w, screen_h],
+                HUD_DIM_COLOR,
+            ));
+            hud.pause_menu(&screen, self.pause_choice, &mut emit);
+        }
     }
 }
 
@@ -1835,6 +2145,7 @@ mod tests {
 
     use crate::config::HUD_FADE_SECONDS;
     use crate::daytime::{Phase, TimeOfDay};
+    use crate::menu::PauseChoice;
     use crate::title::Title;
 
     #[test]
@@ -2251,7 +2562,7 @@ mod tests {
         let digits = game.score().to_string();
         assert_eq!(
             text_quads(&game, &quads).len(),
-            glyphs_in(&game, &["SCORE", &digits]),
+            glyphs_in(&game, &["SCORE", &digits, "STOP"]),
             "Playing draws exactly the score plate's label and number ({digits})",
         );
         assert!(
@@ -2262,9 +2573,21 @@ mod tests {
             !sign_quads(&game, &quads, HUD_WHITE).is_empty(),
             "a white border"
         );
+        let pause = sign_bounds(&game, &quads, HUD_STOP_RED).expect("the pause button");
+        let in_pause = |q: &OverlayQuad| {
+            let [x, y, w, ht] = q.rect;
+            x >= pause[0] - 1.0
+                && y >= pause[1] - 1.0
+                && x + w <= pause[2] + 1.0
+                && y + ht <= pause[3] + 1.0
+        };
         assert!(
-            quads.iter().all(|q| in_score_corner(q, surface)),
-            "the score plate, and only it, sits in the top-left safe corner",
+            pause[0] > surface.0 as f32 * 0.5 && pause[3] < surface.1 as f32 * 0.25,
+            "the pause button in the top-right corner: {pause:?}",
+        );
+        assert!(
+            quads.iter().all(|q| in_score_corner(q, surface) || in_pause(q)),
+            "the score plate in the top-left safe corner, the pause button in the top right, and nothing else",
         );
         assert!(glow_quads(&quads).is_empty(), "no glow in the afternoon");
     }
@@ -2338,7 +2661,7 @@ mod tests {
         let digits = game.score().to_string();
         assert_eq!(
             text_quads(&game, &quads).len(),
-            glyphs_in(&game, &["SCORE", &digits]),
+            glyphs_in(&game, &["SCORE", &digits, "STOP"]),
             "the legend is drawn once, over its glow",
         );
         // Every glow quad comes before the white legend it lights.
@@ -2538,8 +2861,58 @@ mod tests {
         sign_bounds_outside(game, quads, color, &[])
     }
 
-    /// [`sign_bounds`], leaving out any shape lying within one of `within`
-    /// (another sign's border in that colour).
+    /// A driving frame's green sign shapes on one side of its middle: on the
+    /// left the score plate's, on the right the pause button's.
+    fn green_quads<'q>(h: &Headless, quads: &'q [OverlayQuad], left: bool) -> Vec<&'q OverlayQuad> {
+        let middle = h.renderer().surface_size().0 as f32 * 0.5;
+        quads
+            .iter()
+            .filter(|q| q.color[..3] == HUD_GREEN[..3] && q.fill != OverlayFill::Solid)
+            .filter(|q| (q.rect[0] + q.rect[2] * 0.5 < middle) == left)
+            .collect()
+    }
+
+    /// The score plate's bounds in a driving frame: the green sign shapes on
+    /// the left (the pause button's are on the right).
+    fn plate_bounds(game: &CarRunner, h: &Headless, quads: &[OverlayQuad]) -> Option<[f32; 4]> {
+        let field = OverlayFill::Sdf(hud_of(game).signs.field);
+        let found: Vec<&OverlayQuad> = green_quads(h, quads, true)
+            .into_iter()
+            .filter(|q| q.fill == field)
+            .collect();
+        (!found.is_empty()).then(|| bounds(found))
+    }
+
+    /// A picture's box: its quad (its atlas cell) less the room around the
+    /// picture for its field to fall off in.
+    fn picture_box(q: &OverlayQuad) -> OverlayQuad {
+        let [x, y, w, ht] = q.rect;
+        let k = crate::signs::PICTURE_BOX;
+        let mut inner = *q;
+        inner.rect = [
+            x + w * (1.0 - k) * 0.5,
+            y + ht * (1.0 - k) * 0.5,
+            w * k,
+            ht * k,
+        ];
+        inner
+    }
+
+    /// The pause button's bounds in a driving frame: the stop sign's red
+    /// octagon's box.
+    fn pause_bounds(game: &CarRunner, _h: &Headless, quads: &[OverlayQuad]) -> Option<[f32; 4]> {
+        let field = OverlayFill::Sdf(hud_of(game).signs.field);
+        let found: Vec<OverlayQuad> = quads
+            .iter()
+            .filter(|q| q.fill == field && q.color[..3] == HUD_STOP_RED[..3])
+            .map(picture_box)
+            .collect();
+        (!found.is_empty()).then(|| bounds(&found))
+    }
+
+    /// [`sign_bounds`], leaving out any shape centred within one of `within`
+    /// (another sign's border in that colour: a sign's shapes are centred on
+    /// it, however far past it they reach).
     fn sign_bounds_outside(
         game: &CarRunner,
         quads: &[OverlayQuad],
@@ -2549,7 +2922,8 @@ mod tests {
         let field = OverlayFill::Sdf(hud_of(game).signs.field);
         let inside = |q: &OverlayQuad, b: &[f32; 4]| {
             let [x, y, w, h] = q.rect;
-            x >= b[0] - 0.5 && y >= b[1] - 0.5 && x + w <= b[2] + 0.5 && y + h <= b[3] + 0.5
+            let c = [x + w * 0.5, y + h * 0.5];
+            c[0] >= b[0] && c[1] >= b[1] && c[0] <= b[2] && c[1] <= b[3]
         };
         let found: Vec<&OverlayQuad> = quads
             .iter()
@@ -2559,13 +2933,28 @@ mod tests {
         (!found.is_empty()).then(|| bounds(found))
     }
 
+    /// The spare life's sign's bounds: its square. It is round, a plate whose
+    /// corners' radius is half its side, and a plate's quads reach a third of
+    /// its corners' radius past it: a sixth of its side each way.
+    fn life_bounds(game: &CarRunner, quads: &[OverlayQuad]) -> Option<[f32; 4]> {
+        sign_bounds(game, quads, HUD_BLUE).map(|[l, t, r, b]| {
+            let (w, h) = ((r - l) / 8.0, (b - t) / 8.0);
+            [l + w, t + h, r - w, b - h]
+        })
+    }
+
     /// The "×2" sign's bounds: the white sign shapes outside the score
-    /// plate's and the spare life's sign's (whose borders are white too).
-    fn double_bounds(game: &CarRunner, quads: &[OverlayQuad]) -> Option<[f32; 4]> {
-        let others: Vec<[f32; 4]> = [HUD_GREEN, HUD_BLUE]
-            .iter()
-            .filter_map(|&c| sign_bounds(game, quads, c))
-            .collect();
+    /// plate's, the spare life's sign's and the stop sign's (whose borders are
+    /// white too, and the spare life's cross).
+    fn double_bounds(game: &CarRunner, h: &Headless, quads: &[OverlayQuad]) -> Option<[f32; 4]> {
+        let others: Vec<[f32; 4]> = [
+            plate_bounds(game, h, quads),
+            pause_bounds(game, h, quads),
+            life_bounds(game, quads),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
         sign_bounds_outside(game, quads, HUD_WHITE, &others)
     }
 
@@ -2598,25 +2987,106 @@ mod tests {
         points
     }
 
+    /// That an alert sign bounded by `alert` stands in the top right as the
+    /// score's square's mirror: under the pause button (its right edge with
+    /// it), as tall as the score plate (`plate`) and as wide. Compared loosely:
+    /// the quads reach past a plate by an amount that grows with its radius.
+    fn assert_under_the_pause_button(
+        alert: [f32; 4],
+        plate: [f32; 4],
+        game: &CarRunner,
+        h: &Headless,
+        quads: &[OverlayQuad],
+    ) {
+        let pause = pause_bounds(game, h, quads).expect("the pause button");
+        let (tall, wide) = (|b: [f32; 4]| b[3] - b[1], |b: [f32; 4]| b[2] - b[0]);
+        assert!(
+            alert[1] > pause[3] - 4.0,
+            "under the pause button: {alert:?} {pause:?}"
+        );
+        assert!(
+            (alert[2] - pause[2]).abs() < 3.0,
+            "its right edge with it: {alert:?} {pause:?}"
+        );
+        assert!(
+            (tall(alert) - tall(plate)).abs() < 6.0,
+            "as tall as the score plate: {alert:?} {plate:?}"
+        );
+        assert!(
+            (wide(alert) - wide(plate)).abs() < 6.0,
+            "as wide: {alert:?} {plate:?}"
+        );
+    }
+
+    /// Where the signs along the top stand on `h`'s screen, as the HUD lays
+    /// them out ([`HudAssets::top_rects`]).
+    fn top_rects_of(game: &CarRunner, h: &Headless) -> TopRects {
+        let hud = hud_of(game);
+        let (screen, layout) = game.top_layout_on(hud, h.renderer());
+        hud.top_rects(HUD_SCORE_ROOM, layout, &screen)
+    }
+
+    /// That the blue sign drawn in `quads` is round, filling `rect`: a plate
+    /// whose corners' radius is half its side, its quads reaching a sixth of
+    /// its side past it each way, every one of them a corner (no straight
+    /// edge between).
+    fn assert_round(game: &CarRunner, quads: &[OverlayQuad], rect: [f32; 4]) {
+        let drawn = sign_bounds(game, quads, HUD_BLUE).expect("the blue sign");
+        let side = rect[3];
+        let reach = side / 6.0;
+        let want = [
+            rect[0] - reach,
+            rect[1] - reach,
+            rect[0] + side + reach,
+            rect[1] + side + reach,
+        ];
+        for (d, w) in drawn.iter().zip(want) {
+            assert!(
+                (d - w).abs() < 1.0,
+                "round, filling its square: {drawn:?} for {rect:?}"
+            );
+        }
+    }
+
+    /// A driving frame's yellow sign shapes in the top right: in its top row,
+    /// beside the pause button (`top_row`), the slippery road sign's; under
+    /// it, the alert sign's.
+    fn yellow_bounds(
+        game: &CarRunner,
+        h: &Headless,
+        quads: &[OverlayQuad],
+        top_row: bool,
+    ) -> Option<[f32; 4]> {
+        let pause = pause_bounds(game, h, quads)?;
+        let field = OverlayFill::Sdf(hud_of(game).signs.field);
+        let found: Vec<OverlayQuad> = quads
+            .iter()
+            .filter(|q| q.fill == field && q.color[..3] == HUD_YELLOW[..3])
+            .filter(|q| (q.rect[1] + q.rect[3] * 0.5 < pause[3]) == top_row)
+            // The slippery road sign is a picture: its quad is its atlas
+            // cell, its box the middle of it.
+            .map(|q| if top_row { picture_box(q) } else { *q })
+            .collect();
+        (!found.is_empty()).then(|| bounds(&found))
+    }
+
     /// The signs along the top of a driving frame, `quads`: the score plate,
-    /// the spare life's sign, the "×2" sign and the alert sign, all there and
-    /// none overlapping another, none covering the road ahead out toward the
-    /// horizon, and all inside the safe area.
+    /// the spare life's sign, the "×2" sign, the pause button, the slippery
+    /// road sign and the alert sign, all there and none overlapping another,
+    /// none covering the road ahead out toward the horizon, and all inside the
+    /// safe area.
     fn assert_top_signs_clear(game: &CarRunner, h: &Headless, quads: &[OverlayQuad], what: &str) {
         let named = [
-            ("score plate", HUD_GREEN),
-            ("spare life", HUD_BLUE),
-            ("×2", HUD_WHITE),
-            ("alert", HUD_YELLOW),
+            ("score plate", plate_bounds(game, h, quads)),
+            ("spare life", life_bounds(game, quads)),
+            ("×2", double_bounds(game, h, quads)),
+            ("pause", pause_bounds(game, h, quads)),
+            ("slippery road", yellow_bounds(game, h, quads, true)),
+            ("alert", yellow_bounds(game, h, quads, false)),
         ];
         let signs: Vec<(&str, [f32; 4])> = named
             .iter()
-            .map(|&(name, color)| {
-                let found = if color == HUD_WHITE {
-                    double_bounds(game, quads)
-                } else {
-                    sign_bounds(game, quads, color)
-                };
+            .map(|&(name, found)| {
                 (
                     name,
                     found.unwrap_or_else(|| panic!("{what}: no {name} sign")),
@@ -2674,14 +3144,15 @@ mod tests {
                     "{what}: the prompt ({prompt_bottom}) over the hints ({hints_top})"
                 );
 
-                // Driving, Up held, a spare life held and a chase on: the score
-                // plate, the spare life's sign and the "×2" sign along the top
-                // left, the POLICE PURSUIT sign in the top right, clear of
-                // them.
+                // Driving, Up held, a spare life held, a chase on and rain: the
+                // score plate, the spare life's sign and the "×2" sign along the
+                // top left, the pause button, the slippery road sign and the
+                // POLICE PURSUIT sign in the top right, clear of them.
                 let (mut game, mut h) = start((game, h));
                 game.lives = 1;
                 let _ = past_the_fade(&mut game, &mut h);
                 game.chase_sign = 1.0;
+                game.wet_sign = 1.0;
                 game.bonuses.clear();
                 h.input_mut().press_key(Key::Up);
                 let playing = hud_frame(&mut game, &mut h);
@@ -2732,6 +3203,7 @@ mod tests {
                 game.lives = 1;
                 let _ = past_the_fade(&mut game, &mut h);
                 game.chase_sign = 1.0;
+                game.wet_sign = 1.0;
                 game.bonuses.clear();
                 h.input_mut().press_key(Key::Up);
                 let playing = hud_frame(&mut game, &mut h);
@@ -2755,16 +3227,23 @@ mod tests {
         let playing = hud_frame(&mut game, &mut h);
         let layout = hud_of(&game).layout.get().map(|(_, layout)| layout);
         assert_eq!(layout, Some(TopLayout::FULL));
-        let plate = sign_bounds(&game, &playing, HUD_GREEN).expect("plate");
-        let life = sign_bounds(&game, &playing, HUD_BLUE).expect("spare life");
-        let double = double_bounds(&game, &playing).expect("×2");
+        let plate = plate_bounds(&game, &h, &playing).expect("plate");
+        let life = life_bounds(&game, &playing).expect("spare life");
+        let double = double_bounds(&game, &h, &playing).expect("×2");
         assert!(
             life[1] >= plate[3] && double[1] >= plate[3],
             "under the plate"
         );
+        let r = top_rects_of(&game, &h);
         assert!(
-            (life[0] - plate[0]).abs() < 3.0 && double[0] > (life[0] + life[2]) * 0.5,
-            "in a row: {life:?} {double:?}"
+            (r.life[0] - r.plate[0]).abs() < 0.01 && (r.life[1] - r.double[1]).abs() < 0.01,
+            "in a row: {:?} {:?}",
+            r.life,
+            r.double
+        );
+        assert!(
+            double[0] > (life[0] + life[2]) * 0.5,
+            "the ×2 beside the spare life's"
         );
     }
 
@@ -2807,7 +3286,7 @@ mod tests {
             if !matches!(game.state, GameState::Playing | GameState::Crashing) {
                 continue;
             }
-            let plate = sign_bounds(&game, &quads, HUD_GREEN).expect("plate");
+            let plate = plate_bounds(&game, &h, &quads).expect("plate");
             assert_eq!(
                 *plate_at.get_or_insert(plate),
                 plate,
@@ -2838,8 +3317,8 @@ mod tests {
             game.bonuses.clear();
             h.input_mut().press_key(Key::Up);
             let quads = hud_frame(&mut game, &mut h);
-            let plate = sign_bounds(&game, &quads, HUD_GREEN).expect("plate");
-            let double = double_bounds(&game, &quads).expect("×2");
+            let plate = plate_bounds(&game, &h, &quads).expect("plate");
+            let double = double_bounds(&game, &h, &quads).expect("×2");
             assert!(double[1] >= plate[3], "{w}x{ht}: the ×2 under the plate");
             plate[2] - plate[0]
         };
@@ -2855,7 +3334,7 @@ mod tests {
     }
 
     #[test]
-    fn a_blue_heart_sign_stands_beside_the_score_while_a_spare_life_is_held() {
+    fn a_round_blue_cross_sign_stands_beside_the_score_while_a_spare_life_is_held() {
         use crate::config::{HUD_LIFE_IN, HUD_LIFE_OUT};
         let (mut game, mut h) = start(boot(CarRunner::new().with_extra_life(true)));
         past_the_fade(&mut game, &mut h);
@@ -2863,13 +3342,17 @@ mod tests {
             hud_frame(&mut game, &mut h);
         }
         let quads = hud_frame(&mut game, &mut h);
-        let plate = bounds(sign_quads(&game, &quads, HUD_GREEN));
-        let blue = sign_quads(&game, &quads, HUD_BLUE);
-        assert!(!blue.is_empty(), "the spare life's sign");
-        let sign = bounds(blue.iter().copied());
-        // Under the score plate at its left, as tall as it, and a white
-        // heart on it.
+        let plate = plate_bounds(&game, &h, &quads).expect("plate");
+        assert!(
+            !sign_quads(&game, &quads, HUD_BLUE).is_empty(),
+            "the spare life's sign"
+        );
+        let sign = life_bounds(&game, &quads).expect("its square");
+        // Under the score plate at its left, as tall as it, round, and a
+        // white cross on it.
         assert!(sign[1] > plate[3], "under the score plate");
+        let rects = top_rects_of(&game, &h);
+        assert_round(&game, &quads, rects.life);
         // (Each reaching past its rect by its own corner's falloff.)
         let slack = 0.1 * (plate[3] - plate[1]);
         assert!(
@@ -2881,19 +3364,19 @@ mod tests {
             let middle = [q.rect[0] + q.rect[2] * 0.5, q.rect[1] + q.rect[3] * 0.5];
             middle[0] > sign[0] && middle[0] < sign[2] && middle[1] > sign[1] && middle[1] < sign[3]
         };
-        let heart: Vec<_> = sign_quads(&game, &quads, HUD_WHITE)
+        let cross: Vec<_> = sign_quads(&game, &quads, HUD_WHITE)
             .into_iter()
             .filter(inside)
-            .filter(|q| q.rect[2] > 0.3 * (sign[2] - sign[0]))
+            .filter(|q| crate::signs::is_cross(q))
             .collect();
-        assert!(!heart.is_empty(), "a white heart on it");
+        assert_eq!(cross.len(), 1, "a white cross on it");
 
         // Up held, the "×2" sign stands beside it.
         h.input_mut().press_key(Key::Up);
         let doubled = hud_frame(&mut game, &mut h);
         h.input_mut().release_key(Key::Up);
         let times = bounds(ink_quads(&game, &doubled));
-        assert!(times[0] > sign[2], "the ×2 beyond the heart");
+        assert!(times[0] > sign[2], "the ×2 beyond the cross");
 
         // Spent, it goes.
         game.lives = 0;
@@ -2929,7 +3412,7 @@ mod tests {
             h.renderer_mut().resize_surface(size.0, size.1, 1.0);
             let (mut game, mut h) = start((game, h));
             let quads = past_the_fade(&mut game, &mut h);
-            let green = bounds(sign_quads(&game, &quads, HUD_GREEN));
+            let green = plate_bounds(&game, &h, &quads).expect("plate");
             green[2] - green[0]
         };
         // (On screens with room for it as it is, where nothing else sizes it.)
@@ -2984,7 +3467,10 @@ mod tests {
         let digits = game.score().to_string();
         assert_eq!(
             text_quads(&game, &quads).len(),
-            glyphs_in(&game, &["SCORE", &digits, HUD_RAGE_LABEL, HUD_RAGE_LEGEND]),
+            glyphs_in(
+                &game,
+                &["SCORE", &digits, "STOP", HUD_RAGE_LABEL, HUD_RAGE_LEGEND]
+            ),
         );
         let yellow_letters = text_quads(&game, &quads)
             .into_iter()
@@ -2995,11 +3481,12 @@ mod tests {
             glyphs_in(&game, &[HUD_RAGE_LABEL, HUD_RAGE_LEGEND])
         );
         // A black plaque, its yellow border inset from its edge, in the
-        // top-right corner, level with the score plate and as tall.
+        // top-right corner under the pause button, as tall as the score plate
+        // and as wide.
         let surface = h.renderer().surface_size();
         let border = bounds(sign_quads(&game, &quads, HUD_YELLOW));
         let plaque = bounds(sign_quads(&game, &quads, HUD_INK));
-        let green = bounds(sign_quads(&game, &quads, HUD_GREEN));
+        let green = plate_bounds(&game, &h, &quads).expect("plate");
         assert!(
             plaque[0] > surface.0 as f32 * 0.5,
             "on the right: {plaque:?}"
@@ -3009,10 +3496,7 @@ mod tests {
             border[0] > plaque[0] && border[2] < plaque[2] && border[1] > plaque[1],
             "the yellow border inside the black: {border:?} in {plaque:?}"
         );
-        let middle = |b: [f32; 4]| (b[1] + b[3]) * 0.5;
-        let tall = |b: [f32; 4]| b[3] - b[1];
-        assert!((middle(plaque) - middle(green)).abs() < 3.0);
-        assert!((tall(plaque) - tall(green)).abs() < 6.0);
+        assert_under_the_pause_button(plaque, green, &game, &h, &quads);
         // And no beacons.
         for colour in HUD_BEACON_LIT.iter().chain(&HUD_BEACON_UNLIT) {
             assert!(sign_quads(&game, &quads, *colour).is_empty(), "no beacons");
@@ -3049,30 +3533,20 @@ mod tests {
             text_quads(&game, &quads).len(),
             glyphs_in(
                 &game,
-                &["SCORE", &digits, HUD_CHASE_LABEL, HUD_CHASE_LEGEND]
+                &["SCORE", &digits, "STOP", HUD_CHASE_LABEL, HUD_CHASE_LEGEND]
             ),
             "the score plate, and the sign's lettering"
         );
         let surface = h.renderer().surface_size();
         let yellow = bounds(sign_quads(&game, &quads, HUD_YELLOW));
-        let green = bounds(sign_quads(&game, &quads, HUD_GREEN));
+        let green = plate_bounds(&game, &h, &quads).expect("plate");
         assert!(
             yellow[0] > surface.0 as f32 * 0.5,
             "on the right: {yellow:?}"
         );
         assert!(yellow[2] <= surface.0 as f32, "on the screen");
-        // Level with the score plate, and as tall (compared loosely: the
-        // quads reach past a plate by an amount that grows with its radius).
-        let middle = |b: [f32; 4]| (b[1] + b[3]) * 0.5;
-        let tall = |b: [f32; 4]| b[3] - b[1];
-        assert!(
-            (middle(yellow) - middle(green)).abs() < 3.0,
-            "level with the score plate: {yellow:?} against {green:?}"
-        );
-        assert!(
-            (tall(yellow) - tall(green)).abs() < 6.0,
-            "as tall as the score plate: {yellow:?} against {green:?}"
-        );
+        // Under the pause button, as tall as the score plate and as wide.
+        assert_under_the_pause_button(yellow, green, &game, &h, &quads);
         // Over a flash, each beacon lights.
         let mut lit = [false; 2];
         for _ in 0..(crate::config::COP_FLASH_PERIOD / stickshift_core::FIXED_DT).ceil() as usize {
@@ -3102,10 +3576,10 @@ mod tests {
         let digits = game.score().to_string();
         assert_eq!(
             text_quads(&game, &quads).len(),
-            glyphs_in(&game, &["SCORE", &digits, "2"]),
+            glyphs_in(&game, &["SCORE", &digits, "STOP", "2"]),
             "the score plate, and the sign's 2"
         );
-        let green = bounds(sign_quads(&game, &quads, HUD_GREEN));
+        let green = plate_bounds(&game, &h, &quads).expect("plate");
         let ink = bounds(ink_quads(&game, &quads));
         assert!(ink[1] > green[3], "under the score plate");
         // Its white plate, outer edge to outer edge against the green one's.
@@ -3133,7 +3607,7 @@ mod tests {
     }
 
     #[test]
-    fn a_spare_life_picked_up_rises_over_the_car_as_a_blue_heart_sign() {
+    fn a_spare_life_picked_up_rises_over_the_car_as_a_round_blue_cross_sign() {
         let (mut game, mut h) = started();
         past_the_fade(&mut game, &mut h);
         game.bonuses.push(Bonus {
@@ -3150,8 +3624,8 @@ mod tests {
             (ndc.x + 1.0) * 0.5 * w as f32,
             (1.0 - ndc.y) * 0.5 * hgt as f32,
         ];
-        // The spare life's blue sign, centred over the car and above it, a
-        // white heart on it and no points.
+        // The spare life's round blue sign, centred over the car and above
+        // it, a white cross on it and no points.
         let blue = sign_quads(&game, &quads, HUD_BLUE);
         assert!(!blue.is_empty(), "a blue sign");
         let sign = bounds(blue.iter().copied());
@@ -3163,14 +3637,20 @@ mod tests {
         let digits = game.score().to_string();
         assert_eq!(
             text_quads(&game, &quads).len(),
-            glyphs_in(&game, &["SCORE", &digits]),
+            glyphs_in(&game, &["SCORE", &digits, "STOP"]),
             "no points on it"
         );
-        let heart = sign_quads(&game, &quads, HUD_WHITE).into_iter().any(|q| {
+        let cross = sign_quads(&game, &quads, HUD_WHITE).into_iter().any(|q| {
             let middle = [q.rect[0] + q.rect[2] * 0.5, q.rect[1] + q.rect[3] * 0.5];
-            middle[0] > sign[0] && middle[0] < sign[2] && middle[1] > sign[1] && middle[1] < sign[3]
+            crate::signs::is_cross(q)
+                && middle[0] > sign[0]
+                && middle[0] < sign[2]
+                && middle[1] > sign[1]
+                && middle[1] < sign[3]
         });
-        assert!(heart, "a white heart on it");
+        assert!(cross, "a white cross on it");
+        let [l, t, r, b] = sign;
+        assert!(((r - l) - (b - t)).abs() < 0.5, "round: as wide as tall");
     }
 
     #[test]
@@ -3184,52 +3664,60 @@ mod tests {
         game.bonuses.clear();
         h.input_mut().press_key(Key::Up);
         let quads = hud_frame(&mut game, &mut h);
-        let plate = sign_bounds(&game, &quads, HUD_GREEN).expect("plate");
-        let life = sign_bounds(&game, &quads, HUD_BLUE).expect("spare life");
-        let double = double_bounds(&game, &quads).expect("×2");
-        // (Each sign's quads reach past its rect by its corner's falloff,
-        // the same for the two small signs, which share a frame.)
-        let size = |b: [f32; 4]| [b[2] - b[0], b[3] - b[1]];
-        let [lw, lh] = size(life);
-        let [dw, dh] = size(double);
+        let plate = plate_bounds(&game, &h, &quads).expect("plate");
+        let life = life_bounds(&game, &quads).expect("spare life");
+        let double = double_bounds(&game, &h, &quads).expect("×2");
+        // Where they stand: the two signs squares of one size, in a row under
+        // the plate's left and right edges, the plate as tall as they are, the
+        // whole a square.
+        let r = top_rects_of(&game, &h);
+        let near = |a: f32, b: f32| (a - b).abs() < 0.01;
         assert!(
-            (lw - dw).abs() < 0.5 && (lh - dh).abs() < 0.5,
-            "the same size: {life:?} {double:?}"
+            near(r.life[2], r.double[2]) && near(r.life[3], r.double[3]),
+            "the same size"
         );
-        assert!((lw - lh).abs() < 0.5, "square: {life:?}");
-        let slack = 2.0;
+        assert!(near(r.life[2], r.life[3]), "square: {:?}", r.life);
         assert!(
-            (life[0] - plate[0]).abs() < slack,
+            near(r.life[0], r.plate[0]),
             "the spare life's under the plate's left edge"
         );
         assert!(
-            (double[2] - plate[2]).abs() < slack,
+            near(r.double[0] + r.double[2], r.plate[0] + r.plate[2]),
             "the ×2 under its right edge"
         );
+        assert!(near(r.life[1], r.double[1]), "in a row");
         assert!(
-            (life[3] - double[3]).abs() < 0.5 && (life[1] - double[1]).abs() < 0.5,
-            "in a row"
-        );
-        let block = [plate[0], plate[1], plate[2], life[3]];
-        let [bw, bh] = size(block);
-        assert!((bw - bh).abs() < slack, "the whole a square: {bw} by {bh}");
-        // (The plate's corners are rounder, so its quads reach further.)
-        assert!(
-            ((plate[3] - plate[1]) - lh).abs() < 3.0 * slack,
+            near(r.plate[3], r.life[3]),
             "the plate as tall as the signs"
         );
+        let foot = r.life[1] + r.life[3] - r.plate[1];
+        assert!(
+            near(foot, r.plate[2]),
+            "the whole a square: {} by {foot}",
+            r.plate[2]
+        );
+        // And each drawn where it stands: its shapes centred on its rect.
+        let middle = |b: [f32; 4]| [(b[0] + b[2]) * 0.5, (b[1] + b[3]) * 0.5];
+        let centre = |r: [f32; 4]| [r[0] + r[2] * 0.5, r[1] + r[3] * 0.5];
+        for (drawn, rect) in [(plate, r.plate), (life, r.life), (double, r.double)] {
+            let (a, b) = (middle(drawn), centre(rect));
+            assert!(
+                (a[0] - b[0]).abs() < 1.0 && (a[1] - b[1]).abs() < 1.0,
+                "{drawn:?} at {rect:?}"
+            );
+        }
 
         // Up let go: the "×2" goes, the spare life's sign stays where it was;
         // with no spare life, the "×2" still stands in its own place.
         h.input_mut().release_key(Key::Up);
         let quads = hud_frame(&mut game, &mut h);
-        assert_eq!(sign_bounds(&game, &quads, HUD_BLUE), Some(life));
+        assert_eq!(life_bounds(&game, &quads), Some(life));
         game.lives = 0;
         game.life_sign = 0.0;
         h.input_mut().press_key(Key::Up);
         let quads = hud_frame(&mut game, &mut h);
         assert_eq!(
-            double_bounds(&game, &quads),
+            double_bounds(&game, &h, &quads),
             Some(double),
             "the ×2 keeps its place"
         );
@@ -3297,7 +3785,7 @@ mod tests {
             let digits = game.score().to_string();
             assert_eq!(
                 text_quads(&game, &quads).len(),
-                glyphs_in(&game, &["SCORE", &digits, "+120"]),
+                glyphs_in(&game, &["SCORE", &digits, "STOP", "+120"]),
                 "{kind:?}: its points"
             );
         }
@@ -3326,7 +3814,7 @@ mod tests {
         let digits = game.score().to_string();
         assert_eq!(
             text_quads(&game, &first).len(),
-            glyphs_in(&game, &["SCORE", &digits, "+140"]),
+            glyphs_in(&game, &["SCORE", &digits, "STOP", "+140"]),
             "the score, and the bonus's +140"
         );
         let anchor = over_the_car(&game, &h);
@@ -3378,7 +3866,7 @@ mod tests {
     }
 
     #[test]
-    fn the_title_opens_on_the_engines_logo_then_the_sign_then_the_drones_view_and_instructions() {
+    fn the_title_opens_on_the_engines_logo_then_the_sign_then_the_drones_view_and_main_menu() {
         // The engine's logo, alone on black, in the middle of the screen.
         let (mut game, mut h) = opening_at(1.6);
         let (w, ht) = h.renderer().surface_size();
@@ -3416,11 +3904,11 @@ mod tests {
         assert_eq!(
             text_quads(&game, &quads).len(),
             glyphs_in(&game, &[HUD_WORDMARK]),
-            "the sign's legend alone: no instructions yet",
+            "the sign's legend alone: no menu yet",
         );
 
         // Then the drone's view, no black over it: the sign high over it and
-        // the instructions low, on their bands, the middle of the screen clear.
+        // the main menu low, the middle of the screen clear.
         let (mut game, mut h) = opening_at(Title::prompt_at() + 1.0);
         let quads = hud_frame(&mut game, &mut h);
         assert!(
@@ -3429,40 +3917,66 @@ mod tests {
                 .any(|q| q.fill == OverlayFill::Solid && q.rect == [0.0, 0.0, w, ht]),
             "no black over the drone's view",
         );
-        let expected = glyphs_in(
-            &game,
-            &[
-                HUD_WORDMARK,
-                "PRESS",
-                "SPACE",
-                "TO START",
-                "STEER",
-                "ACCELERATE",
-                "BRAKE",
-            ],
-        );
+        let expected = glyphs_in(&game, &[HUD_WORDMARK, "DRIVE", "DRIVING SCHOOL"]);
         assert_eq!(
             text_quads(&game, &quads).len(),
             expected,
-            "the sign and the instructions"
+            "the sign and the menu's buttons, and no hint"
         );
-        let sign = bounds(sign_quads(&game, &quads, HUD_GREEN));
+        let high = |q: &&OverlayQuad| q.rect[1] + q.rect[3] * 0.5 < 0.5 * ht;
+        let sign = bounds(
+            sign_quads(&game, &quads, HUD_GREEN)
+                .into_iter()
+                .filter(high),
+        );
         assert!(sign[3] < 0.5 * ht, "the sign high: {sign:?}");
+        // The buttons on nothing: no green but the sign's. DRIVE
+        // highlighted, low on the screen; DRIVING SCHOOL under it, faded.
+        assert!(
+            sign_quads(&game, &quads, HUD_GREEN).iter().all(high),
+            "only the sign is green"
+        );
+        let [drive, school] = game.main_menu_rects(h.renderer()).expect("its buttons");
+        assert_highlights(&game, &quads, drive);
+        assert!(drive[1] > 0.6 * ht, "DRIVE low: {drive:?}");
+        assert!(school[1] >= drive[1] + drive[3], "DRIVING SCHOOL under it");
+        assert_eq!(
+            text_quads(&game, &quads)
+                .iter()
+                .filter(|q| q.color == crate::config::HUD_BUTTON_DIM)
+                .count(),
+            glyphs_in(&game, &["DRIVING SCHOOL"]),
+            "DRIVING SCHOOL faded"
+        );
         let font = OverlayFill::Sdf(hud_of(&game).font.texture);
         let legends: Vec<&OverlayQuad> = quads
             .iter()
             .filter(|q| q.fill == font && q.rect[1] > sign[3])
             .collect();
         let prompt = bounds(legends);
-        assert!(prompt[1] > 0.6 * ht, "the instructions low: {prompt:?}");
+        assert!(prompt[1] > 0.6 * ht, "the menu low: {prompt:?}");
+    }
+
+    /// That the one button highlighted in `quads` is the one at `rect`: the
+    /// faint white wash under its lettering filling it.
+    fn assert_highlights(game: &CarRunner, quads: &[OverlayQuad], rect: [f32; 4]) {
+        let field = OverlayFill::Sdf(hud_of(game).signs.field);
+        let washes: Vec<&OverlayQuad> = quads
+            .iter()
+            .filter(|q| q.fill == field && q.color == crate::config::HUD_BUTTON_WASH)
+            .collect();
+        assert!(!washes.is_empty(), "a highlight");
+        let wash = bounds(washes);
+        let middle = [(wash[0] + wash[2]) * 0.5, (wash[1] + wash[3]) * 0.5];
         assert!(
-            !sign_quads(&game, &quads, TITLE_SCRIM).is_empty(),
-            "on dark bands, to read over the scene",
+            (middle[0] - (rect[0] + rect[2] * 0.5)).abs() < 1.0
+                && (middle[1] - (rect[1] + rect[3] * 0.5)).abs() < 1.0,
+            "the highlight {wash:?} on {rect:?}",
         );
     }
 
     #[test]
-    fn the_sign_and_instructions_fade_away_as_the_car_comes_in_and_the_score_fades_up() {
+    fn the_sign_and_main_menu_fade_away_as_the_car_comes_in_and_the_score_fades_up() {
         let (mut game, mut h) = opening_at(Title::prompt_at() + 0.5);
         h.input_mut().press_key(Key::Space);
         h.run(&mut game, 1);
@@ -3483,7 +3997,7 @@ mod tests {
             (crate::config::TITLE_OUT / stickshift_core::FIXED_DT) as u32,
         );
         let gone = hud_frame(&mut game, &mut h);
-        assert!(text_quads(&game, &gone).is_empty(), "the instructions gone");
+        assert!(text_quads(&game, &gone).is_empty(), "the menu gone");
         assert!(gone.is_empty(), "and nothing at all over the car coming in");
         // The player has it: the score up over the scene, fading up.
         while game.state == GameState::Arriving {
@@ -3526,15 +4040,253 @@ mod tests {
                     .iter()
                     .filter(|q| q.fill == font && q.rect[1] > sign[3]),
             );
-            assert!(
-                below[1] > sign[3],
-                "{w}x{ht}: the instructions under the sign"
-            );
+            assert!(below[1] > sign[3], "{w}x{ht}: the menu under the sign");
             let (mut game, mut h) = opening_at(1.6);
             h.renderer_mut().resize_surface(w, ht, 1.0);
             let quads = hud_frame(&mut game, &mut h);
             assert_within_surface(&quads, (w, ht), "the engine's logo");
             assert_eq!(engine_logo_quads(&game, &quads).len(), 1);
+        }
+    }
+
+    #[test]
+    fn the_pause_button_and_the_alert_sign_stand_as_the_score_squares_mirror() {
+        // Everything up: a spare life, Up held, a chase on.
+        let (mut game, mut h) = started();
+        game.lives = 1;
+        let _ = past_the_fade(&mut game, &mut h);
+        game.chase_sign = 1.0;
+        game.bonuses.clear();
+        h.input_mut().press_key(Key::Up);
+        let quads = hud_frame(&mut game, &mut h);
+        // Where they stand: the pause button a square the size of the spare
+        // life's, level with the score plate, in the corner; the square beside
+        // it; and the alert sign under the two, as wide and as tall as the
+        // plate: the whole a square the size of the score's, its foot level.
+        let r = top_rects_of(&game, &h);
+        let near = |a: f32, b: f32| (a - b).abs() < 0.01;
+        assert!(
+            near(r.pause[2], r.pause[3]) && near(r.pause[2], r.life[2]),
+            "{:?}",
+            r.pause
+        );
+        assert!(near(r.pause[1], r.plate[1]), "level with the plate's top");
+        assert!(
+            near(r.spare[1], r.pause[1]) && near(r.spare[2], r.pause[2]),
+            "the square beside it"
+        );
+        assert!(r.spare[0] + r.spare[2] < r.pause[0], "left of it");
+        assert!(
+            near(r.alert[0], r.spare[0]),
+            "under them, from the square's left"
+        );
+        assert!(
+            near(r.alert[0] + r.alert[2], r.pause[0] + r.pause[2]),
+            "to the pause's right"
+        );
+        assert!(
+            near(r.alert[2], r.plate[2]) && near(r.alert[3], r.plate[3]),
+            "the plate's size"
+        );
+        assert!(
+            near(r.alert[1] + r.alert[3], r.life[1] + r.life[3]),
+            "its foot level with the left's"
+        );
+        // Drawn where they stand: the stop sign's octagon filling its square,
+        // the alert sign centred on its rect.
+        let pause = pause_bounds(&game, &h, &quads).expect("pause");
+        let alert = sign_bounds(&game, &quads, HUD_YELLOW).expect("alert");
+        let rect = |b: [f32; 4]| [b[0], b[1], b[2] - b[0], b[3] - b[1]];
+        for (a, b) in rect(pause).iter().zip(r.pause) {
+            assert!(
+                (a - b).abs() < 1.0,
+                "the stop sign filling its square: {pause:?} {:?}",
+                r.pause
+            );
+        }
+        let middle = (alert[0] + alert[2]) * 0.5;
+        assert!(
+            (middle - (r.alert[0] + r.alert[2] * 0.5)).abs() < 1.0,
+            "{alert:?} {:?}",
+            r.alert
+        );
+        // And the pause button's rect, as the game hit-tests it, is that.
+        let hit = game.pause_button_rect(h.renderer()).expect("its rect");
+        assert_eq!(hit, r.pause);
+    }
+
+    #[test]
+    fn paused_the_scene_and_the_hud_dim_under_the_pause_menu() {
+        let (mut game, mut h) = started();
+        let _ = past_the_fade(&mut game, &mut h);
+        h.input_mut().press_key(Key::Escape);
+        h.run(&mut game, 1);
+        h.input_mut().release_key(Key::Escape);
+        assert_eq!(game.state, GameState::Paused);
+        let quads = hud_frame(&mut game, &mut h);
+        let surface = h.renderer().surface_size();
+        assert_within_surface(&quads, surface, "Paused");
+        // The driving HUD first, then the dim over it, then the menu.
+        let (w, ht) = (surface.0 as f32, surface.1 as f32);
+        let dim = quads
+            .iter()
+            .position(|q| q.fill == OverlayFill::Solid && q.rect == [0.0, 0.0, w, ht])
+            .expect("a dim");
+        assert_eq!(quads[dim].color, HUD_DIM_COLOR);
+        assert!(
+            plate_bounds(&game, &h, &quads[..dim]).is_some(),
+            "the score under it"
+        );
+        assert!(
+            pause_bounds(&game, &h, &quads[..dim]).is_some(),
+            "the pause button too"
+        );
+        let menu = &quads[dim + 1..];
+        let digits = game.score().to_string();
+        assert_eq!(
+            text_quads(&game, menu).len(),
+            glyphs_in(&game, &["PAUSED", "RESUME", "QUIT"]),
+            "the sign and the two buttons over it",
+        );
+        assert_eq!(
+            text_quads(&game, &quads[..dim]).len(),
+            glyphs_in(&game, &["SCORE", &digits, "STOP"]),
+        );
+        // RESUME highlighted, QUIT under it, all in the middle; nothing green
+        // but the PAUSED sign.
+        let rects = game.pause_menu_rects(h.renderer()).expect("its buttons");
+        assert_highlights(&game, menu, rects[0]);
+        let green = sign_bounds(&game, menu, HUD_GREEN).expect("the PAUSED sign");
+        assert!(
+            green[3] <= rects[0][1] + 1.0,
+            "only the PAUSED sign green: {green:?}"
+        );
+        assert!(rects[0][1] + rects[0][3] <= rects[1][1], "RESUME over QUIT");
+        for rect in rects {
+            let middle = rect[0] + rect[2] * 0.5;
+            assert!((middle - w * 0.5).abs() < 1.0, "centred: {rect:?}");
+        }
+        // Down highlights QUIT.
+        h.input_mut().press_key(Key::Down);
+        let quads = hud_frame(&mut game, &mut h);
+        h.input_mut().release_key(Key::Down);
+        assert_eq!(game.pause_choice, PauseChoice::Quit);
+        assert_highlights(&game, &quads, rects[1]);
+    }
+
+    #[test]
+    fn the_main_menu_and_the_pause_menu_fit_every_device_either_way_up() {
+        use stickshift_core::Orientation;
+        // One game on its main menu and one paused, each put on every screen
+        // in turn.
+        let (mut menu, mut mh) = boot(CarRunner::new().with_intro());
+        if let Some(title) = menu.title.as_mut() {
+            title.clock = Title::prompt_at() + 1.0;
+        }
+        let (mut paused, mut ph) = started();
+        let _ = past_the_fade(&mut paused, &mut ph);
+        ph.input_mut().press_key(Key::Escape);
+        ph.run(&mut paused, 1);
+        ph.input_mut().release_key(Key::Escape);
+        assert_eq!(paused.state, GameState::Paused);
+        for device in stickshift_core::DeviceScreen::all() {
+            for orientation in [Orientation::Portrait, Orientation::Landscape] {
+                let what = format!("{} {orientation:?}", device.id);
+                let (w, ht) = device.size(orientation);
+                let insets = device.safe_area(orientation).map(|i| i * 3.0);
+                let fit = |game: &mut CarRunner, h: &mut Headless| {
+                    game.device = Some(device.id);
+                    let renderer = h.renderer_mut();
+                    renderer.resize_surface(w * 3, ht * 3, 3.0);
+                    renderer.set_safe_area_insets(insets);
+                };
+                let [top, right, bottom, left] = insets;
+                let safe = [
+                    left,
+                    top,
+                    (w * 3) as f32 - left - right,
+                    (ht * 3) as f32 - top - bottom,
+                ];
+                // The main menu: within the safe area, the buttons clear of
+                // the sign and of each other.
+                fit(&mut menu, &mut mh);
+                let quads = hud_frame(&mut menu, &mut mh);
+                assert_within_safe(&quads, safe, &format!("{what} main menu"));
+                let [drive, school] = menu.main_menu_rects(mh.renderer()).expect("buttons");
+                let high = |q: &&OverlayQuad| q.rect[1] + q.rect[3] * 0.5 < drive[1];
+                let sign = bounds(
+                    sign_quads(&menu, &quads, HUD_GREEN)
+                        .into_iter()
+                        .filter(high),
+                );
+                assert!(
+                    sign[3] <= drive[1] + 4.0,
+                    "{what}: the sign over the buttons"
+                );
+                assert!(
+                    drive[1] + drive[3] <= school[1],
+                    "{what}: DRIVE over DRIVING SCHOOL"
+                );
+                // Paused: the pause menu within the safe area.
+                fit(&mut paused, &mut ph);
+                let quads = hud_frame(&mut paused, &mut ph);
+                let dim = quads
+                    .iter()
+                    .position(|q| q.color == HUD_DIM_COLOR)
+                    .expect("the dim");
+                assert_within_safe(&quads[dim + 1..], safe, &format!("{what} pause menu"));
+            }
+        }
+    }
+
+    #[test]
+    fn a_slippery_road_sign_stands_beside_the_pause_button_while_it_rains() {
+        use crate::config::{HUD_WET_IN, HUD_WET_OUT};
+        use crate::weather::Weather;
+        let (mut game, mut h) = start(boot(CarRunner::new().with_weather(Some(Weather::Rain))));
+        let _ = past_the_fade(&mut game, &mut h);
+        for _ in 0..(HUD_WET_IN / stickshift_core::FIXED_DT).ceil() as usize {
+            hud_frame(&mut game, &mut h);
+        }
+        let quads = hud_frame(&mut game, &mut h);
+        assert_eq!(game.wet_sign, 1.0, "up in the rain");
+        let sign = yellow_bounds(&game, &h, &quads, true).expect("the slippery road sign");
+        let pause = pause_bounds(&game, &h, &quads).expect("the pause button");
+        // A diamond the size of the pause button's square, beside it, level.
+        let size = |b: [f32; 4]| [b[2] - b[0], b[3] - b[1]];
+        let [sw, sh] = size(sign);
+        assert!((sw - sh).abs() < 0.5, "as wide as tall: {sign:?}");
+        assert!(
+            sign[2] <= pause[0] + 2.0,
+            "left of the pause button: {sign:?} {pause:?}"
+        );
+        let middle = |b: [f32; 4]| (b[1] + b[3]) * 0.5;
+        assert!((middle(sign) - middle(pause)).abs() < 1.0, "level with it");
+        // In black on it, its border and a car skidding.
+        let field = OverlayFill::Sdf(hud_of(&game).signs.field);
+        let ink: Vec<&OverlayQuad> = quads
+            .iter()
+            .filter(|q| q.fill == field && q.color[..3] == HUD_INK[..3])
+            .filter(|q| {
+                let c = [q.rect[0] + q.rect[2] * 0.5, q.rect[1] + q.rect[3] * 0.5];
+                c[0] > sign[0] && c[0] < sign[2] && c[1] > sign[1] && c[1] < sign[3]
+            })
+            .collect();
+        assert_eq!(ink.len(), 3, "its border, the car and its tracks");
+        // Fine weather, and it goes.
+        game.weather.set_in(Weather::Clear);
+        for _ in 0..(HUD_WET_OUT / stickshift_core::FIXED_DT).ceil() as usize + 1 {
+            hud_frame(&mut game, &mut h);
+        }
+        let quads = hud_frame(&mut game, &mut h);
+        assert_eq!(game.wet_sign, 0.0);
+        assert!(yellow_bounds(&game, &h, &quads, true).is_none(), "gone");
+        // And never in fine weather.
+        let (mut game, mut h) = start(boot(CarRunner::new().with_weather(Some(Weather::Clear))));
+        let _ = past_the_fade(&mut game, &mut h);
+        for _ in 0..60 {
+            let quads = hud_frame(&mut game, &mut h);
+            assert!(yellow_bounds(&game, &h, &quads, true).is_none());
         }
     }
 }

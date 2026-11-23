@@ -8,7 +8,10 @@
 //! keys they name, and a sign's arrow; and on the bonus signs, pictures
 //! ([`Picture`]): a needle and its thread, a car side on and its stripe, a
 //! beacon, a crash's burst and a curved arrow, each a shape of its own laid
-//! over the others in a colour of its own. The overlay only draws axis-aligned
+//! over the others in a colour of its own; the slippery road sign's: a
+//! warning diamond and its border, a car from behind skidding, and its tracks;
+//! and the stop sign's octagon and its border. The spare life's sign is round,
+//! a plate whose corners' radius is half its side, its cross a cell of its own. The overlay only draws axis-aligned
 //! quads, so every one of those shapes comes from a small **signed-distance
 //! atlas** sampled in the overlay's SDF mode: the same mode, and the same crisp
 //! edge at any size, as the font.
@@ -74,6 +77,17 @@ const HALO_IN: f32 = 18.0;
 const ARROW_INK: f32 = 88.0;
 /// How far outside its edge an arrow's glow reaches, in texels.
 const ARROW_GLOW: f32 = 12.0;
+/// The share of a picture's quad (its atlas cell) its box fills, about its
+/// middle: the rest is room for the field to fall off in.
+#[cfg(test)]
+pub(crate) const PICTURE_BOX: f32 = ARROW_INK / CELL as f32;
+
+/// Whether `quad` draws the spare life's cross.
+#[cfg(test)]
+pub(crate) fn is_cross(quad: &OverlayQuad) -> bool {
+    let u = (CROSS as f32 + 0.5) / FIELD_CELLS as f32;
+    quad.uv[0] < u && quad.uv[2] > u
+}
 
 /// A sign arrow pointing **up**, in a 100-unit design box: a broad head on a
 /// thick shaft, the shape guide signs use. [`arrow_points`] turns it.
@@ -110,14 +124,14 @@ const RING: Cell = Cell {
 const FIRST_ARROW: usize = 2;
 /// The multiplication sign follows the arrows...
 const TIMES: usize = FIRST_ARROW + Arrow::ALL.len();
-/// ...and the heart, the spare life's, follows it...
-const HEART: usize = TIMES + 1;
+/// ...and the cross, the spare life's, follows it...
+const CROSS: usize = TIMES + 1;
 /// ...and then the bonus signs' pictures, in [`Picture::ALL`] order.
-const FIRST_PICTURE: usize = HEART + 1;
+const FIRST_PICTURE: usize = CROSS + 1;
 /// Number of cells in the field atlas.
 const FIELD_CELLS: usize = FIRST_PICTURE + Picture::ALL.len();
-/// How many points the heart's outline is drawn through.
-const HEART_POINTS: usize = 72;
+/// How thick the spare life's cross's bars are, against its side.
+const CROSS_BAR: f32 = 0.36;
 
 /// How thick a multiplication sign's bars are, as a share of their length.
 const TIMES_BAR: f32 = 0.26;
@@ -224,27 +238,25 @@ pub(crate) fn times_points() -> [[f32; 2]; 12] {
     })
 }
 
-/// The outline of a heart, centred on the origin with its larger side 1 long,
-/// its point down (`+y`): the classic curve
-/// `(16 sin³ t, 13 cos t − 5 cos 2t − 2 cos 3t − cos 4t)`, through
-/// [`HEART_POINTS`] points.
-pub(crate) fn heart_points() -> [[f32; 2]; HEART_POINTS] {
-    let curve = std::array::from_fn::<[f32; 2], HEART_POINTS, _>(|i| {
-        let t = i as f32 / HEART_POINTS as f32 * std::f32::consts::TAU;
-        let x = 16.0 * t.sin().powi(3);
-        let y = 13.0 * t.cos() - 5.0 * (2.0 * t).cos() - 2.0 * (3.0 * t).cos() - (4.0 * t).cos();
-        [x, -y]
-    });
-    let (mut lo, mut hi) = ([f32::MAX; 2], [f32::MIN; 2]);
-    for p in &curve {
-        for axis in 0..2 {
-            lo[axis] = lo[axis].min(p[axis]);
-            hi[axis] = hi[axis].max(p[axis]);
-        }
-    }
-    let size = (hi[0] - lo[0]).max(hi[1] - lo[1]);
-    let middle = [0.5 * (lo[0] + hi[0]), 0.5 * (lo[1] + hi[1])];
-    curve.map(|[x, y]| [(x - middle[0]) / size, (y - middle[1]) / size])
+/// The outline of the spare life's cross, centred on the origin with its side
+/// 1 long: two bars [`CROSS_BAR`] thick crossed square, a plus sign, the
+/// medical cross.
+pub(crate) fn cross_points() -> [[f32; 2]; 12] {
+    let (w, l) = (CROSS_BAR * 0.5, 0.5);
+    [
+        [-w, -l],
+        [w, -l],
+        [w, -w],
+        [l, -w],
+        [l, w],
+        [w, w],
+        [w, l],
+        [-w, l],
+        [-w, w],
+        [-l, w],
+        [-l, -w],
+        [-w, -w],
+    ]
 }
 
 /// One of the shapes the bonus signs' pictures are drawn from, each in a
@@ -269,11 +281,26 @@ pub(crate) enum Picture {
     Burst,
     /// A curved arrow, sweeping over from the left and down to the right.
     Swoosh,
+    /// A warning sign's diamond, its corners rounded, its points at the
+    /// middle of its box's sides.
+    Diamond,
+    /// The diamond's border, inset from its edge.
+    DiamondBorder,
+    /// A car from behind, turned as it skids: its body and cabin, its back
+    /// window cut out, and its wheels.
+    SkidCar,
+    /// The two wavy tracks a skidding car leaves behind it.
+    SkidMarks,
+    /// A stop sign's octagon, its corners rounded, its flat sides on its
+    /// box's.
+    Octagon,
+    /// The octagon's border, inset from its edge.
+    OctagonBorder,
 }
 
 impl Picture {
     /// Every picture, in the atlas's order.
-    pub(crate) const ALL: [Picture; 7] = [
+    pub(crate) const ALL: [Picture; 13] = [
         Picture::Needle,
         Picture::Thread,
         Picture::Car,
@@ -281,6 +308,12 @@ impl Picture {
         Picture::Beacon,
         Picture::Burst,
         Picture::Swoosh,
+        Picture::Diamond,
+        Picture::DiamondBorder,
+        Picture::SkidCar,
+        Picture::SkidMarks,
+        Picture::Octagon,
+        Picture::OctagonBorder,
     ];
 
     /// Its signed distance at `p`, positive inside, in its box's units.
@@ -370,9 +403,115 @@ impl Picture {
                 );
                 line.max(head)
             }
+            Picture::Diamond => diamond(p),
+            Picture::DiamondBorder => {
+                let (inset, stroke) = DIAMOND_BORDER;
+                stroke * 0.5 - (diamond(p) - inset - stroke * 0.5).abs()
+            }
+            Picture::SkidCar => {
+                // Turned about its middle, as it skids.
+                let q = turned(sub(p, SKID_CAR_AT), SKID_CAR_TURN);
+                let body = polygon_distance(q, &SKID_CAR_BODY);
+                let cabin = polygon_distance(q, &SKID_CAR_CABIN);
+                let window = polygon_distance(q, &SKID_CAR_WINDOW);
+                let wheels = [-1.0f32, 1.0]
+                    .iter()
+                    .map(|&side| {
+                        let x = side * 0.155;
+                        polygon_distance(
+                            q,
+                            &[
+                                [x - 0.04, 0.05],
+                                [x + 0.04, 0.05],
+                                [x + 0.04, 0.11],
+                                [x - 0.04, 0.11],
+                            ],
+                        )
+                    })
+                    .fold(f32::MIN, f32::max);
+                body.max(cabin).min(-window).max(wheels)
+            }
+            Picture::Octagon => octagon(p),
+            Picture::OctagonBorder => {
+                let (inset, stroke) = OCTAGON_BORDER;
+                stroke * 0.5 - (octagon(p) - inset - stroke * 0.5).abs()
+            }
+            Picture::SkidMarks => {
+                let tracks: [[[f32; 2]; 13]; 2] = [-1.0f32, 1.0].map(|side| {
+                    std::array::from_fn(|i| {
+                        let t = i as f32 / 12.0;
+                        let wave = 0.045 * (t * std::f32::consts::TAU).sin();
+                        [side * 0.09 + wave, 0.1 + 0.17 * t]
+                    })
+                });
+                tracks
+                    .iter()
+                    .map(|track| polyline(p, track, 0.022))
+                    .fold(f32::MIN, f32::max)
+            }
         }
     }
 }
+
+/// A warning sign's diamond's signed distance at `p`, in a picture's box: its
+/// points at the middle of the box's sides, its corners rounded.
+fn diamond(p: [f32; 2]) -> f32 {
+    let round = 0.06;
+    let reach = 0.5 - round * std::f32::consts::SQRT_2;
+    polygon_distance(
+        p,
+        &[[0.0, -reach], [reach, 0.0], [0.0, reach], [-reach, 0.0]],
+    ) + round
+}
+
+/// A stop sign's octagon's signed distance at `p`, in a picture's box: its
+/// flat sides on the box's, its corners rounded.
+fn octagon(p: [f32; 2]) -> f32 {
+    let round = 0.04;
+    // A regular octagon `0.5 - round` from its middle to each side, rounded
+    // out by `round`: its sides on the box's.
+    let apothem = 0.5 - round;
+    let reach = apothem / (std::f32::consts::PI / 8.0).cos();
+    let corners: [[f32; 2]; 8] = std::array::from_fn(|i| {
+        let angle = (22.5 + 45.0 * i as f32).to_radians();
+        [reach * angle.cos(), reach * angle.sin()]
+    });
+    polygon_distance(p, &corners) + round
+}
+
+/// The octagon's border: how far in from its edge it starts, and how wide.
+const OCTAGON_BORDER: (f32, f32) = (0.03, 0.04);
+
+/// `p` turned by `angle` radians about the origin.
+fn turned(p: [f32; 2], angle: f32) -> [f32; 2] {
+    let (sin, cos) = angle.sin_cos();
+    [p[0] * cos - p[1] * sin, p[0] * sin + p[1] * cos]
+}
+
+/// The diamond's border: how far in from its edge it starts, and how wide.
+const DIAMOND_BORDER: (f32, f32) = (0.035, 0.035);
+/// The skidding car's middle in its box (`y` down), and how far it is turned.
+const SKID_CAR_AT: [f32; 2] = [0.0, -0.07];
+const SKID_CAR_TURN: f32 = -0.26;
+/// The skidding car from behind, about its middle: its body...
+const SKID_CAR_BODY: [[f32; 2]; 6] = [
+    [-0.2, 0.08],
+    [-0.2, -0.01],
+    [-0.17, -0.04],
+    [0.17, -0.04],
+    [0.2, -0.01],
+    [0.2, 0.08],
+];
+/// ...its cabin over it...
+const SKID_CAR_CABIN: [[f32; 2]; 4] =
+    [[-0.16, -0.03], [-0.11, -0.15], [0.11, -0.15], [0.16, -0.03]];
+/// ...and its back window in that.
+const SKID_CAR_WINDOW: [[f32; 2]; 4] = [
+    [-0.12, -0.05],
+    [-0.085, -0.125],
+    [0.085, -0.125],
+    [0.12, -0.05],
+];
 
 /// The car's body, side on, facing right (`x` right, `y` down): its bonnet,
 /// cabin and boot.
@@ -498,12 +637,12 @@ fn each_texel(cells: usize, mut visit: impl FnMut(usize, usize, [f32; 2])) {
 }
 
 /// The field atlas's RGBA pixels and size: one row of cells (disc, ring, each
-/// arrow, the multiplication sign, the heart, then the bonus signs'
+/// arrow, the multiplication sign, the cross, then the bonus signs'
 /// pictures), signed distance in every channel, opaque.
 pub(crate) fn field_pixels() -> (u32, u32, Vec<u8>) {
     let arrows = Arrow::ALL.map(arrow_points);
     let times = times_points();
-    let heart = heart_points();
+    let cross = cross_points();
     let mut rgba = vec![0u8; FIELD_CELLS * CELL * CELL * 4];
     each_texel(FIELD_CELLS, |at, cell, p| {
         let from_centre = (p[0] * p[0] + p[1] * p[1]).sqrt();
@@ -514,7 +653,7 @@ pub(crate) fn field_pixels() -> (u32, u32, Vec<u8>) {
                 RING_STROKE * 0.5 - (from_centre - mid).abs()
             }
             TIMES => polygon_distance([p[0] / ARROW_INK, p[1] / ARROW_INK], &times) * ARROW_INK,
-            HEART => polygon_distance([p[0] / ARROW_INK, p[1] / ARROW_INK], &heart) * ARROW_INK,
+            CROSS => polygon_distance([p[0] / ARROW_INK, p[1] / ARROW_INK], &cross) * ARROW_INK,
             c if c >= FIRST_PICTURE => {
                 let picture = Picture::ALL[c - FIRST_PICTURE];
                 picture.distance([p[0] / ARROW_INK, p[1] / ARROW_INK]) * ARROW_INK
@@ -704,8 +843,8 @@ impl SignKit {
         emit_cell(fill, FIELD_CELLS, TIMES, centre, size, color, emit);
     }
 
-    /// A heart `size` across, centred on `centre`.
-    pub(crate) fn heart(
+    /// The spare life's cross `size` across, centred on `centre`.
+    pub(crate) fn cross(
         &self,
         centre: [f32; 2],
         size: f32,
@@ -713,7 +852,7 @@ impl SignKit {
         emit: &mut impl FnMut(OverlayQuad),
     ) {
         let fill = OverlayFill::Sdf(self.field);
-        emit_cell(fill, FIELD_CELLS, HEART, centre, size, color, emit);
+        emit_cell(fill, FIELD_CELLS, CROSS, centre, size, color, emit);
     }
 
     /// A `picture` `size` across (its box's side), centred on `centre`.
@@ -912,8 +1051,8 @@ mod tests {
     }
 
     #[test]
-    fn the_heart_is_centred_fills_its_box_and_is_a_heart() {
-        let points = heart_points();
+    fn the_cross_is_centred_fills_its_box_and_is_square() {
+        let points = cross_points();
         let (mut lo, mut hi) = ([f32::MAX; 2], [f32::MIN; 2]);
         for p in &points {
             for axis in 0..2 {
@@ -921,23 +1060,19 @@ mod tests {
                 hi[axis] = hi[axis].max(p[axis]);
             }
         }
-        let larger = (hi[0] - lo[0]).max(hi[1] - lo[1]);
-        assert!((larger - 1.0).abs() < 1e-5, "{lo:?} {hi:?}");
-        assert!((lo[0] + hi[0]).abs() < 1e-5 && (lo[1] + hi[1]).abs() < 1e-5);
-        // Inked at its middle and in each lobe, a notch between the lobes at
-        // the top, and its point at the bottom, clear either side of it.
-        assert!(polygon_distance([0.0, 0.0], &points) > 0.0, "its middle");
-        assert!(polygon_distance([-0.25, -0.25], &points) > 0.0, "a lobe");
-        assert!(polygon_distance([0.25, -0.25], &points) > 0.0, "a lobe");
-        assert!(polygon_distance([0.0, -0.42], &points) < 0.0, "the notch");
-        assert!(polygon_distance([0.0, 0.4], &points) > 0.0, "its point");
-        assert!(
-            polygon_distance([0.3, 0.4], &points) < 0.0,
-            "beside its point"
-        );
-        // As wide one side as the other.
-        for p in &points {
-            assert!(polygon_distance([-p[0] * 0.98, p[1] * 0.98], &points) > -0.01);
+        assert_eq!((lo, hi), ([-0.5, -0.5], [0.5, 0.5]));
+        // Inked along both bars, clear in its corners.
+        for p in [
+            [0.0, 0.0],
+            [0.45, 0.0],
+            [-0.45, 0.0],
+            [0.0, 0.45],
+            [0.0, -0.45],
+        ] {
+            assert!(polygon_distance(p, &points) > 0.0, "{p:?} on a bar");
+        }
+        for p in [[0.35, 0.35], [-0.35, 0.35], [0.35, -0.35], [-0.35, -0.35]] {
+            assert!(polygon_distance(p, &points) < 0.0, "{p:?} a corner");
         }
     }
 
