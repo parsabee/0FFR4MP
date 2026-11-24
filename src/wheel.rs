@@ -1,11 +1,14 @@
 // Copyright (c) 2026 NoSlopWorks. All rights reserved.
 
 //! A **wheel**: a menu whose items stand round a drum, turning through a band
-//! in its middle (the main menu's, and the showroom's types of car).
+//! in its middle (the main menu's, the showroom's paints, the pause menu's
+//! and the game-over screen's).
 //!
 //! The item in the band is the one picked. Those either side of it stand
-//! above and below, smaller and fainter as the drum turns them away, and the
-//! wheel goes round: on past the last item is the first again. `Up` and
+//! above and below, smaller and fainter as the drum turns them away. A wheel
+//! goes round (on past the last item is the first again); a short one, a
+//! list ([`Wheel::list`]), stops at its first item and its last instead, so
+//! its other item never jumps from one side of the band to the other. `Up` and
 //! `Down` turn it an item at a time; the mouse drags it round, held and pulled
 //! up or down, and lets it settle on the nearest item; a click on an item
 //! above or below the band turns that one into it, and a click on the band
@@ -17,6 +20,9 @@
 
 use crate::config::{WHEEL_EASE, WHEEL_SPREAD_DEG, WHEEL_TAP};
 use crate::menu::Pointer;
+
+/// How far past its first item or its last a list can be dragged, in items.
+const LIST_GIVE: f32 = 0.3;
 
 /// A wheel of `count` items, where it is turned to and where it is turning.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -31,6 +37,8 @@ pub(crate) struct Wheel {
     target: f32,
     /// A drag, while the mouse holds it.
     drag: Option<Drag>,
+    /// Whether it goes round, or stops at either end (a list).
+    looping: bool,
 }
 
 /// The mouse holding the wheel: where the cursor and the wheel were as it
@@ -46,7 +54,7 @@ struct Drag {
 }
 
 impl Wheel {
-    /// A wheel of `count` items standing at `picked`.
+    /// A wheel of `count` items standing at `picked`, going round.
     pub(crate) fn new(count: usize, picked: usize) -> Self {
         let at = picked as f32;
         Self {
@@ -54,28 +62,62 @@ impl Wheel {
             at,
             target: at,
             drag: None,
+            looping: true,
         }
+    }
+
+    /// A list of `count` items standing at `picked`: a wheel that stops at
+    /// its first item and its last.
+    pub(crate) fn list(count: usize, picked: usize) -> Self {
+        Self {
+            looping: false,
+            ..Self::new(count, picked)
+        }
+    }
+
+    /// The last item's place.
+    fn last(&self) -> f32 {
+        (self.count - 1) as f32
     }
 
     /// The item picked: the one in the band, or as it turns, the one it is
     /// turning to.
     pub(crate) fn picked(&self) -> usize {
-        (self.target.round() as isize).rem_euclid(self.count as isize) as usize
+        if self.looping {
+            (self.target.round() as isize).rem_euclid(self.count as isize) as usize
+        } else {
+            self.target.round().clamp(0.0, self.last()) as usize
+        }
     }
 
     /// Turn `step` items on (back if negative): an item further down comes up
-    /// into the band.
+    /// into the band. A list stops at either end.
     pub(crate) fn turn(&mut self, step: isize) {
         if step != 0 {
             self.drag = None;
-            self.target = self.target.round() + step as f32;
+            self.target = self.settled_at(self.target.round() + step as f32);
+        }
+    }
+
+    /// Where it comes to rest from `at`: there, or on a list, the item at
+    /// its nearer end.
+    fn settled_at(&self, at: f32) -> f32 {
+        if self.looping {
+            at
+        } else {
+            at.clamp(0.0, self.last())
         }
     }
 
     /// How far round from the band `item` stands, in items: negative above
-    /// it, positive below, within half the wheel either way.
+    /// it, positive below; on a wheel that goes round, within half the wheel
+    /// either way.
     pub(crate) fn offset(&self, item: usize) -> f32 {
-        wrap(item as f32 - self.at, self.count)
+        if self.looping {
+            wrap(item as f32 - self.at, self.count)
+        } else {
+            item as f32 - self.at
+        }
     }
 
     /// Whether it has come to rest.
@@ -155,8 +197,14 @@ pub(crate) fn step(
         let pulled = y - drag.from_y;
         drag.moved |= pulled.abs() > WHEEL_TAP * rects.spacing;
         if pointer.held && drag.moved {
-            // Pulled down, the items above come down into the band.
-            wheel.at = drag.from_at - pulled / rects.spacing.max(1.0);
+            // Pulled down, the items above come down into the band; a list
+            // gives only a little past either end.
+            let at = drag.from_at - pulled / rects.spacing.max(1.0);
+            wheel.at = if wheel.looping {
+                at
+            } else {
+                at.clamp(-LIST_GIVE, wheel.last() + LIST_GIVE)
+            };
             wheel.target = wheel.at;
             wheel.drag = Some(drag);
         } else if pointer.held {
@@ -164,7 +212,7 @@ pub(crate) fn step(
         } else {
             wheel.drag = None;
             if drag.moved {
-                wheel.target = wheel.at.round();
+                wheel.target = wheel.settled_at(wheel.at.round());
             } else if pointer.over(rects.band) {
                 pressed = Some(wheel.picked());
             } else {
@@ -228,6 +276,46 @@ mod tests {
         assert_eq!(wheel.picked(), 0);
         wheel.advance(DT);
         assert!(wheel.offset(0) > 0.0, "from below");
+    }
+
+    #[test]
+    fn a_list_stops_at_either_end_its_other_item_staying_on_its_own_side() {
+        let mut list = Wheel::list(2, 0);
+        assert_eq!(
+            (list.picked(), list.offset(1)),
+            (0, 1.0),
+            "the second under the band"
+        );
+        list.turn(-1);
+        assert_eq!(list.picked(), 0, "no further up");
+        list.turn(1);
+        assert_eq!(list.picked(), 1);
+        // As it turns, the first goes up over the band, never round below it.
+        for _ in 0..30 {
+            list.advance(DT);
+            assert!(list.offset(0) <= 0.0 && list.offset(0) >= -1.0);
+        }
+        settle(&mut list);
+        assert_eq!(list.offset(0), -1.0);
+        list.turn(1);
+        assert_eq!(list.picked(), 1, "no further down");
+        // Dragged far past its end, it gives only a little, and settles back.
+        let keys = (false, false, false);
+        let mut pointer = Pointer {
+            at: Some([200.0, 225.0]),
+            moved: false,
+            clicked: true,
+            held: true,
+        };
+        step(&mut list, RECTS, pointer, keys);
+        pointer.clicked = false;
+        pointer.at = Some([200.0, 225.0 - 3.0 * RECTS.spacing]);
+        step(&mut list, RECTS, pointer, keys);
+        assert!((list.offset(1) + LIST_GIVE).abs() < 1e-3, "a little past");
+        pointer.held = false;
+        step(&mut list, RECTS, pointer, keys);
+        settle(&mut list);
+        assert_eq!((list.picked(), list.offset(1)), (1, 0.0));
     }
 
     #[test]

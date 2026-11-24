@@ -57,6 +57,8 @@ mod exit_signs;
 mod forest;
 #[path = "../src/game.rs"]
 mod game;
+#[path = "../src/handbook.rs"]
+mod handbook;
 #[path = "../src/hud.rs"]
 mod hud;
 #[path = "../src/lanes.rs"]
@@ -65,6 +67,8 @@ mod lanes;
 mod lighting;
 #[path = "../src/menu.rs"]
 mod menu;
+#[path = "../src/pager.rs"]
+mod pager;
 #[path = "../src/render.rs"]
 mod render;
 #[path = "../src/rival.rs"]

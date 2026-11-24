@@ -1837,7 +1837,7 @@ pub(crate) const HUD_FADE_SECONDS: f32 = 0.75;
 /// Opaque black, used for the title screen and the fade that dissolves it.
 pub(crate) const HUD_BLACK_COLOR: [f32; 4] = [0.0, 0.0, 0.0, 1.0];
 
-// The menus' buttons (the main menu's DRIVE and DRIVING SCHOOL, the pause
+// The menus' buttons (the main menu's DRIVE and DRIVER'S HANDBOOK, the pause
 // menu's RESUME and QUIT): white lettering on nothing, a soft shadow under it
 // to read over the scene, the one highlighted outlined in white over a faint
 // white wash. Only the menu's own sign (OFF-RAMP, PAUSED) is a green sign.
@@ -1854,12 +1854,8 @@ pub(crate) const HUD_BUTTON_FRAME: SignFrame = SignFrame {
 pub(crate) const HUD_BUTTON_MAIN_PT: f32 = 30.0;
 /// Space inside a button's border around its lettering: `[across, down]`.
 pub(crate) const HUD_BUTTON_PAD: [f32; 2] = [28.0, 14.0];
-/// Gap between buttons stacked one over another.
-pub(crate) const HUD_BUTTON_GAP: f32 = 12.0;
 /// The highlighted button's wash, inside its white outline.
 pub(crate) const HUD_BUTTON_WASH: [f32; 4] = [1.0, 1.0, 1.0, 0.14];
-/// A button not highlighted: its lettering white, a little faded.
-pub(crate) const HUD_BUTTON_DIM: [f32; 4] = [1.0, 1.0, 1.0, 0.72];
 /// The shadow under every button's lettering: dark, soft, so it reads over
 /// the bright sky and road.
 pub(crate) const HUD_BUTTON_SHADOW: [f32; 4] = [0.0, 0.0, 0.0, 0.55];
@@ -1878,6 +1874,13 @@ pub(crate) const WHEEL_EASE: f32 = 0.06;
 /// ...and how far the mouse must pull it, in items, for a press to be a drag
 /// rather than a tap.
 pub(crate) const WHEEL_TAP: f32 = 0.15;
+/// The driver's handbook's pages ([`crate::pager`]), easing across as the
+/// wheels ease round ([`WHEEL_EASE`]): swiped this share of a page or more,
+/// let go, they turn to the next the way they went...
+pub(crate) const PAGER_FLICK: f32 = 0.15;
+/// ...and dragged on past the first page or the last, they go only this
+/// share as far, and spring back.
+pub(crate) const PAGER_GIVE: f32 = 0.2;
 /// Letter-spacing of a button's lettering.
 pub(crate) const HUD_TRACK_BUTTON: f32 = 0.14;
 /// The pause button: a stop sign, a red octagon, white bordered...
@@ -1923,6 +1926,52 @@ pub(crate) const HUD_RIBBON_STRIPE: f32 = 0.3;
 /// Its U-turn sign, for going back, stands where the pause button does while
 /// driving; its arrow fills this share of the sign inside its border.
 pub(crate) const HUD_U_TURN: f32 = 0.92;
+/// The driver's handbook (DRIVER'S HANDBOOK, [`crate::handbook`]), in the
+/// showroom's place: its sign where UNLOCKABLES' stands, and under it, down
+/// to dots for its pages at the foot, a page of paper, this colour...
+pub(crate) const HUD_PAPER: [f32; 4] = [0.97, 0.955, 0.915, 1.0];
+/// ...no wider than this, in points, and this far from the sign over it and
+/// the dots under it...
+pub(crate) const HUD_PAGE_WIDE: f32 = 560.0;
+/// See [`HUD_PAGE_WIDE`].
+pub(crate) const HUD_PAGE_GAP: f32 = 14.0;
+/// ...with this much paper round what is on it, in points...
+pub(crate) const HUD_PAGE_PAD: f32 = 18.0;
+/// ...across its top a band of the guide signs' green, the section's number
+/// small over its title, in white, these sizes, in points...
+pub(crate) const HUD_PAGE_SECTION_PT: f32 = 13.0;
+/// See [`HUD_PAGE_SECTION_PT`].
+pub(crate) const HUD_PAGE_TITLE_PT: f32 = 22.0;
+/// ...then each rule, its number and heading in green and its words in ink,
+/// these sizes, in points, its lines this far apart (times their size), the
+/// rules this far apart, in points...
+pub(crate) const HUD_RULE_HEAD_PT: f32 = 16.0;
+/// See [`HUD_RULE_HEAD_PT`].
+pub(crate) const HUD_RULE_PT: f32 = 15.0;
+/// See [`HUD_RULE_HEAD_PT`].
+pub(crate) const HUD_RULE_LEADING: f32 = 1.4;
+/// See [`HUD_RULE_HEAD_PT`].
+pub(crate) const HUD_RULE_GAP: f32 = 14.0;
+/// ...its sign beside it on the left, this many times as big as a line is
+/// tall, this far from its words, in points...
+pub(crate) const HUD_RULE_SIGN: f32 = 2.6;
+/// See [`HUD_RULE_SIGN`].
+pub(crate) const HUD_RULE_SIGN_GAP: f32 = 14.0;
+/// ...and at the page's foot, its number of the pages, small, in grey. All of
+/// it as big as the page has room for, up to the first share of its size
+/// and down to the second.
+pub(crate) const HUD_PAGE_FOOT_PT: f32 = 11.0;
+/// See [`HUD_PAGE_FOOT_PT`].
+pub(crate) const HUD_PAGE_MOST: f32 = 1.4;
+/// See [`HUD_PAGE_FOOT_PT`].
+pub(crate) const HUD_PAGE_GREY: [f32; 4] = [0.42, 0.42, 0.4, 1.0];
+/// See [`HUD_PAGE_FOOT_PT`].
+pub(crate) const HUD_PAGE_LEAST: f32 = 0.55;
+/// Under the page, a dot for each, the one shown white and the rest faint,
+/// this big, in points, this far apart.
+pub(crate) const HUD_PAGE_DOT: f32 = 9.0;
+/// See [`HUD_PAGE_DOT`].
+pub(crate) const HUD_PAGE_DOT_GAP: f32 = 12.0;
 
 // ---------------------------------------------------------------------------
 // The title (see `title.rs`)
