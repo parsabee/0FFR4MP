@@ -1,5 +1,9 @@
 // Copyright (c) 2026 NoSlopWorks. All rights reserved.
 
+//! **The showroom**: where the main menu's UNLOCKABLES and DRIVER'S
+//! HANDBOOK go ([`Room`]). The move there and back is the same for both, and
+//! so is the place: only what stands over it differs.
+//!
 //! **Unlockables**: the showroom the main menu's UNLOCKABLES goes to, where
 //! the paints the car comes in are shown and picked ([`CAR_PAINTS`]): its
 //! own, yellow with black stripes, to begin with, and the rest unlocked by
@@ -37,8 +41,20 @@ use crate::config::{
     CAR_PAINTS, SHOWROOM_BOB, SHOWROOM_FACING, SHOWROOM_FADE, SHOWROOM_FALL, SHOWROOM_HOVER,
     SHOWROOM_IN, SHOWROOM_LOOK_DOWN, SHOWROOM_LOOK_UP, SHOWROOM_RISE, SHOWROOM_SPIN,
 };
+use crate::handbook::PAGES;
+use crate::pager::Pager;
 use crate::title::{rise, Title};
 use crate::wheel::Wheel;
+
+/// What the showroom is for: which of the main menu's buttons went there.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Room {
+    /// UNLOCKABLES: the car's paints, picked on a wheel.
+    Unlockables,
+    /// DRIVER'S HANDBOOK: the game's rules, a page at a time
+    /// ([`crate::handbook`]).
+    Handbook,
+}
 
 /// When, from the key, the world moves on under the camera: at the top of its
 /// rise.
@@ -74,13 +90,17 @@ pub(crate) struct Showroom {
     /// The main menu BACK goes back to, once it has been pressed: further on
     /// along the road, its drone's view and its traffic.
     pub(crate) next: Option<Title>,
+    /// What it is for.
+    pub(crate) room: Room,
+    /// The handbook's pages ([`crate::pager`]), the one shown.
+    pub(crate) pager: Pager,
 }
 
 impl Showroom {
     /// The showroom, the car to stand `s` along the road, the camera to turn
     /// from looking the drone's way to the showroom's (`headings`), the paint
-    /// `shown` shown.
-    pub(crate) fn new(s: f64, headings: [f64; 2], shown: usize) -> Self {
+    /// `shown` shown, for `room`.
+    pub(crate) fn new(s: f64, headings: [f64; 2], shown: usize, room: Room) -> Self {
         Self {
             going: 0.0,
             leaving: None,
@@ -92,6 +112,8 @@ impl Showroom {
             shown,
             wheel: Wheel::new(CAR_PAINTS.len(), shown),
             next: None,
+            room,
+            pager: Pager::new(PAGES.len()),
         }
     }
 
@@ -209,6 +231,7 @@ impl Showroom {
             self.clock += dt;
         }
         self.wheel.advance(dt);
+        self.pager.advance(dt);
     }
 }
 
@@ -249,7 +272,7 @@ mod tests {
     fn at(going: f32) -> Showroom {
         Showroom {
             going,
-            ..Showroom::new(0.0, [0.0; 2], 0)
+            ..Showroom::new(0.0, [0.0; 2], 0, Room::Unlockables)
         }
     }
 
@@ -292,7 +315,7 @@ mod tests {
 
     #[test]
     fn the_world_moves_on_at_the_top_both_ways_and_back_plays_it_backwards() {
-        let mut show = Showroom::new(0.0, [0.0; 2], 0);
+        let mut show = Showroom::new(0.0, [0.0; 2], 0, Room::Handbook);
         let mut swaps = 0;
         while !show.ready() {
             show.advance(DT);

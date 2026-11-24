@@ -1131,7 +1131,8 @@ over `HUD_CHASE_OUT` once the chase is over (`CarRunner::chase_sign`). While the
 ROAD RAGE plaque stands there instead, the same sign turned inside out (black, with a yellow
 border and lettering, and no beacons), coming and going the same way (`CarRunner::rage_sign`);
 both are drawn by `alert_sign`; on `GameOver`, a yellow GAME OVER
-warning plaque over a green board listing the score and the session best, and a replay prompt. When
+warning plaque over a green board listing the score and the session best, and under it a wheel of
+RESTART and QUIT (`game_over_layout`). When
 the run beat an earlier run's best ([`beats_best`](../src/game.rs#L577): the session's first run
 never counts), a yellow NEW BEST strip runs along the board's foot, like a guide sign's EXIT ONLY
 panel. Every size, colour and spacing is a `HUD_*` constant in [config.rs](../src/config.rs).
@@ -1260,7 +1261,7 @@ chaser is sent if the flags ask.
 ### Pausing and the menus
 
 **The main menu is a wheel** ([`wheel.rs`](../src/wheel.rs)), as are the showroom's paints:
-its items (`MainChoice`: DRIVE, DRIVING SCHOOL and UNLOCKABLES) stand round a drum turning through
+its items (`MainChoice`: DRIVE, DRIVER'S HANDBOOK and UNLOCKABLES) stand round a drum turning through
 a band in its middle (`wheel::place`: an item `offset` round from the band stands
 `sin(offset·WHEEL_SPREAD_DEG)` down, as big as its cosine, and fades out half way round to the
 next but one, so on a small wheel an item going round the back is never seen to), and it goes
@@ -1272,30 +1273,30 @@ a tap on an item above or below turns it into the band, and a tap on the band, o
 presses the item picked. The `Title` keeps the main menu's wheel. `Pointer` carries whether the
 button is held as well as whether it went down, for the drag.
 
-**The pause menu** ([`menu.rs`](../src/menu.rs)) is buttons one over another, one highlighted:
-RESUME and QUIT (`PauseChoice`). `menu::step` is a menu's input for a step, a pure function:
-`Up` and `Down` move the highlight, held at the ends; the cursor highlights what it moves over (only
-as it moves, so a resting cursor never takes the highlight back from the keys); `Space` presses the
-highlighted button and a click the one under the cursor. The game reads the mouse every step
-(`CarRunner::pointer`: the engine gives the cursor in window points, the HUD lays out in drawable
-pixels, so it is scaled by `surface_scale`; a click is the left button seen going down) and asks
-the HUD where each button stands (`main_menu_rects`, `pause_menu_rects`, `pause_button_rect`),
-from the same layout functions it draws with, so what is hit is what is drawn. A button
-is white lettering on nothing, a soft dark shadow under it (`HUD_BUTTON_SHADOW`, the font's glow
-twin tinted dark) so it reads over the scene; the one highlighted has a faint white wash
-(`HUD_BUTTON_WASH`) and a white outline round it, glowing at night, and the others' lettering is a
-little faded (`HUD_BUTTON_DIM`). Only each menu's own sign, OFF-RAMP, PAUSED or UNLOCKABLES, is a
-green sign.
+**The pause menu and the game-over screen** are wheels too, of their choices
+([`menu.rs`](../src/menu.rs): RESUME and QUIT, `PauseChoice`; RESTART and QUIT, `OverChoice`),
+but lists (`Wheel::list`): with two items a wheel going round would swing the other from one side
+of the band to the other as it turned, so a list stops at its first item and its last, dragged
+only `LIST_GIVE` past either. `CarRunner::pause_wheel` is set to RESUME as the run pauses, and
+`over_wheel` to RESTART as it ends, so `Space` replays after a crash as it always has. The game
+reads the mouse every step (`CarRunner::pointer`: the engine gives the cursor in window points,
+the HUD lays out in drawable pixels, so it is scaled by `surface_scale`; a click is the left
+button seen going down) and asks the HUD where each wheel stands (`main_menu_rects`,
+`pause_menu_rects`, `game_over_rects`, `pause_button_rect`), from the same layout functions it
+draws with, so what is hit is what is drawn. A wheel's lettering is white on nothing, a soft dark
+shadow under it (`HUD_BUTTON_SHADOW`, the font's glow twin tinted dark) so it reads over the
+scene; its band has a faint white wash (`HUD_BUTTON_WASH`) and a white outline round it, glowing
+at night. Only each menu's own sign, OFF-RAMP, PAUSED or UNLOCKABLES, is a green sign.
 
 **Pausing.** While `Playing`, `Escape` or a click on the pause button pauses: `GameState::Paused`,
 in which `update` runs only the pause menu, so nothing else moves. The car goes quiet over
 `PAUSE_HUSH` (its engine's layers and the siren to silence; the brakes' screech stopped; the tyres'
 smoke and marks and the spray turned off); the music and the freeway play on. Drawn, the driving
-HUD, then a dim, then the menu: a green PAUSED sign over the two buttons, centred and fitted to the
+HUD, then a dim, then the menu: a green PAUSED sign over its wheel, centred and fitted to the
 safe area as the game-over board is. RESUME (or `Escape`) puts the hum and the siren back and
 returns to `Playing`, the roar coming back as it always does if `Up` is held.
 
-**Quitting to the main menu.** QUIT ends the run (`end_run`, the run's half of a replay, split out
+**Quitting to the main menu.** QUIT, paused or after a crash (`back_to_the_menu`), ends the run (`end_run`, the run's half of a replay, split out
 of `start_new_run`: the chase and the rival gone, the score and the run's state back to a run's
 start, the best untouched) and lays a title out further along the same road: the scene fills only
 ahead of its focus, so the drone's view, which looks back, can't be rebuilt behind the car.
@@ -1310,7 +1311,7 @@ next run does), and the traffic layer comes back up to `TITLE_TRAFFIC_VOLUME`.
 
 ### Unlockables: the showroom
 
-UNLOCKABLES on the main menu is `GameState::Unlockables`, with a `Showroom`
+UNLOCKABLES on the main menu is `GameState::Showroom`, with a `Showroom` of `Room::Unlockables`
 ([`showroom.rs`](../src/showroom.rs)) beside the `Title`, which stays (its drone keeps swaying, its
 highlight kept). `showroom.rs` is the move's timing, pure functions of how far along it is
 (`along`: seconds from the key, run backwards on the way back): the camera looks up from the
@@ -1399,6 +1400,29 @@ two layers from silence, up over the fall: the showroom's music (`SHOWROOM_MUSIC
 the driving music's, is left alone. When the move is done the `Showroom` goes and the game is
 `Ready` on the title, UNLOCKABLES highlighted.
 
+
+### The driver's handbook
+
+DRIVER'S HANDBOOK on the main menu is the same `GameState::Showroom`, its `Showroom` of
+`Room::Handbook`: the same move there and back, the same place (a road of its own, no traffic),
+and the same music; but the car is hidden there throughout (`car_hidden`, so neither drawn nor
+lighting the road at night), and no engine idles under the music (`ShowroomSound::idle` is
+Unlockables' alone). Its keys are the
+pager's (`pager::step`): `Left`/`Right` turn a page, the mouse swipes the page shown
+(`ShowroomRects::page`, pages `pitch` apart, the next just off the screen to its right).
+`Pager` eases from page to page as a wheel eases round (`WHEEL_EASE`), turns on a swipe of
+`PAGER_FLICK` of a page, and gives `PAGER_GIVE` past either end.
+
+The words are [`handbook.rs`](../src/handbook.rs): `PAGES`, each a section (its number, its
+title, its `Rule`s: a number, a heading, a few sentences, and the `Sign` pictured beside it). The
+HUD sets a page (`set_page`) into pieces (the green band, lines of text, signs), breaking lines
+between words to fit (`each_line`, allocating nothing), at type from `HUD_PAGE_MOST` down to
+`HUD_PAGE_LEAST` times its size, the biggest that fits the page (`page`). The signs are the
+game's own (`rule_sign`): the "×2", the stop sign (`stop_sign`, the pause button's), the near
+miss's needle, the slippery road diamond, a police car and the evading sweep (`bonus_picture`,
+`car_picture`), the rival's car, the spare life's blue cross; and a white sign
+with arrows for steering and braking, a yellow one with a car in a burst for collisions, a green
+one with the exit arrow for exits. Under the page, a dot for each, the one shown white.
 ### Sound
 
 The engine's audio layer ([stickshift-audio](https://github.com/parsabee/StickShiftEngine/blob/main/crates/stickshift-audio/src/mixer.rs), reached as

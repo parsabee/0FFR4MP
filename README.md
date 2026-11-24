@@ -155,13 +155,13 @@ sounds, `font.bin` and its licence `font-OFL.txt`, and the engine's logo, `engin
 
 | Key | Action |
 | --- | --- |
-| `Left` | Steer left, for as long as it is held; in the showroom, the paint before |
-| `Right` | Steer right, for as long as it is held; in the showroom, the next paint |
+| `Left` | Steer left, for as long as it is held; in the driver's handbook, the page before |
+| `Right` | Steer right, for as long as it is held; in the driver's handbook, the next page |
 | `Up` | Accelerate, for as long as it is held; in a menu, the button above (on a wheel, the item above) |
 | `Down` | Brake, for up to 0.3 s: any longer and the camera runs into the car; in a menu, the button below (on a wheel, the item below) |
-| `Space` | Press the highlighted button (on the main menu, DRIVE starts the run); replay after a crash |
-| `Escape` | Pause the run, and resume it; in the showroom, go back to the main menu |
-| Mouse | Click a menu's button, or the pause button (top right); drag a wheel round, or tap an item on it; in the showroom, the U-turn sign (top right) |
+| `Space` | Press what is in a wheel's band (on the main menu, DRIVE starts the run; after a crash, RESTART replays) |
+| `Escape` | Pause the run, and resume it; in the showroom or the driver's handbook, go back to the main menu |
+| Mouse | Click a menu's button, or the pause button (top right); drag a wheel round, or tap an item on it; swipe the driver's handbook's page across to turn it; in the showroom or the handbook, the U-turn sign (top right) |
 | `Cmd-Q` | Quit (as does the window's close button) |
 
 The car drives forward by itself, speeding up as the run goes on, and the arrow keys
@@ -188,7 +188,8 @@ on, so there is even less than 0.3 s before the camera hits. Braking beats accel
 keeps its speed (so braking opens a gap to it), and nothing behind ever catches you up.
 Hit another car or a guardrail hard enough and the run ends in a
 crash; anything softer is a bump, and the run goes on (below). `Space` does nothing
-mid-run: it starts the run, skips the rest of a crash, and replays.
+mid-run: it starts the run, skips the rest of a crash, and on the game-over screen
+presses RESTART (or QUIT).
 
 ### Scoring
 
@@ -325,7 +326,7 @@ A session opens on black. Stick Shift Engine's logo fades up and away, then the 
 own sign fades up: a green guide sign reading OFF-RAMP with an exit arrow. Then the
 black lifts on the freeway seen from a drone hovering beside it, swaying a little,
 looking back down the road through a long lens at the traffic coming up it. The main
-menu comes up at the foot of the screen as a wheel: DRIVE, DRIVING SCHOOL and
+menu comes up at the foot of the screen as a wheel: DRIVE, DRIVER'S HANDBOOK and
 UNLOCKABLES round a drum, the one picked in a band outlined in white, the ones either side
 of it above and below, smaller and fainter, white lettering on nothing (a soft shadow
 under it reads over the scene). The wheel goes round: on past UNLOCKABLES is DRIVE again.
@@ -334,8 +335,8 @@ sign) is on green. Nothing skips any of it: the menu takes its keys once it is u
 six seconds in. `Up` and `Down` turn the wheel an item at a time (DRIVE is in the band to
 begin with), easing round; the mouse drags it round, pulled up or down, and lets it
 settle on the nearest; a tap on the item above or below turns that one into the band; and
-`Space`, or a tap on the band, presses what is in it. DRIVING SCHOOL does nothing yet;
-UNLOCKABLES goes to [the showroom](#unlockables).
+`Space`, or a tap on the band, presses what is in it. DRIVER'S HANDBOOK goes to [the
+driver's handbook](#the-drivers-handbook); UNLOCKABLES goes to [the showroom](#unlockables).
 
 Your car waits out of sight, far back down the road, and its lane stays open: the
 traffic keeps to its lanes on the title, and keeps coming however long you watch. Press
@@ -386,11 +387,33 @@ sign: click it, or press `Escape`, and the same move plays the other way, up int
 sky and down to the main menu on a freeway further on with its traffic and its sound
 back, UNLOCKABLES still highlighted.
 
+### The driver's handbook
+
+DRIVER'S HANDBOOK on the main menu goes where UNLOCKABLES does, the same way: up into the
+sky, down to a level road of its own with no traffic on it, and the showroom's jazz coming
+in; but no car stands on the road there, and no engine idles under the music. In the top-left
+corner a green DRIVER'S HANDBOOK sign stands where the score does while driving, and
+under it a page of the game's rules, set as a state's driver handbook is: on paper, its
+section's number and title in a green band across its top, then its rules, each numbered
+(1.1, 1.2...), headed in green capitals, a few plain sentences, and beside most the road
+sign the game shows for it; at its foot, the handbook's name and the page's number. Its
+type is as big as the page has room for.
+
+| Page | Section | Its rules |
+| --- | --- | --- |
+| 1 | Controlling your vehicle | steering, accelerating, braking, stopping |
+| 2 | Rules of the road | scoring, near misses, collisions, exits, wet roads |
+| 3 | Other road users | police, losing the police, the rival, spare lives |
+
+One page shows at a time, a dot for each under it. Swipe it across (drag it with the mouse)
+and the next page comes in from beside it, `Left` and `Right` turn a page, and it stops at
+the first and the last. The U-turn sign, or `Escape`, goes back to the main menu.
+
 ### Pausing
 
 `Escape`, or a click on the pause button, pauses the run. The world stands still under a
-dim, and a green PAUSED sign comes up over two buttons, RESUME (highlighted) and QUIT,
-worked like the main menu's. The car goes quiet (its engine, the brakes, a chasing cop's
+dim, and a green PAUSED sign comes up over a wheel of RESUME (in its band) and QUIT, worked
+like the main menu's but stopping at either end rather than going round. The car goes quiet (its engine, the brakes, a chasing cop's
 siren); the music and the freeway play on. RESUME, or `Escape` again, picks the run up
 where it was. QUIT ends it, its score not kept, and the main menu comes back up on the
 drone's view of the road further on, its sign up on black as the black lifts (no logos
@@ -410,7 +433,9 @@ once you have lost them. While the rival chases you, a ROAD RAGE
 plaque stands there instead: the same plaque turned inside out, black with a yellow
 border and yellow lettering, like the rival's car. After a crash, a yellow GAME OVER plaque
 hangs over a green board listing the score and the session best, with a yellow NEW BEST
-strip when the run beat an earlier one. At night the green signs' borders and lettering
+strip when the run beat an earlier one, and under it a wheel of RESTART (in its band) and
+QUIT, worked like the pause menu's: RESTART begins another run, QUIT goes back to the main
+menu. At night the green signs' borders and lettering
 glow, as real signs do in headlights.
 Progress and the crash report are also printed to stdout.
 
@@ -739,9 +764,11 @@ One line per module in [`src/`](src), and what it owns:
 | [`render.rs`](src/render.rs) | The render pass: pushes the time of day's sun and sky and adds the night lights, gathers this frame's transforms from the ECS world, and records the draws grouped by pipeline and texture, with glowing parts emissive after dark. Allocates no GPU resources. |
 | [`title.rs`](src/title.rs) | The title a session opens on: when each part of it is up (the engine's logo, the game's sign, the black lifting on the drone's view, the main menu), the drone's sway, and the drive-in, from the start key to the player having the car (the car's way up the road, slowing evenly to the run's speed; the camera going over from the drone to the chase; its lens widening). Pure timing and motion; `game.rs` keeps the drone's world and traffic going and points the camera, `hud.rs` draws it. |
 | [`wheel.rs`](src/wheel.rs) | A menu as a wheel (the main menu, the showroom's paints): its items round a drum turning through a band, the ones either side smaller and fainter, going round past the last to the first; turned an item at a time by the keys, dragged round by the mouse and settling on the nearest, a tap on an item above or below turning it into the band and one on the band pressing it; easing from item to item. Pure; `hud.rs` draws it, `game.rs` feeds it the input. |
-| [`showroom.rs`](src/showroom.rs) | UNLOCKABLES' showroom: the move there and back (looking up from the drone, rising into the sky, the world moving on at the top, coming down still looking up and looking down at the car; the turn between the two ways it looks, made up in the sky), how opaque the main menu and the showroom's signs are, and how the car floats and turns; which paints a best score unlocks, their names and hints. Pure; `game.rs` moves the world and points the camera, `hud.rs` draws the signs. |
+| [`handbook.rs`](src/handbook.rs) | The driver's handbook's words: three sections, each a page, its numbered rules and the road sign pictured beside each. Pure; `hud.rs` sets them on the page. |
+| [`pager.rs`](src/pager.rs) | Pages side by side, one shown at a time (the handbook's): turned a page at a time by the keys, swiped across by the mouse and settling on the nearest or, swiped far enough, the next; stopping at the first and the last, giving a little past them; easing from page to page. Pure; `hud.rs` draws it, `game.rs` feeds it the input. |
+| [`showroom.rs`](src/showroom.rs) | UNLOCKABLES' showroom (and the driver's handbook's, the same place, its `Room`): the move there and back (looking up from the drone, rising into the sky, the world moving on at the top, coming down still looking up and looking down at the car; the turn between the two ways it looks, made up in the sky), how opaque the main menu and the showroom's signs are, and how the car floats and turns; which paints a best score unlocks, their names and hints. Pure; `game.rs` moves the world and points the camera, `hud.rs` draws the signs. |
 | [`save.rs`](src/save.rs) | The save: the best score of any run and the paint driven, kept from one launch to the next in a small text file in the user's application support folder; a missing or unreadable one is a fresh save. |
-| [`menu.rs`](src/menu.rs) | The menus' choices (the main menu's DRIVE, DRIVING SCHOOL and UNLOCKABLES, the pause menu's RESUME and QUIT) and a menu's input for a step: `Up`/`Down` move the highlight, the cursor highlights what it moves over, `Space` or a click presses. Pure; `game.rs` reads the input and does what was pressed, `hud.rs` draws them. |
+| [`menu.rs`](src/menu.rs) | The menus' choices (the main menu's DRIVE, DRIVER'S HANDBOOK and UNLOCKABLES, the pause menu's RESUME and QUIT, the game-over screen's RESTART and QUIT), each menu a wheel of them (`wheel.rs`), and the mouse as a step sees it. Pure; `game.rs` reads the input and does what was pressed, `hud.rs` draws them. |
 | [`hud.rs`](src/hud.rs) | The on-screen HUD, laid out as freeway signs: loads the SDF font atlas and the engine's logo and draws the title (the engine's logo, the game's sign and the main menu's buttons, each fading as the title has it), the main menu's and the showroom's wheels, the showroom's signs (UNLOCKABLES, the hint to a locked paint and the U-turn sign), the pause button and the pause menu, the score plate and the spare life's and "×2" signs beside it, the POLICE PURSUIT and ROAD RAGE signs, the game-over plaque and board, their night glow, and the screen washes through the engine's 2D overlay seam. Allocation-free, letter-spaced text via `StackStr` + `FontAtlas::layout`. |
 | [`signs.rs`](src/signs.rs) | The sign kit the HUD is built from: rounded plates (nine-sliced), key-cap outlines, arrows, the multiplication sign, the spare life's cross, and the pictures (a warning diamond, a stop sign's octagon and more) as signed-distance fields generated at startup, and the glow atlas for their night glow. |
 
