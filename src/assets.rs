@@ -688,26 +688,39 @@ fn glass_pieces(
 }
 
 /// Split a lamp mesh (its triangle `indices`, its fitted vertex `points`) into
-/// its left corner, its right corner, and whatever is in between (a police
-/// car's roof bar), by where each triangle's middle is. A triangle is at a
-/// corner when it is at least [`CORNER_LAMP_SHARE`] of the car's half length
-/// from its middle. A mesh that is all one piece stays whole.
+/// its corners, front left and right and rear left and right, and whatever
+/// is in between (a police car's roof bar), by where each triangle's middle
+/// is. A triangle is at a corner when it is at least [`CORNER_LAMP_SHARE`] of
+/// the car's half length from its middle. A mesh that is all one piece stays
+/// whole.
+///
+/// The front and the rear corners on a side are pieces of their own: a model
+/// whose headlamp material covers its reverse lights too (the sports car's)
+/// has its rear ones go dark, and the front ones lit.
 fn lamp_pieces(indices: &[u32], points: &[Vec3]) -> Vec<LampPiece> {
     let corner_z = CORNER_LAMP_SHARE * CAR_LEN / 2.0;
-    let mut sorted: [Vec<u32>; 3] = Default::default();
+    let mut sorted: [Vec<u32>; 5] = Default::default();
     for triangle in indices.chunks_exact(3) {
         let middle = triangle.iter().map(|&i| points[i as usize]).sum::<Vec3>() / 3.0;
-        let bin = match (middle.z.abs() >= corner_z, middle.x < 0.0) {
-            (true, true) => 0,
-            (true, false) => 1,
-            (false, _) => 2,
+        let bin = match (middle.z.abs() >= corner_z, middle.x < 0.0, middle.z > 0.0) {
+            (true, true, false) => 0,
+            (true, false, false) => 1,
+            (true, true, true) => 2,
+            (true, false, true) => 3,
+            (false, _, _) => 4,
         };
         sorted[bin].extend_from_slice(triangle);
     }
-    if sorted[2].len() == indices.len() {
+    if sorted[4].len() == indices.len() {
         return vec![LampPiece::whole(points)];
     }
-    let corners = [Some(Side::Left), Some(Side::Right), None];
+    let corners = [
+        Some(Side::Left),
+        Some(Side::Right),
+        Some(Side::Left),
+        Some(Side::Right),
+        None,
+    ];
     sorted
         .into_iter()
         .zip(corners)

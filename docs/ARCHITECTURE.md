@@ -441,7 +441,11 @@ is streamed from the wreck, so as the two come apart, what the camera still sees
 `despawn_behind`, the terrain and the road are kept. Left behind as the wreck slides on, the usual
 margin is kept behind the camera rather than the car; carried past a wreck that stopped dead, and
 turned to look back at it, everything as far back as its view reaches (the stream's reach, into the
-fog). A new run, or a revive, puts the usual margins back. A beat
+fog). A new run, or a revive, puts the usual margins back. The road itself is always kept past
+whatever the stream keeps (`prepare_road`): the stream measures "behind" along its axis, and where
+the road heads as far off it as it ever does (`CURVE_HEADING_LIMIT_DEG`), a thing that far behind
+along the axis is twice as far along the road, and a traffic car kept there still asks where the
+road is. A beat
 (`CRASH_HOLD_SECONDS`) after every car has come to rest, or at `CRASH_SECONDS` at the most, the run
 is over and the game-over screen comes up; `Space` skips there sooner. The score stands where it was
 at the impact.
@@ -1075,9 +1079,11 @@ colour, which costs nothing per light. Parts are picked out by their material na
 `TailLights` and `BrakeLight`. A test pins the committed models' names to that table. The City
 Kit's models have one material each, so their glass is found by its colour instead (§4). Each building lights its windows at its own brightness, or
 not at all for about one in four, picked per lot from the cosmetic hash. A building's windows are
-one part, so they light together; per-window masks would need textures. The sports car's headlamp
-material also covers its white reverse lights, and the chase camera sees every car from behind, so
-that part stays unlit; its front lamps still place its beams.
+one part, so they light together; per-window masks would need textures. A lamp mesh is split into
+its corners, front and rear on each side, and what lies between (`lamp_pieces`): the corners flash
+with a blinker, and the sports car's headlamp material also covers its white reverse lights, which,
+seen from behind by the chase camera, would read as tail lights. So its rear corners stay unlit,
+and its front ones glow (and place its beams).
 
 **Paint and clear coat.** The hatchback, saloon, SUV and coupé come in five colours each
 ([`TRAFFIC_CAR_PAINTS`](../src/config.rs)): the material their bodywork is drawn in, and the
