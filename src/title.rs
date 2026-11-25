@@ -6,7 +6,7 @@
 //! sign fades up. The black then lifts on the freeway seen from a drone
 //! hovering beside it, swaying a little, looking back down the road at the
 //! traffic coming up it toward it and past. Low on the screen the main menu
-//! comes up (DRIVE, DRIVER'S HANDBOOK), and from then on its keys are taken.
+//! comes up (DRIVE, HANDBOOK, CARS), and from then on its keys are taken.
 //! Nothing skips any of it.
 //!
 //! DRIVE sends the car in. It comes up its lane from far back down the

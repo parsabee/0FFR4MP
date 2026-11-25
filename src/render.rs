@@ -318,10 +318,10 @@ impl CarRunner {
     /// variant, or a building prefab (each clamped to its loaded set).
     fn model_parts(&self, model: PlacedModel) -> &[ModelPart] {
         let model = match model {
-            // In the paint driven.
+            // In the paint driven (in CARS, the one shown).
             PlacedModel::Player(_) => self
                 .player_paints
-                .get(self.driven)
+                .get(self.paint_drawn())
                 .or(Some(&self.player_car)),
             PlacedModel::Traffic(i, ..) => pick_model(&self.traffic_cars, i),
             PlacedModel::BlackedOut => self.blacked_out_car.as_ref(),

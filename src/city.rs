@@ -42,7 +42,7 @@
 //! # Walls
 //!
 //! A road on the ground is walled off from the city ([`wall_at`]): by the
-//! suburbs' houses with brick, all along the industrial district with iron,
+//! suburbs' houses with yard fences, all along the industrial district with iron,
 //! and everywhere else with the grey wall ([`Wall`]).
 //!
 //! # Dirt
@@ -91,7 +91,7 @@ use crate::config::{
     DOWNTOWN_BACK, DOWNTOWN_FRONT, FAR_CITY_AHEAD, FAR_CITY_RISE, FIELD_DIRT_MARGIN, FIELD_GAP,
     FIELD_NEAR, FIELD_SHARE, GROUND_Y, INDUSTRIAL, INDUSTRY_BACK, INDUSTRY_BACK_NEAR,
     INDUSTRY_FRONT, INDUSTRY_FRONT_NEAR, INDUSTRY_KEEP_OFF, RETRO, SPAWN_AHEAD, SUBURB_HOUSES,
-    SUBURB_TREES, WALL_BRICK_SHARES, WALL_FACTORY_SHARES,
+    SUBURB_TREES, WALL_FACTORY_SHARES, WALL_YARD_SHARES,
 };
 use crate::game::CarRunner;
 use crate::rng::{hash_u64, window_light_for_slot};
@@ -701,12 +701,10 @@ pub(crate) fn roadside(
 pub(crate) enum Wall {
     /// The grey wall: downtown, in the city, and wherever no house stands.
     Plain,
-    /// Brick, by the suburbs' houses: the plain wall...
-    Brick,
-    /// ...the taller one...
-    BrickTall,
-    /// ...and the broken one.
-    BrickBroken,
+    /// A yard fence, by the suburbs' houses: the fence...
+    Yard,
+    /// ...and the low one.
+    YardLow,
     /// Iron, by the factories: the fence on its posts...
     Fence,
     /// ...and the grates.
@@ -715,11 +713,10 @@ pub(crate) enum Wall {
 
 impl Wall {
     /// Every wall, in [`crate::config::WALL_ASSETS`]'s order.
-    pub(crate) const ALL: [Wall; 6] = [
+    pub(crate) const ALL: [Wall; 5] = [
         Wall::Plain,
-        Wall::Brick,
-        Wall::BrickTall,
-        Wall::BrickBroken,
+        Wall::Yard,
+        Wall::YardLow,
         Wall::Fence,
         Wall::Grate,
     ];
@@ -730,8 +727,9 @@ const _: () = assert!(Wall::ALL.len() == crate::config::WALL_ASSETS.len());
 
 /// The wall beside the road's `lot` on `side` (`0` left, `1` right), lots
 /// `interval` apart, the city's models as `city` has them: iron all along
-/// the industrial district ([`WALL_FACTORY_SHARES`]), brick by the suburbs'
-/// houses ([`WALL_BRICK_SHARES`]), mostly the plain brick wall, and the grey
+/// the industrial district ([`WALL_FACTORY_SHARES`]), yard fences by the
+/// suburbs' houses ([`WALL_YARD_SHARES`]), the fence more than the low one,
+/// and the grey
 /// wall everywhere else (downtown, the city, and wherever no house stands).
 /// Each lot's picked by a [`roll`] of it, so the same road always has the
 /// same walls.
@@ -754,17 +752,14 @@ pub(crate) fn wall_at(lot: i64, side: u64, road: &Road, interval: f32, city: &Ci
         District::Downtown | District::City => return Wall::Plain,
         District::Suburbs => {}
     }
-    // Brick where the plot this lot is on has houses.
+    // A yard fence where the plot this lot is on has houses.
     let layout = stretch_of.kind.layout();
     let first = (stretch_of.start / step).ceil().max(-1.0e12) as i64;
     let start = first + (lot - first).div_euclid(layout.plot_lots) * layout.plot_lots;
     let built = plot(start, side, road, interval, city)
         .is_some_and(|plot| plot.placed.iter().any(|p| p.row < 2));
     if built {
-        pick(
-            &[Wall::Brick, Wall::BrickTall, Wall::BrickBroken],
-            &WALL_BRICK_SHARES,
-        )
+        pick(&[Wall::Yard, Wall::YardLow], &WALL_YARD_SHARES)
     } else {
         Wall::Plain
     }

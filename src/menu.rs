@@ -1,7 +1,7 @@
 // Copyright (c) 2026 NoSlopWorks. All rights reserved.
 
-//! The menus' choices: the main menu's (DRIVE, DRIVER'S HANDBOOK and
-//! UNLOCKABLES) on the title, the pause menu's (RESUME and QUIT), and the
+//! The menus' choices: the main menu's (DRIVE, HANDBOOK, CARS and QUIT) on
+//! the title, the pause menu's (RESUME and QUIT), and the
 //! game-over screen's (RESTART and QUIT); and the mouse, as a step sees it.
 //!
 //! Each menu is a wheel of its choices ([`crate::wheel`]), the one in its
@@ -20,6 +20,8 @@ pub(crate) enum MainChoice {
     Handbook,
     /// The showroom of the car's paints ([`crate::showroom`]).
     Unlockables,
+    /// The game closes, back to the desktop.
+    Quit,
 }
 
 /// The pause menu's choices, top to bottom.
@@ -51,13 +53,14 @@ pub(crate) trait Choice: Copy + PartialEq + Sized + 'static {
 }
 
 impl Choice for MainChoice {
-    const ALL: &'static [Self] = &[Self::Drive, Self::Handbook, Self::Unlockables];
+    const ALL: &'static [Self] = &[Self::Drive, Self::Handbook, Self::Unlockables, Self::Quit];
 
     fn legend(self) -> &'static str {
         match self {
             Self::Drive => "DRIVE",
-            Self::Handbook => "DRIVER'S HANDBOOK",
-            Self::Unlockables => "UNLOCKABLES",
+            Self::Handbook => "HANDBOOK",
+            Self::Unlockables => "CARS",
+            Self::Quit => "QUIT",
         }
     }
 }
@@ -121,7 +124,7 @@ mod tests {
                     .map(|c| c.legend())
                     .collect::<Vec<_>>()
             ),
-            ["DRIVE", "DRIVER'S HANDBOOK", "UNLOCKABLES"]
+            ["DRIVE", "HANDBOOK", "CARS", "QUIT"]
         );
         assert_eq!(
             legends(

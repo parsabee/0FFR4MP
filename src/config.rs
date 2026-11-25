@@ -1262,22 +1262,22 @@ pub(crate) const GROUND_Y: f32 = -10.0;
 /// downtown, in the city, and wherever no house stands beside the road.
 pub(crate) const WALL_ASSET: &str = "wall.glb";
 /// Every wall a road on the ground has beside it, in [`crate::city::Wall`]'s
-/// order: the grey wall; by the suburbs' houses, brick (the Retro Urban
-/// Kit's `wall-type-a`, `wall-type-b` and `wall-broken-type-a`, their
-/// textures embedded and their brick at half its size, four times over each
-/// piece); and by the factories, iron (its `wall-fence`, and two of its
-/// `wall-c-flat` grates side by side, their see-through bars made iron bars).
-pub(crate) const WALL_ASSETS: [&str; 6] = [
+/// order: the grey wall; by the suburbs' houses, yard fences in the City Kit
+/// (Suburban)'s own terracotta (the grey wall's `fence` as the kit colours it,
+/// and its `fence-low`, one of its two runs, turned to run along the road),
+/// their colour map embedded; and by the factories, iron (the Retro Urban
+/// Kit's `wall-fence`, and two of its `wall-c-flat` grates side by side,
+/// their see-through bars made iron bars).
+pub(crate) const WALL_ASSETS: [&str; 5] = [
     WALL_ASSET,
-    "walls/brick-a.glb",
-    "walls/brick-b.glb",
-    "walls/brick-broken.glb",
+    "walls/yard.glb",
+    "walls/yard-low.glb",
     "walls/fence.glb",
     "walls/grate.glb",
 ];
-/// How often each brick wall stands by the suburbs' houses, against the
-/// others: the plain wall, the taller one, and the broken one.
-pub(crate) const WALL_BRICK_SHARES: [u64; 3] = [75, 15, 10];
+/// How often each yard fence stands by the suburbs' houses, against the
+/// other: the fence, and the low fence.
+pub(crate) const WALL_YARD_SHARES: [u64; 2] = [60, 40];
 /// How often each iron wall stands by the factories: the fence on its
 /// posts, and the grates.
 pub(crate) const WALL_FACTORY_SHARES: [u64; 2] = [60, 40];
@@ -1812,6 +1812,28 @@ pub(crate) const HUD_STRIP_PAD: f32 = 10.0;
 pub(crate) const HUD_STACK_GAP: f32 = 14.0;
 /// Gap between the board and the replay prompt.
 pub(crate) const HUD_REPLAY_GAP: f32 = 34.0;
+/// The NEW COLOR UNLOCKED banner, under the board when the run unlocked a
+/// paint ([`CAR_PAINTS`]): a blue sign with a white border, as the spare
+/// life's is, its legend in white, and under it the ribbon of each paint
+/// unlocked, as the showroom's wheel has it.
+pub(crate) const HUD_UNLOCK_FRAME: SignFrame = SignFrame {
+    radius: 12.0,
+    inset: 5.0,
+    stroke: 3.0,
+};
+/// Its legend, for one paint unlocked...
+pub(crate) const HUD_UNLOCK_ONE: &str = "NEW COLOR UNLOCKED";
+/// ...and for more than one.
+pub(crate) const HUD_UNLOCK_MANY: &str = "NEW COLORS UNLOCKED";
+/// Em size of its legend, letter-spaced as the NEW BEST strip's.
+pub(crate) const HUD_UNLOCK_PT: f32 = 24.0;
+/// Space inside its border: `[across, above the legend, below the ribbons]`.
+pub(crate) const HUD_UNLOCK_PAD: [f32; 3] = [24.0, 18.0, 18.0];
+/// How tall each ribbon is, in points (shorter, if they must be, to fit
+/// across it)...
+pub(crate) const HUD_UNLOCK_RIBBON: f32 = 30.0;
+/// ...the gap between the legend and them, and between one and the next.
+pub(crate) const HUD_UNLOCK_GAP: f32 = 14.0;
 
 // Letter-spacing, in ems, of each kind of HUD text: wide for the small
 // uppercase labels and prompts, as signs space short legends, and tight for the
@@ -1837,7 +1859,7 @@ pub(crate) const HUD_FADE_SECONDS: f32 = 0.75;
 /// Opaque black, used for the title screen and the fade that dissolves it.
 pub(crate) const HUD_BLACK_COLOR: [f32; 4] = [0.0, 0.0, 0.0, 1.0];
 
-// The menus' buttons (the main menu's DRIVE and DRIVER'S HANDBOOK, the pause
+// The menus' buttons (the main menu's DRIVE and HANDBOOK, the pause
 // menu's RESUME and QUIT): white lettering on nothing, a soft shadow under it
 // to read over the scene, the one highlighted outlined in white over a faint
 // white wash. Only the menu's own sign (OFF-RAMP, PAUSED) is a green sign.
@@ -1898,8 +1920,8 @@ pub(crate) const PAUSE_HUSH: f32 = 0.15;
 pub(crate) const HUD_PAUSED_PT: f32 = 48.0;
 /// See [`HUD_PAUSED_PT`].
 pub(crate) const HUD_PAUSED_PAD: f32 = 22.0;
-/// The showroom (UNLOCKABLES): in the top-left corner, where the score's
-/// plate stands while driving and as tall, a green sign reading UNLOCKABLES,
+/// The showroom (CARS): in the top-left corner, where the score's
+/// plate stands while driving and as tall, a green sign reading CARS,
 /// its lettering this size, in points (smaller, if it must be, to stand
 /// clear of the U-turn sign)...
 pub(crate) const HUD_SHOWROOM_PT: f32 = 30.0;
@@ -1926,8 +1948,8 @@ pub(crate) const HUD_RIBBON_STRIPE: f32 = 0.3;
 /// Its U-turn sign, for going back, stands where the pause button does while
 /// driving; its arrow fills this share of the sign inside its border.
 pub(crate) const HUD_U_TURN: f32 = 0.92;
-/// The driver's handbook (DRIVER'S HANDBOOK, [`crate::handbook`]), in the
-/// showroom's place: its sign where UNLOCKABLES' stands, and under it, down
+/// The driver's handbook (HANDBOOK, [`crate::handbook`]), in the
+/// showroom's place: its sign where CARS' stands, and under it, down
 /// to dots for its pages at the foot, a page of paper, this colour...
 pub(crate) const HUD_PAPER: [f32; 4] = [0.97, 0.955, 0.915, 1.0];
 /// ...no wider than this, in points, and this far from the sign over it and
@@ -2043,6 +2065,11 @@ pub(crate) const DRONE_LANE_CLEAR: f32 = 25.0;
 /// The room a traffic car needs in its lane to be brought back in at the end
 /// of the drone's view.
 pub(crate) const DRONE_ROOM: f32 = 14.0;
+/// How far on along the road the main menu quit back to (and the showroom)
+/// looks for a stretch clear of interchanges before it settles for the best
+/// it has found: some six interchanges' worth. A road need not have such a
+/// stretch at all (see `CarRunner::title_start_from`).
+pub(crate) const TITLE_SEARCH: f32 = 4000.0;
 /// The share of the drive-in at which the drone begins to leave its place
 /// for the chase camera's.
 pub(crate) const DRONE_FOLLOW_FROM: f32 = 0.45;
@@ -2054,11 +2081,11 @@ pub(crate) const DRONE_BRAKE_FROM: f32 = 0.55;
 // Unlockables (see `showroom.rs`)
 // ---------------------------------------------------------------------------
 //
-// The main menu's UNLOCKABLES: the camera looks up from the drone's view into
+// The main menu's CARS: the camera looks up from the drone's view into
 // the sky and rises into it; under it, out of its sight, the world moves on to
 // a stretch of three-lane road further along with no traffic on it. It comes
 // down to the road there still looking up, and looks down at the car, turning
-// slowly a hair over the road. Each stage begins, from when UNLOCKABLES is
+// slowly a hair over the road. Each stage begins, from when CARS is
 // pressed, as the one before it ends or a little before; two and a half
 // seconds in all. BACK plays it the other way, back to a main menu of its own
 // further on still.
@@ -2072,7 +2099,7 @@ pub(crate) const SHOWROOM_RISE: [f32; 2] = [0.45, 0.55];
 pub(crate) const SHOWROOM_FALL: [f32; 2] = [1.0, 0.55];
 /// ...and looking down at the car.
 pub(crate) const SHOWROOM_LOOK_DOWN: [f32; 2] = [1.3, 1.2];
-/// From UNLOCKABLES to the car on the screen, its signs up.
+/// From CARS to the car on the screen, its signs up.
 pub(crate) const SHOWROOM_IN: f32 = SHOWROOM_LOOK_DOWN[0] + SHOWROOM_LOOK_DOWN[1];
 /// How high over the road the camera rises: high enough that, looking up,
 /// nothing on the ground is in its view.
@@ -2134,8 +2161,9 @@ pub(crate) struct CarPaint {
 
 /// The paints the player's car comes in, in order round the showroom's
 /// wheel: its own, yellow with black stripes, to begin with; then one
-/// unlocked by each 20,000 of the best score; and last, hidden, with no hint,
-/// the rival's ([`RIVAL_SWAP_CELLS`]), at 100,000.
+/// unlocked at each of 10,000, 20,000, 40,000 and 70,000 of the best score,
+/// further apart as they go; and last, hidden, with no hint, the rival's
+/// ([`RIVAL_SWAP_CELLS`]), at 100,000.
 pub(crate) const CAR_PAINTS: [CarPaint; 6] = [
     CarPaint {
         name: "YELLOW/BLACK",
@@ -2147,29 +2175,29 @@ pub(crate) const CAR_PAINTS: [CarPaint; 6] = [
     CarPaint {
         name: "WHITE/BLACK",
         colours: Some(([232, 232, 226], [31, 31, 31])),
-        unlock_at: 20_000,
-        hint: "20K",
+        unlock_at: 10_000,
+        hint: "10K",
         hidden: false,
     },
     CarPaint {
         name: "BLUE/WHITE",
         colours: Some(([30, 84, 192], [236, 236, 230])),
-        unlock_at: 40_000,
-        hint: "40K",
+        unlock_at: 20_000,
+        hint: "20K",
         hidden: false,
     },
     CarPaint {
         name: "RED/WHITE",
         colours: Some(([196, 32, 34], [236, 236, 230])),
-        unlock_at: 60_000,
-        hint: "60K",
+        unlock_at: 40_000,
+        hint: "40K",
         hidden: false,
     },
     CarPaint {
         name: "GREEN/WHITE",
         colours: Some(([30, 138, 64], [236, 236, 230])),
-        unlock_at: 80_000,
-        hint: "80K",
+        unlock_at: 70_000,
+        hint: "70K",
         hidden: false,
     },
     CarPaint {
@@ -2850,7 +2878,7 @@ pub(crate) const RIVAL_HORN_VOLUME: Volume = Volume(-8.0);
 // Clear coat
 // ---------------------------------------------------------------------------
 
-/// How strongly a traffic car's paint is clear-coated
+/// How strongly a car's paint is clear-coated
 /// ([`MaterialParams::clearcoat`](stickshift_render_api::MaterialParams::clearcoat)):
 /// it mirrors the sky, most where the body is seen edge-on, so a dark car keeps
 /// its shape in the shade, and catches the sun in a glint. Half a coat: a full
@@ -2863,15 +2891,18 @@ pub(crate) const GLASS_CLEARCOAT: f32 = 0.8;
 
 /// The car materials drawn with a clear coat, by the name the model's author
 /// gave them, and how strongly: the traffic's paint (the Quaternius cars'
-/// colour materials) and glass (`Windows`). Lamps, tyres and trim stay matt,
-/// and so does the player's car: its one texture covers its stripes too, which
-/// the sky's reflection would turn from black to blue.
-pub(crate) const CLEARCOAT_MATERIALS: [(&str, f32); 5] = [
+/// colour materials) and glass (`Windows`); and the player's car's body
+/// (`Body`, its own copy of the colour atlas its wheels draw from too, so
+/// the body is coated and the tyres are not), its paint, stripes, glass and
+/// trim all in one, as a real car's are all under its clear coat (and so
+/// the rival's, which is the same car). Lamps, tyres and trim stay matt.
+pub(crate) const CLEARCOAT_MATERIALS: [(&str, f32); 6] = [
     ("LightBlue", PAINT_CLEARCOAT),
     ("Blue", PAINT_CLEARCOAT),
     ("White", PAINT_CLEARCOAT),
     ("Yellow", PAINT_CLEARCOAT),
     ("Windows", GLASS_CLEARCOAT),
+    ("Body", PAINT_CLEARCOAT),
 ];
 
 // ---------------------------------------------------------------------------

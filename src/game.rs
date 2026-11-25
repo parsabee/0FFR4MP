@@ -256,7 +256,7 @@ pub(crate) struct CarRunner {
     /// The title the session opens on ([`crate::title`]), until the player
     /// has the car: `None` once they do, and in a game built without it.
     pub(crate) title: Option<Title>,
-    /// The showroom ([`crate::showroom`]), from UNLOCKABLES on the main menu
+    /// The showroom ([`crate::showroom`]), from CARS on the main menu
     /// until BACK has brought it back.
     pub(crate) showroom: Option<Showroom>,
     /// How many times the showroom has been gone to this session: each picks
@@ -268,6 +268,10 @@ pub(crate) struct CarRunner {
     /// The best score of any run, of this session or any before it: what
     /// unlocks the paints ([`showroom::unlocked`]). Kept ([`Self::save`]).
     pub(crate) best_ever: u64,
+    /// The paints the last run to end unlocked, by their rows of
+    /// [`config::CAR_PAINTS`], in order: the game-over screen's NEW COLOR
+    /// UNLOCKED banner shows each one's ribbon. None, mostly.
+    pub(crate) unlocked_now: Vec<usize>,
     /// Where the save is kept, if it is ([`crate::save`]): read as the game
     /// is built ([`Self::with_save`]); `None` in the tests, the smoke run and
     /// a preview ([`Self::with_best`]), which keep nothing.
@@ -348,6 +352,11 @@ pub(crate) struct CarRunner {
     /// The chase camera's velocity while a crash plays out: at the impact it
     /// stops following the car and drifts on, slowing to a stop.
     camera_drift: Vec3,
+    /// How much further back down the road than usual the world, the terrain
+    /// and the road are kept while the camera drifts through a crash, so that
+    /// nothing it can still see goes ([`Self::lag_of_camera`]). `0` whenever
+    /// it follows the car.
+    camera_lag: f64,
     /// The spark emitter (the engine's GPU particles), created in `init`: placed
     /// and fired wherever a car hits something ([`Self::throw_sparks`]).
     pub(crate) sparks: Option<EmitterHandle>,
@@ -838,6 +847,36 @@ fn light_wreck_fx(ctx: &mut EngineCtx, fx: WreckFx, tier: Option<CrashTier>) {
     );
 }
 
+/// A wreck's plumes put out at once, the steam, smoke and flames already in
+/// the air gone with them, and a fresh set of emitters, unlit, in their place.
+///
+/// An emitter's particles live out their lives whatever it is set to after,
+/// or if it is destroyed; but they take its looks as it changes. So each is
+/// made clear and nothing across (drawn as nothing from then on), and let go
+/// of, its slot freed once they have died (within a few seconds,
+/// [`config::WRECK_SMOKE_LIFETIME`] at most).
+fn snuff_wreck_fx(ctx: &mut EngineCtx, fx: WreckFx) -> WreckFx {
+    let renderer = ctx.renderer();
+    for (emitter, params) in [
+        (fx.steam, steam_params(0.0)),
+        (fx.smoke, wreck_smoke_params(0.0)),
+        (fx.flames, flame_params(0.0)),
+    ] {
+        let clear = EmitterParams {
+            color: [[0.0; 4]; 2],
+            size: [0.0; 2],
+            ..params
+        };
+        renderer.set_emitter(emitter, &clear);
+        renderer.destroy_emitter(emitter);
+    }
+    WreckFx {
+        steam: renderer.create_emitter(&steam_params(0.0)),
+        smoke: renderer.create_emitter(&wreck_smoke_params(0.0)),
+        flames: renderer.create_emitter(&flame_params(0.0)),
+    }
+}
+
 /// Where a wrecked car's plumes rise, its body `half` extents at `position`,
 /// turned to `rotation`: under its bonnet, turned upright so they rise, and
 /// for the smoke of a `tier` high crash, a little above the flames (smoke
@@ -1226,7 +1265,7 @@ pub(crate) enum GameState {
     /// its traffic moving, and once the main menu is up, DRIVE sends
     /// the car in ([`GameState::Arriving`]).
     Ready,
-    /// The showroom (UNLOCKABLES or DRIVER'S HANDBOOK on the main menu,
+    /// The showroom (CARS or HANDBOOK on the main menu,
     /// [`crate::showroom`]): the camera going up into the sky from the drone
     /// and down to the car on a road of its own, the car shown (and over it
     /// the paints, or the handbook), and the camera going back up and down
@@ -1351,6 +1390,7 @@ impl CarRunner {
             showroom_visits: 0,
             driven: 0,
             best_ever: 0,
+            unlocked_now: Vec::new(),
             save: None,
             signs_fade: 0.0,
             pause_wheel: Wheel::list(PauseChoice::ALL.len(), 0),
@@ -1375,6 +1415,7 @@ impl CarRunner {
             rebased_last_step: false,
             wreck: None,
             camera_drift: Vec3::ZERO,
+            camera_lag: 0.0,
             sparks: None,
             tyres: None,
             skid_held: 0.0,
@@ -1484,15 +1525,19 @@ impl CarRunner {
     }
 
     /// A run has ended with `score`: if it beats the best of any run, it is
-    /// the best now, kept, and any paint it unlocks is said.
+    /// the best now, kept, and any paint it unlocks is said, and shown on the
+    /// game-over screen ([`Self::unlocked_now`]).
     fn beat_best_ever(&mut self, score: u64) {
+        self.unlocked_now = (0..config::CAR_PAINTS.len())
+            .filter(|&paint| {
+                !showroom::unlocked(paint, self.best_ever) && showroom::unlocked(paint, score)
+            })
+            .collect();
         if score <= self.best_ever {
             return;
         }
-        for (paint, row) in config::CAR_PAINTS.iter().enumerate() {
-            if !showroom::unlocked(paint, self.best_ever) && showroom::unlocked(paint, score) {
-                println!("unlocked: {}", row.name);
-            }
+        for &paint in &self.unlocked_now {
+            println!("unlocked: {}", config::CAR_PAINTS[paint].name);
         }
         self.best_ever = score;
         self.keep_save();
@@ -2921,12 +2966,20 @@ impl CarRunner {
         }
     }
 
-    /// Put out every wrecked cop's steam, smoke and flames: a new run.
-    fn put_out_cops(&mut self, ctx: &mut EngineCtx) {
-        for (_, fx, _) in std::mem::take(&mut self.cop_fx) {
-            light_wreck_fx(ctx, fx, None);
-            self.cop_fx_spare.push(fx);
+    /// Put out every wreck's steam, smoke and flames, the player's and the
+    /// cops', the plumes already in the air gone at once ([`snuff_wreck_fx`]):
+    /// the run is over, and the next must not see the last one's smoke.
+    fn snuff_wrecks(&mut self, ctx: &mut EngineCtx) {
+        self.crash_tier = None;
+        if let Some(fx) = self.wreck_fx {
+            self.wreck_fx = Some(snuff_wreck_fx(ctx, fx));
         }
+        let cops: Vec<WreckFx> = std::mem::take(&mut self.cop_fx)
+            .into_iter()
+            .map(|(_, fx, _)| fx)
+            .chain(std::mem::take(&mut self.cop_fx_spare))
+            .collect();
+        self.cop_fx_spare = cops.into_iter().map(|fx| snuff_wreck_fx(ctx, fx)).collect();
     }
 
     /// Play a crash's sound, by its `tier`: the low crash's crunch, or a
@@ -3015,6 +3068,8 @@ impl CarRunner {
         }
         self.ram = None;
         self.camera_drift = Vec3::ZERO;
+        self.camera_lag = 0.0;
+        self.keep_title_view(ctx);
         self.lose_cops(ctx, false);
         self.rage = None;
 
@@ -3214,6 +3269,9 @@ impl CarRunner {
         self.step_old_wrecks(ctx, dt);
         self.place_cop_fx(ctx);
         self.drift_camera(ctx, dt);
+        // The wreck slid on away from the camera: keep what it can still see.
+        self.camera_lag = self.lag_of_camera(ctx);
+        self.keep_title_view(ctx);
         self.stream_road(ctx, false);
         self.drive_traffic(ctx, dt);
         self.drive_riders(ctx, dt);
@@ -3242,6 +3300,26 @@ impl CarRunner {
         let target = camera.target() + (look - camera.target()) * ease;
         camera.set_position(position);
         camera.set_target(target);
+    }
+
+    /// How much further back down the road than usual to keep the world for
+    /// the camera as it drifts through a crash ([`Self::camera_lag`]). Left
+    /// behind as the wreck slides on away from it, and looking on down the
+    /// road at it, as much as it has fallen back from its place behind the
+    /// car: the usual margin, kept behind it there. Carried past the wreck
+    /// (one stopped dead), and turned to look back down the road at it, as
+    /// far back as its view reaches: the stream's reach, the distance fog.
+    fn lag_of_camera(&self, ctx: &EngineCtx) -> f64 {
+        let camera = ctx.camera();
+        let (s, _) = self.road.locate(self.road.plane(camera.position()), self.s);
+        let look = camera.target() - camera.position();
+        let on = Road::forward(self.road.heading(s));
+        let back = if look.dot(on) >= 0.0 {
+            s - f64::from(config::DESPAWN_BEHIND - self.chase_distance())
+        } else {
+            s - f64::from(ctx.scene().config().spawn_ahead)
+        };
+        (self.s - f64::from(config::DESPAWN_BEHIND) - back).max(0.0)
     }
 
     /// Braked too long: the chase camera, which does not brake, runs into the
@@ -3453,8 +3531,8 @@ impl CarRunner {
         let camera = ctx.camera_mut();
         camera.set_position(position);
         camera.set_target(target);
-        // The wreck's steam, smoke or fire dies down, and the engine starts again.
-        self.ignite_wreck(ctx, None);
+        // The wreck's steam, smoke and fire are gone with it (`end_run`), and
+        // the engine starts again.
         self.start_engine(ctx);
         // No traffic car is ever faster than the player.
         let speed = self.current_speed();
@@ -3493,10 +3571,12 @@ impl CarRunner {
         self.wake.clear();
         self.side_wrecks.clear();
         self.old_wrecks.clear();
-        self.put_out_cops(ctx);
+        self.snuff_wrecks(ctx);
         self.cop_due = self.cops.gap(self.seed ^ self.next_lot as u64);
         self.wreck = None;
         self.camera_drift = Vec3::ZERO;
+        self.camera_lag = 0.0;
+        self.keep_title_view(ctx);
         self.distance = 0.0;
         self.points = 0.0;
         self.doubled = false;
@@ -3873,7 +3953,7 @@ impl CarRunner {
         if on_ground && !on_ramp {
             for side in 0..2u64 {
                 let sign: f64 = if side == 0 { -1.0 } else { 1.0 };
-                // Brick by the suburbs, iron by the factories, grey elsewhere.
+                // Yard fences by the suburbs, iron by the factories, grey elsewhere.
                 let kind = crate::city::wall_at(lot, side, road, interval, city);
                 let side = if side == 0 {
                     crate::road::Side::Left
@@ -4010,7 +4090,8 @@ impl CarRunner {
             .max(terrain);
         self.road
             .extend_to(self.s + reach, ramp_progress(self.session_time));
-        self.road.trim_before(self.s - ROAD_KEPT_BEHIND);
+        self.road
+            .trim_before(self.s - ROAD_KEPT_BEHIND - self.camera_lag);
 
         // The lots of every slot the stream can reach this step.
         let focus = self.road.plane(self.player_position()).y;
@@ -4310,8 +4391,9 @@ impl CarRunner {
         title.clock += dt;
         title.wheel.advance(dt);
         let clock = title.clock;
-        // The main menu, once it is up: DRIVE sends the car in; DRIVER'S
-        // HANDBOOK and UNLOCKABLES go to the showroom, each its own room.
+        // The main menu, once it is up: DRIVE sends the car in;
+        // HANDBOOK and CARS go to the showroom, each its own room; QUIT
+        // closes the game.
         if title.ready() {
             let pressed = wheel::step(&mut title.wheel, rects, pointer, keys);
             match pressed.map(|i| MainChoice::ALL[i]) {
@@ -4325,6 +4407,11 @@ impl CarRunner {
                 }
                 Some(MainChoice::Handbook) => {
                     self.go_to_the_showroom(ctx, Room::Handbook);
+                    return;
+                }
+                Some(MainChoice::Quit) => {
+                    println!("quit");
+                    ctx.request_exit();
                     return;
                 }
                 None => {}
@@ -4628,7 +4715,16 @@ impl CarRunner {
     /// Where along the road a title begins its run whose drone's view reaches
     /// back no further than `far`: on past any ramp taken, and on past any
     /// interchange, so that none stands in its view, by its drone, or where
-    /// its car comes in.
+    /// its car comes in: twice an interchange's open ground clear of its view
+    /// either way.
+    ///
+    /// The road need not have such a stretch: on a two-way road every
+    /// interchange's ramps are on the same side, so it never bends between
+    /// them, and early in a session it has no curves between them either,
+    /// and then they come closer together than that, one after another for
+    /// as far as it goes. So it looks only [`config::TITLE_SEARCH`] on; and
+    /// finding none there, it begins where its view is furthest from every
+    /// interchange of those it tried.
     fn title_start_from(&mut self, far: f64) -> f64 {
         let back = f64::from(config::DRONE_VIEW + config::DRONE_PASS);
         let mut start = far + back;
@@ -4637,21 +4733,29 @@ impl CarRunner {
         }
         let clear = 2.0 * f64::from(config::INTERCHANGE_OPEN);
         let progress = ramp_progress(self.session_time);
+        let most = start + f64::from(config::TITLE_SEARCH);
+        // The furthest any interchange tried was from the view, and where.
+        let mut best = (f64::NEG_INFINITY, start);
         loop {
             self.road.extend_to(start + clear, progress);
-            let (from, to) = (start - back - clear, start + clear);
-            if self
-                .road
-                .crossing_near(0.5 * (from + to), 0.5 * (to - from))
-                .is_none()
-            {
+            // The view runs back `back` from the start; the interchange
+            // nearest its middle is the nearest to it.
+            let middle = start - 0.5 * back;
+            let Some(near) = self.road.crossing_near(middle, 0.5 * back + clear) else {
                 return start;
+            };
+            let room = (near.s - middle).abs() - 0.5 * back;
+            if room > best.0 {
+                best = (room, start);
+            }
+            if start >= most {
+                return best.1;
             }
             start += f64::from(config::DRONE_ROOM);
         }
     }
 
-    /// UNLOCKABLES on the main menu: to the showroom ([`crate::showroom`]),
+    /// CARS on the main menu: to the showroom ([`crate::showroom`]),
     /// further on along the road ([`Self::showroom_at`]). The camera begins
     /// to look up from the drone's view, and the freeway's sound fades away
     /// as it rises off it, gone by the top.
@@ -4739,12 +4843,13 @@ impl CarRunner {
     }
 
     /// The showroom's keys and the mouse this step, once the car is shown.
-    /// In Unlockables, Up and Down, or the mouse dragging or tapping it, turn
-    /// the wheel of the paints ([`wheel::step`]); the paint shown, if it is
-    /// unlocked, is the paint driven. In the handbook, Left and Right, or the
-    /// mouse swiping it, turn its pages ([`pager::step`]). Escape, or the
-    /// U-turn sign clicked, begins the way back
-    /// ([`Self::leave_the_showroom`]).
+    /// In CARS, Up and Down, or the mouse dragging or tapping it, turn the
+    /// wheel of the paints ([`wheel::step`]), the car shown in each; Space,
+    /// or a tap on the band, picks the paint in it, if it is unlocked, as the
+    /// paint driven, and goes back (a locked one can't be picked). In the
+    /// handbook, Left and Right, or the mouse swiping it, turn its pages
+    /// ([`pager::step`]). Escape, or the U-turn sign clicked, begins the way
+    /// back ([`Self::leave_the_showroom`]), the paint driven as it was.
     fn showroom_keys(
         &mut self,
         ctx: &mut EngineCtx,
@@ -4757,11 +4862,12 @@ impl CarRunner {
         match show.room {
             Room::Unlockables => {
                 let wheel = rects.map(|r| r.paints).unwrap_or_default();
-                let (up, down, _) = Self::menu_keys(ctx);
-                wheel::step(&mut show.wheel, wheel, pointer, (up, down, false));
+                let pressed = wheel::step(&mut show.wheel, wheel, pointer, Self::menu_keys(ctx));
                 show.shown = show.wheel.picked();
-                if showroom::unlocked(show.shown, self.best_ever) {
-                    self.driven = show.shown;
+                if let Some(paint) = pressed.filter(|&p| showroom::unlocked(p, self.best_ever)) {
+                    self.driven = paint;
+                    self.leave_the_showroom(ctx, &mut show);
+                    return show;
                 }
             }
             Room::Handbook => {
@@ -4780,7 +4886,16 @@ impl CarRunner {
         show
     }
 
-    /// Whether Unlockables shows a paint not unlocked yet: the car is drawn
+    /// The paint the player's car is drawn in: in CARS, the one on the
+    /// wheel's band (blacked out instead, if it is locked:
+    /// [`Self::blacked_out`]); everywhere else, the one driven.
+    pub(crate) fn paint_drawn(&self) -> usize {
+        self.showroom
+            .filter(|show| show.there && show.room == Room::Unlockables)
+            .map_or(self.driven, |show| show.shown)
+    }
+
+    /// Whether CARS shows a paint not unlocked yet: the car is drawn
     /// blacked out in its place.
     pub(crate) fn blacked_out(&self) -> bool {
         self.showroom
@@ -4931,7 +5046,8 @@ impl CarRunner {
     /// stretch of three lanes, each its own all the way (no lane leaving for
     /// an exit or joining from an entrance), from [`config::SHOWROOM_CLEAR`]
     /// back down the road from the car to past its camera, and no interchange
-    /// within [`config::INTERCHANGE_OPEN_BLEND`] of any of it.
+    /// within [`config::INTERCHANGE_OPEN_BLEND`] of any of it; but looking no
+    /// further than [`config::TITLE_SEARCH`] for it.
     fn showroom_at(&mut self, from: f64) -> f64 {
         self.showroom_visits += 1;
         let pick = self.showroom_visits.wrapping_mul(0x9E37_79B9_7F4A_7C15);
@@ -4944,6 +5060,7 @@ impl CarRunner {
         );
         let clear = f64::from(config::INTERCHANGE_OPEN_BLEND);
         let progress = ramp_progress(self.session_time);
+        let (first, most) = (s, s + f64::from(config::TITLE_SEARCH));
         loop {
             self.road.extend_to(s + ahead + clear, progress);
             let (from, to) = (s - back, s + ahead);
@@ -4959,8 +5076,10 @@ impl CarRunner {
                 && along
                     .clone()
                     .all(|at| (self.road.rise(at) - level).abs() < 0.3);
-            if fits {
-                return s;
+            // Should no stretch fit, the first place tried: rather a showroom
+            // by an interchange than none ([`config::TITLE_SEARCH`]).
+            if fits || s >= most {
+                return if fits { s } else { first };
             }
             s += 10.0;
         }
@@ -5032,7 +5151,8 @@ impl CarRunner {
     /// sees standing: let nothing go that is nearer than the far end of its
     /// view, however far that is behind the car; and at the showroom, as far
     /// back down the road from the car as the drone's view reaches. Otherwise
-    /// the usual [`config::DESPAWN_BEHIND`].
+    /// the usual [`config::DESPAWN_BEHIND`], and as much again as a crash has
+    /// left the camera behind its place ([`Self::camera_lag`]).
     fn keep_title_view(&self, ctx: &mut EngineCtx) {
         let at_showroom = self.showroom.is_some_and(|show| show.there);
         let behind = match self.title {
@@ -5041,7 +5161,7 @@ impl CarRunner {
             Some(title) => {
                 ((self.s - title.far_s()) as f32 + config::DRONE_ROOM).max(config::DESPAWN_BEHIND)
             }
-            None => config::DESPAWN_BEHIND,
+            None => config::DESPAWN_BEHIND + self.camera_lag as f32,
         };
         let streaming = ctx.scene().config();
         if streaming.despawn_behind != behind {
@@ -5053,11 +5173,11 @@ impl CarRunner {
     }
 
     /// How far behind the car the terrain is kept: just past the chase camera
-    /// ([`config::TERRAIN_BEHIND`]), or while the title's drone or the
-    /// showroom's camera looks back down the road, as far past the far end of
-    /// its view.
+    /// ([`config::TERRAIN_BEHIND`]), wherever a crash has left it
+    /// ([`Self::camera_lag`]); or while the title's drone or the showroom's
+    /// camera looks back down the road, as far past the far end of its view.
     fn terrain_behind(&self) -> f64 {
-        let usual = f64::from(config::TERRAIN_BEHIND);
+        let usual = f64::from(config::TERRAIN_BEHIND) + self.camera_lag;
         if self.showroom.is_some_and(|show| show.there) {
             return usual + f64::from(config::DRONE_VIEW);
         }
@@ -8733,7 +8853,7 @@ mod tests {
     }
 
     #[test]
-    fn walls_are_brick_by_the_suburbs_iron_by_the_factories_and_grey_elsewhere() {
+    fn walls_are_yard_fences_by_the_suburbs_iron_by_the_factories_and_grey_elsewhere() {
         use crate::city::{wall_at, District, Wall};
         let (mut game, _h) = started();
         game.road.extend_to(6100.0 * 6.0, 1.0);
@@ -8777,8 +8897,8 @@ mod tests {
                                 && (s / f64::from(interval) - lot as f64).abs() < 0.6
                         });
                 match wall {
-                    Wall::Brick | Wall::BrickTall | Wall::BrickBroken => {
-                        assert!(built, "brick by no house at lot {lot}")
+                    Wall::Yard | Wall::YardLow => {
+                        assert!(built, "a yard fence by no house at lot {lot}")
                     }
                     Wall::Plain => assert!(!built, "grey by a house at lot {lot}"),
                     other => panic!("{other:?} by the suburbs at lot {lot}"),
@@ -8786,18 +8906,10 @@ mod tests {
             }
         }
         let n = |wall| f64::from(counts.get(&wall).copied().unwrap_or(0));
-        // Mostly the plain brick wall, the taller and the broken now and then;
-        // the fence more than the grates.
-        let brick = n(Wall::Brick) + n(Wall::BrickTall) + n(Wall::BrickBroken);
-        assert!(n(Wall::Brick) / brick > 0.65, "{counts:?}");
-        assert!(
-            (0.08..0.25).contains(&(n(Wall::BrickTall) / brick)),
-            "{counts:?}"
-        );
-        assert!(
-            (0.04..0.18).contains(&(n(Wall::BrickBroken) / brick)),
-            "{counts:?}"
-        );
+        // The yard fence more than the low one, and the iron fence more than
+        // the grates.
+        let yard = n(Wall::Yard) + n(Wall::YardLow);
+        assert!((0.5..0.7).contains(&(n(Wall::Yard) / yard)), "{counts:?}");
         let iron = n(Wall::Fence) + n(Wall::Grate);
         assert!((0.5..0.7).contains(&(n(Wall::Fence) / iron)), "{counts:?}");
         assert!(
@@ -10400,7 +10512,7 @@ mod tests {
     }
 
     #[test]
-    fn the_traffics_paint_and_glass_are_clear_coated_and_nothing_else_is() {
+    fn the_cars_paint_and_glass_are_clear_coated_and_nothing_else_is() {
         let (mut game, mut h) = started();
         for (name, car) in config::TRAFFIC_CAR_ASSETS.iter().zip(&game.traffic_cars) {
             let coats: Vec<f32> = car.parts.iter().map(|part| part.clearcoat).collect();
@@ -10421,33 +10533,59 @@ mod tests {
                 }
             }
         }
-        let others = std::iter::once(&game.player_car)
-            .chain(&game.buildings)
+        // The player's car in every paint: its body coated (paint, stripes,
+        // glass and trim, all one texture); its wheels and lamps not.
+        for car in std::iter::once(&game.player_car).chain(&game.player_paints) {
+            let coated: Vec<&crate::assets::ModelPart> =
+                car.parts.iter().filter(|p| p.clearcoat > 0.0).collect();
+            assert_eq!(coated.len(), 1, "the body alone");
+            assert_eq!(coated[0].clearcoat, config::PAINT_CLEARCOAT);
+            assert!(coated[0].texture.is_some() && coated[0].glow == Glow::None);
+        }
+        let others = game
+            .buildings
+            .iter()
             .chain(&game.walls)
             .chain(game.sign.as_ref());
         for model in others {
             assert!(model.parts.iter().all(|part| part.clearcoat == 0.0));
         }
 
-        // Drawn so: each draw of a traffic car's part carries the part's coat,
-        // and the player's car none.
+        // Drawn so: each draw of a car's part carries the part's coat, the
+        // player's car's too.
         let coat_of: HashMap<MeshHandle, f32> = game
             .traffic_cars
             .iter()
             .flat_map(|car| &car.parts)
             .flat_map(|part| (0..config::PAINTS).map(|i| (part.mesh_in(i), part.clearcoat)))
+            .chain(
+                game.player_paints
+                    .iter()
+                    .flat_map(|car| &car.parts)
+                    .map(|part| (part.mesh, part.clearcoat)),
+            )
             .collect();
-        let player: HashSet<MeshHandle> = game.player_car.parts.iter().map(|p| p.mesh).collect();
+        let body: HashSet<MeshHandle> = game
+            .player_paints
+            .iter()
+            .flat_map(|car| &car.parts)
+            .filter(|p| p.clearcoat > 0.0)
+            .map(|p| p.mesh)
+            .collect();
         let draws = next_frame_draws(&mut game, &mut h);
         let mut drawn = HashSet::new();
         for draw in &draws {
             if let Some(coat) = coat_of.get(&draw.mesh) {
                 assert_eq!(draw.material.clearcoat, *coat);
                 drawn.insert(coat.to_bits());
-            } else if player.contains(&draw.mesh) {
-                assert_eq!(draw.material.clearcoat, 0.0, "the player's car is matt");
             }
         }
+        assert!(
+            draws
+                .iter()
+                .any(|d| body.contains(&d.mesh) && d.material.clearcoat == config::PAINT_CLEARCOAT),
+            "the player's car is drawn coated"
+        );
         assert!(
             drawn.contains(&config::PAINT_CLEARCOAT.to_bits())
                 && drawn.contains(&config::GLASS_CLEARCOAT.to_bits()),
@@ -12179,6 +12317,9 @@ mod tests {
         let (mut game, mut h) = start(CarRunner::new().with_extra_life(true));
         crash_into_the_rail(&mut game, &mut h);
         play_out(&mut game, &mut h);
+        // A step on, the stream has let go of what the crash kept back for
+        // its camera.
+        h.run(&mut game, 1);
         assert!(game.revived > 0.0);
 
         // A slow car just ahead in its lane: it drives through it, untouched,
@@ -13823,11 +13964,112 @@ mod tests {
         h.run(&mut game, 1);
         h.input_mut().release_key(Key::Space);
         assert_eq!(game.state, GameState::Playing);
+        // Put out, and its smoke and flames already in the air gone with it:
+        // the emitters that made them let go of, fresh ones, unlit, in their
+        // place.
         for emitter in [fx.steam, fx.smoke, fx.flames] {
-            assert_eq!(rate(&h, emitter), 0.0, "put out");
+            assert!(h.renderer().destroyed_emitters().contains(&emitter));
+            assert!(h.renderer().emitter(emitter).is_none(), "let go of");
         }
+        let fresh = game.wreck_fx.expect("fresh ones");
+        for emitter in [fresh.steam, fresh.smoke, fresh.flames] {
+            assert_eq!(rate(&h, emitter), 0.0, "unlit");
+        }
+        assert!(
+            h.renderer().protocol_violations().is_empty(),
+            "{:?}",
+            h.renderer().protocol_violations()
+        );
         assert_eq!(game.crash_tier, None);
         assert!(game.engine.is_some(), "and the engine is running again");
+        // The next crash lights the fresh ones.
+        let (game, h) = rear_end_at(60.0);
+        let fx = game.wreck_fx.expect("its emitters");
+        assert_eq!(rate(&h, fx.flames), config::FLAME_RATE);
+    }
+
+    #[test]
+    fn a_crash_at_top_speed_leaves_standing_what_the_camera_can_see() {
+        // Up held at top speed, into the back of a car: one going nearly as
+        // fast, and the wreck slides on far ahead of the camera drifting to
+        // a stop; or one going slowly, and it stops dead, the camera carried
+        // on past it, turned to look back at it.
+        for (ratio, what) in [(0.85, "slid on ahead"), (0.2, "passed by the camera")] {
+            let (mut game, mut h) = started();
+            game.run_time = 600.0;
+            h.input_mut().press_key(Key::Up);
+            h.run(&mut game, 90);
+            let speed = game.current_speed();
+            let (car, half) = one_car(&game, &h, 0.0, speed * ratio);
+            let ahead = f64::from(game.player_car.footprint.y + half.y) + 0.5;
+            {
+                let mut driver = h.world().get::<&mut Driver>(car).expect("a traffic car");
+                driver.s = game.s + ahead;
+                game.car.offset = driver.car.offset;
+            }
+            for _ in 0..120 {
+                h.run(&mut game, 1);
+                if game.state != GameState::Playing {
+                    break;
+                }
+            }
+            h.input_mut().release_key(Key::Up);
+            assert_eq!(game.state, GameState::Crashing, "{what}");
+            let (mut most, mut kept, mut gap) = (0.0f64, 0, 0.0f32);
+            while game.state == GameState::Crashing {
+                // What stands in the camera's view (buildings, walls, the
+                // road's pieces and the street lights)...
+                let camera = h.camera();
+                let (eye, look) = (
+                    camera.position(),
+                    (camera.target() - camera.position()).normalize(),
+                );
+                let world = h.world();
+                let stands = |e: Entity| {
+                    world.get::<&BuildingVariant>(e).is_ok()
+                        || world.get::<&WallTag>(e).is_ok()
+                        || world.get::<&RoadTag>(e).is_ok()
+                        || world.get::<&StreetlightTag>(e).is_ok()
+                };
+                let seen: Vec<Entity> = world
+                    .query::<&TransformComponent>()
+                    .iter()
+                    .filter(|&(e, t)| {
+                        let to = t.transform.position - eye;
+                        let ahead = to.dot(look);
+                        stands(e)
+                            && ahead > 0.0
+                            && ahead < 120.0
+                            && (to - look * ahead).length() < ahead
+                    })
+                    .map(|(e, _)| e)
+                    .collect();
+                h.run(&mut game, 1);
+                most = most.max(game.camera_lag);
+                gap = gap.max(eye.distance(game.player_position()));
+                // ...is still there the next frame, however far apart the
+                // wreck and the camera have come.
+                if game.state == GameState::Crashing {
+                    kept += seen.len();
+                    for e in seen {
+                        assert!(h.world().contains(e), "{what}: {e:?} went in view");
+                    }
+                    assert!(
+                        h.scene().config().despawn_behind
+                            >= config::DESPAWN_BEHIND + game.camera_lag as f32
+                    );
+                }
+            }
+            assert!(gap > 40.0, "{what}: far from the camera, {gap:.0}");
+            assert!(most > 20.0, "{what}: kept further back, {most:.0}");
+            assert!(kept > 100, "{what}: things in view to keep, {kept}");
+            // A new run: the camera back behind the car, the usual margins.
+            h.run(&mut game, 30);
+            tap(&mut game, &mut h, Key::Space);
+            assert_eq!(game.state, GameState::Playing);
+            assert_eq!(game.camera_lag, 0.0);
+            assert_eq!(h.scene().config().despawn_behind, config::DESPAWN_BEHIND);
+        }
     }
 
     /// The player's speed as a share of the run's.
@@ -16042,7 +16284,7 @@ mod tests {
             wheel.band[1] + wheel.band[3] * 0.5,
         ];
         h.run(&mut game, 30);
-        // Dragged up an item, the next comes up into the band: UNLOCKABLES.
+        // Dragged up an item, the next comes up into the band: CARS.
         mouse(&mut game, &mut h, band, true);
         for k in 1..=5 {
             let up = [band[0], band[1] - wheel.spacing * k as f32 / 5.0];
@@ -16051,15 +16293,33 @@ mod tests {
         mouse(&mut game, &mut h, [band[0], band[1] - wheel.spacing], false);
         assert_eq!(choice(&game), Some(MainChoice::Unlockables));
         h.run(&mut game, 30);
-        // Round from it, a tap on the item under the band: DRIVE, round the
-        // wheel from the last to the first.
+        // On from it, a tap on the item under the band: QUIT, the last; and
+        // again, DRIVE, round the wheel from the last to the first.
+        tap_at(&mut game, &mut h, [band[0], band[1] + wheel.spacing]);
+        assert_eq!(choice(&game), Some(MainChoice::Quit));
+        assert_eq!(game.state, GameState::Ready, "turned, not pressed");
+        h.run(&mut game, 30);
         tap_at(&mut game, &mut h, [band[0], band[1] + wheel.spacing]);
         assert_eq!(choice(&game), Some(MainChoice::Drive));
-        assert_eq!(game.state, GameState::Ready, "turned, not pressed");
         h.run(&mut game, 30);
         // And a tap on the band drives.
         tap_at(&mut game, &mut h, band);
         assert_eq!(game.state, GameState::Arriving, "DRIVE drives");
+    }
+
+    #[test]
+    fn quit_on_the_main_menu_closes_the_game() {
+        let (mut game, mut h) = on_the_title(7);
+        // Up from DRIVE, round the wheel: QUIT, the last.
+        tap(&mut game, &mut h, Key::Up);
+        assert_eq!(game.title.map(|t| t.choice()), Some(MainChoice::Quit));
+        let ran = h.frames_run();
+        h.run(&mut game, 10);
+        assert_eq!(h.frames_run(), ran + 10, "turned to, it runs on");
+        tap(&mut game, &mut h, Key::Space);
+        let ran = h.frames_run();
+        h.run(&mut game, 10);
+        assert_eq!(h.frames_run(), ran, "pressed, the game has asked to close");
     }
 
     #[test]
@@ -16174,6 +16434,50 @@ mod tests {
     }
 
     #[test]
+    fn quit_on_a_road_with_no_room_for_a_clear_title_still_brings_the_main_menu_up() {
+        // A two-way freeway early in the session: its interchanges' ramps all
+        // on the right, so it never bends between them, and no curves between
+        // them yet, so they come 500 to 700 apart, never far enough for the
+        // drone's view and twice their open ground either side of it. QUIT
+        // used to look on down it for ever.
+        let (mut game, mut h) = start(CarRunner::new().with_level(2, true));
+        let back = f64::from(config::DRONE_VIEW + config::DRONE_PASS);
+        let clear = 2.0 * f64::from(config::INTERCHANGE_OPEN);
+        game.road.extend_to(game.s + 20_000.0, 0.0);
+        let at: Vec<f64> = game.road.crossings().map(|c| c.s).collect();
+        assert!(at.len() > 20);
+        assert!(
+            at.windows(2).all(|w| w[1] - w[0] < back + 2.0 * clear),
+            "no room anywhere: {at:?}"
+        );
+        // The title comes all the same, not far on, where its view is as
+        // far from every interchange as it can be: past their open ground.
+        let search = f64::from(config::TITLE_SEARCH + config::DRONE_ROOM);
+        let here = game.s;
+        for _ in 0..4 {
+            let start = game.title_start_ahead();
+            assert!(start <= game.s + back + search, "{start} from {}", game.s);
+            let (lo, hi) = (start - back, start);
+            let room = at
+                .iter()
+                .map(|&c| (lo - c).max(c - hi).max(0.0))
+                .fold(f64::INFINITY, f64::min);
+            assert!(
+                room > f64::from(config::INTERCHANGE_OPEN),
+                "its view {room} from an interchange"
+            );
+            game.s += 777.0;
+        }
+        game.s = here;
+        // And QUIT from the pause menu brings the main menu up.
+        tap(&mut game, &mut h, Key::Escape);
+        tap(&mut game, &mut h, Key::Down);
+        tap(&mut game, &mut h, Key::Space);
+        assert_eq!(game.state, GameState::Ready);
+        assert!(game.title.is_some(), "the main menu");
+    }
+
+    #[test]
     fn a_title_quit_back_to_stands_clear_of_every_interchange() {
         let (mut game, _h) = started();
         let clear = 2.0 * f64::from(config::INTERCHANGE_OPEN);
@@ -16197,7 +16501,7 @@ mod tests {
         game.s = here;
     }
 
-    /// From the main menu to the showroom: UNLOCKABLES, at the foot.
+    /// From the main menu to the showroom: CARS, at the foot.
     fn press_unlockables(game: &mut CarRunner, h: &mut Headless) {
         while game
             .title
@@ -16341,18 +16645,22 @@ mod tests {
         // Down the wheel of the paints from the car's own: with no best yet,
         // every other one locked, the car blacked out in its place, no
         // headlamps lit, the paint driven still its own; and round, past the
-        // hidden one, to its own again. Space does nothing.
+        // hidden one, to its own again. Space on a locked one does nothing.
         let lights =
             |game: &CarRunner, h: &Headless| game.night_lights(h.scene().world(), 1.0).len();
         let lit = lights(&game, &h);
         let headlamps = game.player_car.headlamps.len();
         assert_eq!(game.best_ever, 0);
         for step in 0..=config::CAR_PAINTS.len() {
+            let shown = step % config::CAR_PAINTS.len();
             if step > 0 {
                 tap(&mut game, &mut h, Key::Down);
             }
-            tap(&mut game, &mut h, Key::Space);
-            let shown = step % config::CAR_PAINTS.len();
+            if shown != 0 {
+                tap(&mut game, &mut h, Key::Space);
+                assert_eq!(game.state, GameState::Showroom, "step {step}");
+                assert!(game.showroom.is_some_and(|s| s.ready()), "still there");
+            }
             assert_eq!(game.showroom.map(|s| s.shown), Some(shown), "step {step}");
             assert_eq!(game.blacked_out(), shown != 0, "step {step}");
             assert_eq!(game.driven, 0);
@@ -16408,34 +16716,70 @@ mod tests {
     }
 
     #[test]
-    fn a_paint_unlocked_by_the_best_score_is_driven_as_it_is_picked_and_drawn_in_it() {
+    fn a_paint_unlocked_by_the_best_score_is_shown_on_the_wheel_and_picked_with_space() {
         let (mut game, mut h) = on_the_title(5);
-        // A best of 45,000: white and blue unlocked, red not.
-        game.best_ever = 45_000;
+        let atlas = |model: &Model| model.parts.iter().find_map(|part| part.texture);
+        let drawn_in = |game: &mut CarRunner, h: &mut Headless, paint: usize| {
+            let paint = atlas(&game.player_paints[paint]).expect("its atlas");
+            next_frame_draws(game, h)
+                .iter()
+                .any(|d| d.texture == Some(paint))
+        };
+        // A best of 25,000: white and blue unlocked, red not.
+        game.best_ever = 25_000;
         press_unlockables(&mut game, &mut h);
         fly(&mut game, &mut h, |g| g.showroom.is_some_and(|s| s.ready()));
+        // Down to blue with white stripes: shown, the car drawn in it, but
+        // not driven yet.
         tap(&mut game, &mut h, Key::Down);
         tap(&mut game, &mut h, Key::Down);
         assert_eq!(game.showroom.map(|s| s.shown), Some(2));
         assert!(!game.blacked_out());
-        assert_eq!(game.driven, 2, "blue with white stripes, driven");
-        // Drawn in it: its own atlas, not the car's own.
-        let atlas = |model: &Model| model.parts.iter().find_map(|part| part.texture);
-        let blue = atlas(&game.player_paints[2]).expect("its atlas");
-        assert_ne!(Some(blue), atlas(&game.player_paints[0]));
-        let draws = next_frame_draws(&mut game, &mut h);
-        assert!(draws.iter().any(|d| d.texture == Some(blue)), "in blue");
-        // On to red: locked; the car blacked out, blue still driven.
+        assert_ne!(atlas(&game.player_paints[2]), atlas(&game.player_paints[0]));
+        assert!(drawn_in(&mut game, &mut h, 2), "shown in blue");
+        assert_eq!(game.driven, 0, "not picked");
+        // On to red: locked, the car blacked out; Space does nothing.
         tap(&mut game, &mut h, Key::Down);
         assert!(game.blacked_out());
-        assert_eq!(game.driven, 2);
-        // Back, and on the road the car is blue.
+        tap(&mut game, &mut h, Key::Space);
+        assert!(game.showroom.is_some_and(|s| s.ready()), "still there");
+        assert_eq!(game.driven, 0);
+        // Back up to blue, and Space: blue driven, and the way back begins.
+        tap(&mut game, &mut h, Key::Up);
+        tap(&mut game, &mut h, Key::Space);
+        assert_eq!(game.driven, 2, "blue, picked");
+        assert!(game.showroom.is_some_and(|s| !s.ready()), "on the way back");
+        fly(&mut game, &mut h, |g| g.showroom.is_none());
+        assert_eq!(game.paint_drawn(), 2, "blue, once it drives");
+
+        // Back in, down to white, and BACK: blue still driven, and drawn.
+        tap(&mut game, &mut h, Key::Space);
+        assert_eq!(game.state, GameState::Showroom);
+        fly(&mut game, &mut h, |g| g.showroom.is_some_and(|s| s.ready()));
+        assert_eq!(game.showroom.map(|s| s.shown), Some(2), "at the one driven");
+        tap(&mut game, &mut h, Key::Up);
+        assert!(drawn_in(&mut game, &mut h, 1), "shown in white");
         tap(&mut game, &mut h, Key::Escape);
         fly(&mut game, &mut h, |g| g.showroom.is_none());
-        let draws = next_frame_draws(&mut game, &mut h);
-        assert!(!draws
-            .iter()
-            .any(|d| d.texture == atlas(&game.player_paints[0])));
+        assert_eq!(game.driven, 2, "as it was");
+        assert_eq!(game.paint_drawn(), 2, "blue, once it drives");
+
+        // A tap on the band picks too.
+        tap(&mut game, &mut h, Key::Space);
+        fly(&mut game, &mut h, |g| g.showroom.is_some_and(|s| s.ready()));
+        tap(&mut game, &mut h, Key::Up);
+        let wheel = game.showroom_rects(h.renderer()).expect("its wheel").paints;
+        h.run(&mut game, 30);
+        tap_at(
+            &mut game,
+            &mut h,
+            [
+                wheel.band[0] + wheel.band[2] * 0.5,
+                wheel.band[1] + wheel.band[3] * 0.5,
+            ],
+        );
+        assert_eq!(game.driven, 1, "white, picked");
+        assert!(game.showroom.is_some_and(|s| !s.ready()), "on the way back");
     }
 
     #[test]
@@ -16444,31 +16788,40 @@ mod tests {
         let path = folder.join("save.txt");
         let mut game = CarRunner::new().with_save(Some(path.clone()));
         assert_eq!((game.best_ever, game.driven), (0, 0), "a fresh save");
-        // A run of 25,000: the best, kept, white and black unlocked.
-        game.beat_best_ever(25_000);
+        // A run of 15,000: the best, kept, white and black unlocked, and the
+        // game-over screen says so.
+        game.beat_best_ever(15_000);
         assert_eq!(
             Save::load(&path),
             Save {
-                best: 25_000,
+                best: 15_000,
                 paint: 0
             }
         );
         assert!(showroom::unlocked(1, game.best_ever) && !showroom::unlocked(2, game.best_ever));
-        // A lower one leaves it.
-        game.beat_best_ever(10_000);
-        assert_eq!(Save::load(&path).best, 25_000);
+        assert_eq!(game.unlocked_now, [1]);
+        // A lower one leaves it, and unlocks nothing.
+        game.beat_best_ever(5_000);
+        assert_eq!(Save::load(&path).best, 15_000);
+        assert!(game.unlocked_now.is_empty());
+        // One past the rest: all of them at once, the rival's too.
+        let mut far = CarRunner::new();
+        far.beat_best_ever(100_000);
+        assert_eq!(far.unlocked_now, [1, 2, 3, 4, 5]);
+        far.beat_best_ever(120_000);
+        assert!(far.unlocked_now.is_empty(), "already unlocked");
         // The next launch reads it, and drives the paint picked, if it is
         // still unlocked.
         Save {
-            best: 25_000,
+            best: 15_000,
             paint: 1,
         }
         .store(&path)
         .expect("kept");
         let next = CarRunner::new().with_save(Some(path.clone()));
-        assert_eq!((next.best_ever, next.driven), (25_000, 1));
+        assert_eq!((next.best_ever, next.driven), (15_000, 1));
         Save {
-            best: 25_000,
+            best: 15_000,
             paint: 4,
         }
         .store(&path)
@@ -16480,7 +16833,7 @@ mod tests {
             .with_best(100_000);
         assert_eq!(preview.best_ever, 100_000);
         preview.beat_best_ever(150_000);
-        assert_eq!(Save::load(&path).best, 25_000);
+        assert_eq!(Save::load(&path).best, 15_000);
         std::fs::remove_dir_all(&folder).expect("cleaned up");
         // A run's end makes its score the best of any, when it beats it.
         let (mut game, mut h) = started();
@@ -16545,7 +16898,7 @@ mod tests {
             false,
         );
         assert_eq!(page(&game), Some(2), "swiped on");
-        // Back: to the main menu, DRIVER'S HANDBOOK still highlighted, the
+        // Back: to the main menu, HANDBOOK still highlighted, the
         // jazz gone.
         tap(&mut game, &mut h, Key::Escape);
         assert_eq!(h.audio().layer_volume(sound.music), None);
@@ -16576,7 +16929,7 @@ mod tests {
         assert_eq!(h.audio().layer_volume(sound.idle.expect("idling")), None);
         let moved = fly(&mut game, &mut h, |g| g.showroom.is_none());
         assert_eq!(moved, 1, "the world moved on once, at the top");
-        // The main menu, UNLOCKABLES highlighted, taking its keys: its drone's
+        // The main menu, CARS highlighted, taking its keys: its drone's
         // view on past all the showroom streamed, the car waiting back down the
         // road out of sight, the camera the drone's.
         assert_eq!(game.state, GameState::Ready);

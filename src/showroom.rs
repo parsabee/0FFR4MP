@@ -1,10 +1,10 @@
 // Copyright (c) 2026 NoSlopWorks. All rights reserved.
 
-//! **The showroom**: where the main menu's UNLOCKABLES and DRIVER'S
+//! **The showroom**: where the main menu's CARS and
 //! HANDBOOK go ([`Room`]). The move there and back is the same for both, and
 //! so is the place: only what stands over it differs.
 //!
-//! **Unlockables**: the showroom the main menu's UNLOCKABLES goes to, where
+//! **Unlockables**: the showroom the main menu's CARS goes to, where
 //! the paints the car comes in are shown and picked ([`CAR_PAINTS`]): its
 //! own, yellow with black stripes, to begin with, and the rest unlocked by
 //! the best score of any run, each shown blacked out until then, a hint to
@@ -20,7 +20,7 @@
 //! back down the road at it as the drone looks back down the road at the
 //! traffic. Up in the sky, where nothing on the ground is in its view, it
 //! turns from the drone's way to the showroom's. The showroom's signs come up
-//! over it: UNLOCKABLES, and at the foot a wheel of the paints
+//! over it: CARS, and at the foot a wheel of the paints
 //! ([`crate::wheel`]), the one shown in its band; and in the top-right
 //! corner, where the pause button stands while driving, a U-turn sign for
 //! going back. The paint shown, if it is unlocked, is the paint driven. About two and a half
@@ -49,9 +49,9 @@ use crate::wheel::Wheel;
 /// What the showroom is for: which of the main menu's buttons went there.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Room {
-    /// UNLOCKABLES: the car's paints, picked on a wheel.
+    /// CARS: the car's paints, picked on a wheel.
     Unlockables,
-    /// DRIVER'S HANDBOOK: the game's rules, a page at a time
+    /// HANDBOOK: the game's rules, a page at a time
     /// ([`crate::handbook`]).
     Handbook,
 }
@@ -60,11 +60,11 @@ pub(crate) enum Room {
 /// rise.
 const SWAP: f32 = SHOWROOM_FALL[0];
 
-/// The showroom, from UNLOCKABLES on the main menu until BACK has brought the
+/// The showroom, from CARS on the main menu until BACK has brought the
 /// main menu back.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct Showroom {
-    /// Seconds since UNLOCKABLES was pressed, up to [`SHOWROOM_IN`].
+    /// Seconds since CARS was pressed, up to [`SHOWROOM_IN`].
     pub(crate) going: f32,
     /// Seconds since BACK was pressed, up to [`SHOWROOM_IN`], once it has
     /// been.
@@ -379,7 +379,8 @@ mod tests {
 
     #[test]
     fn each_paint_unlocks_at_its_best_score_and_the_last_is_the_rivals_hidden_till_then() {
-        // Its own to begin with; then one each 20,000.
+        // Its own to begin with; then one at each of 10,000, 20,000, 40,000
+        // and 70,000, further apart as they go.
         let names: Vec<&str> = CAR_PAINTS.iter().map(|p| p.name).collect();
         assert_eq!(
             names,
@@ -393,7 +394,7 @@ mod tests {
             ]
         );
         let at: Vec<u64> = CAR_PAINTS.iter().map(|p| p.unlock_at).collect();
-        assert_eq!(at, [0, 20_000, 40_000, 60_000, 80_000, 100_000]);
+        assert_eq!(at, [0, 10_000, 20_000, 40_000, 70_000, 100_000]);
         for (paint, row) in CAR_PAINTS.iter().enumerate() {
             assert!(unlocked(paint, row.unlock_at), "{}", row.name);
             if row.unlock_at > 0 {
@@ -406,8 +407,8 @@ mod tests {
             }
             assert_eq!(hint(paint, row.unlock_at), None);
         }
-        assert!(unlocked(0, 0) && !unlocked(1, 19_999) && unlocked(1, 20_000));
-        assert_eq!(hint(1, 0), Some("20K"));
+        assert!(unlocked(0, 0) && !unlocked(1, 9_999) && unlocked(1, 10_000));
+        assert_eq!(hint(1, 0), Some("10K"));
         // The last, the rival's (black, a yellow stripe), hidden until it is
         // unlocked, with no hint.
         let rival = CAR_PAINTS.len() - 1;

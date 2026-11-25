@@ -20,7 +20,7 @@
 //!   "← → STEER  ↑ ACCELERATE" hint. Opening on the title ([`crate::title`]):
 //!   first Stick Shift Engine's logo alone on black; then the sign, high, over
 //!   the drone's view as the black lifts, and low, the main menu's buttons
-//!   (DRIVE over DRIVER'S HANDBOOK: white lettering on nothing, a soft shadow
+//!   (DRIVE over HANDBOOK: white lettering on nothing, a soft shadow
 //!   under it to read over the scene, the highlighted one outlined in white),
 //!   and no hint; all at the opacities the title gives them, the sign and the
 //!   menu fading as the car comes in (`Arriving`).
@@ -47,9 +47,11 @@
 //! - **GameOver**: a yellow GAME OVER warning plaque over a green board listing
 //!   the run's score and the session's best, one to a row like the destinations
 //!   on a guide sign. When the run beat an earlier best, a yellow NEW BEST strip
-//!   runs along the board's foot, like a guide sign's EXIT ONLY panel. Under
-//!   them a wheel of RESTART (in its band to begin with) and QUIT, as the main
-//!   menu's is a wheel.
+//!   runs along the board's foot, like a guide sign's EXIT ONLY panel. When the
+//!   run unlocked a paint for the car, a blue NEW COLOR UNLOCKED banner under
+//!   the board, and on it each paint's ribbon, as the showroom's wheel has it.
+//!   Under them a wheel of RESTART (in its band to begin with) and QUIT, as the
+//!   main menu's is a wheel.
 //!
 //! Text is Overpass ExtraBold, the open-source descendant of Highway Gothic,
 //! laid out with [`FontAtlas::layout`] one glyph at a time so short legends can be
@@ -159,7 +161,8 @@ use crate::config::{
     HUD_PAGE_SECTION_PT, HUD_PAGE_TITLE_PT, HUD_PAGE_WIDE, HUD_PAINT_HINT_PAD, HUD_PAINT_HINT_PT,
     HUD_PAINT_PT, HUD_PAPER, HUD_RIBBON_HIGH, HUD_RIBBON_LONG, HUD_RIBBON_STRIPE, HUD_RULE_GAP,
     HUD_RULE_HEAD_PT, HUD_RULE_LEADING, HUD_RULE_PT, HUD_RULE_SIGN, HUD_RULE_SIGN_GAP,
-    HUD_SHOWROOM_PT, HUD_U_TURN, HUD_WHEEL_GAP, WHEEL_SPREAD_DEG,
+    HUD_SHOWROOM_PT, HUD_UNLOCK_FRAME, HUD_UNLOCK_GAP, HUD_UNLOCK_MANY, HUD_UNLOCK_ONE,
+    HUD_UNLOCK_PAD, HUD_UNLOCK_PT, HUD_UNLOCK_RIBBON, HUD_U_TURN, HUD_WHEEL_GAP, WHEEL_SPREAD_DEG,
 };
 use crate::cops::Beacon;
 use crate::game::{Bonus, BonusKind, CarRunner, GameState};
@@ -381,14 +384,15 @@ struct TitleMenu {
 }
 
 /// The main menu's choices' legends, in order round its wheel.
-fn main_legends() -> [&'static str; 3] {
+fn main_legends() -> [&'static str; 4] {
     [
         MainChoice::Drive.legend(),
         MainChoice::Handbook.legend(),
         MainChoice::Unlockables.legend(),
+        MainChoice::Quit.legend(),
     ]
 }
-const _: () = assert!(<MainChoice as Choice>::ALL.len() == 3);
+const _: () = assert!(<MainChoice as Choice>::ALL.len() == 4);
 
 /// The pause menu's choices' legends, in order down its wheel.
 fn pause_legends() -> [&'static str; 2] {
@@ -405,8 +409,8 @@ const _: () = assert!(<OverChoice as Choice>::ALL.len() == 2);
 /// The showroom's sign's lettering in `room`.
 fn room_title(room: Room) -> &'static str {
     match room {
-        Room::Unlockables => "UNLOCKABLES",
-        Room::Handbook => "DRIVER'S HANDBOOK",
+        Room::Unlockables => "CARS",
+        Room::Handbook => "HANDBOOK",
     }
 }
 
@@ -474,10 +478,10 @@ pub(crate) struct ShowroomRects {
 struct ShowroomLayout {
     /// The wheel's scale.
     screen: Screen,
-    /// The score's signs' scale, which the UNLOCKABLES sign and the hint
+    /// The score's signs' scale, which the CARS sign and the hint
     /// plate stand at, where those stand while driving.
     top: Screen,
-    /// The UNLOCKABLES sign.
+    /// The CARS sign.
     sign: [f32; 4],
     /// The size of its lettering, in pixels.
     sign_px: f32,
@@ -1281,7 +1285,7 @@ impl HudAssets {
     }
 
     /// The showroom's signs ([`Self::showroom_layout`], the signs along the
-    /// top as `layout` has them): its green sign, UNLOCKABLES or DRIVER'S
+    /// top as `layout` has them): its green sign, CARS or
     /// HANDBOOK by its room; in Unlockables, under it, while the paint shown
     /// is locked (with a best score of `best`), a yellow plate with the word
     /// hinting how to unlock it, and at the foot, the wheel of the paints,
@@ -1544,23 +1548,6 @@ impl HudAssets {
         let wide_at = [x + side * 0.08, y + side * 0.2];
         let wide_box = [side * 0.84, side * 0.56];
         match kind {
-            Sign::Steer => {
-                plate(HUD_WHITE, HUD_INK, emit);
-                for (dx, arrow) in [(-0.2, Arrow::Left), (0.2, Arrow::Right)] {
-                    self.signs.arrow(
-                        [centre[0] + side * dx, centre[1]],
-                        side * 0.38,
-                        arrow,
-                        HUD_INK,
-                        emit,
-                    );
-                }
-            }
-            Sign::Brake => {
-                plate(HUD_WHITE, HUD_INK, emit);
-                self.signs
-                    .arrow(centre, side * 0.5, Arrow::Down, HUD_INK, emit);
-            }
             Sign::Double => {
                 plate(HUD_WHITE, HUD_INK, emit);
                 let digit = Style::new(side * 0.62, HUD_INK);
@@ -2465,10 +2452,11 @@ impl HudAssets {
 
     /// Where the game-over screen's parts stand on `screen`
     /// ([`GameOverLayout`]), centred together on the safe area: the plaque,
-    /// the board (with the NEW BEST strip when `new_best`), and under them
-    /// the wheel of RESTART and QUIT; at their tuned size, or smaller, if they
-    /// must be, to fit the safe area.
-    fn game_over_layout(&self, new_best: bool, screen: &Screen) -> GameOverLayout {
+    /// the board (with the NEW BEST strip when `new_best`), the NEW COLOR
+    /// UNLOCKED banner when the run unlocked any paints (`unlocked` of them),
+    /// and under them the wheel of RESTART and QUIT; at their tuned size, or
+    /// smaller, if they must be, to fit the safe area.
+    fn game_over_layout(&self, new_best: bool, unlocked: usize, screen: &Screen) -> GameOverLayout {
         let tuned = screen.scaled(screen.tuning.board);
         let margin = screen.pt(HUD_MARGIN);
         let [_, _, safe_w, safe_h] = screen.safe;
@@ -2478,6 +2466,7 @@ impl HudAssets {
         let menu = tuned.scaled(fits(self.wheel_width(&legends, HUD_BUTTON_MAIN_PT, &tuned)));
         let tall = |board: &Screen, menu: &Screen| {
             self.board_height(new_best, board)
+                + self.unlock_height(unlocked, board)
                 + board.pt(HUD_REPLAY_GAP)
                 + self.wheel_height(HUD_BUTTON_MAIN_PT, menu)
         };
@@ -2485,7 +2474,10 @@ impl HudAssets {
         let (board, menu) = (board.scaled(fit), menu.scaled(fit));
         let [cx, cy] = screen.centre();
         let top = cy - tall(&board, &menu) * 0.5;
-        let below = top + self.board_height(new_best, &board) + board.pt(HUD_REPLAY_GAP);
+        let below = top
+            + self.board_height(new_best, &board)
+            + self.unlock_height(unlocked, &board)
+            + board.pt(HUD_REPLAY_GAP);
         let wheel = self.wheel_rects(&legends, HUD_BUTTON_MAIN_PT, cx, below, &menu);
         GameOverLayout {
             board,
@@ -2496,19 +2488,23 @@ impl HudAssets {
     }
 
     /// The game-over screen ([`Self::game_over_layout`]): the plaque, the
-    /// board, and under them the wheel of RESTART and QUIT, turned as `wheel`
-    /// is.
+    /// board, the banner of the paints the run `unlocked` (if any), and under
+    /// them the wheel of RESTART and QUIT, turned as `wheel` is.
+    #[allow(clippy::too_many_arguments)]
     fn game_over(
         &self,
         score: u64,
         best: u64,
         new_best: bool,
+        unlocked: &[usize],
         wheel: &Wheel,
         screen: &Screen,
         emit: &mut impl FnMut(OverlayQuad),
     ) {
-        let layout = self.game_over_layout(new_best, screen);
+        let layout = self.game_over_layout(new_best, unlocked.len(), screen);
         self.game_over_board(score, best, new_best, &layout.board, layout.top, emit);
+        let below = layout.top + self.board_height(new_best, &layout.board);
+        self.unlock_banner(unlocked, below, &layout.board, emit);
         self.wheel(
             layout.wheel,
             &over_legends(),
@@ -2536,6 +2532,88 @@ impl HudAssets {
         };
         let board_h = rows_h + strip_h + 2.0 * board_frame.edge();
         plaque_h + screen.pt(HUD_STACK_GAP) + board_h
+    }
+
+    /// The height of the NEW COLOR UNLOCKED banner and the gap over it, at
+    /// `screen`'s scale, for `unlocked` paints: none for none. The row of
+    /// ribbons is as tall however many there are, so the banner is too.
+    fn unlock_height(&self, unlocked: usize, screen: &Screen) -> f32 {
+        if unlocked == 0 {
+            return 0.0;
+        }
+        let frame = HUD_UNLOCK_FRAME.scaled(screen.ui);
+        let [_, above, below] = HUD_UNLOCK_PAD.map(|p| screen.pt(p));
+        let cap = self.cap_px(screen.pt(HUD_UNLOCK_PT));
+        screen.pt(HUD_STACK_GAP)
+            + 2.0 * frame.edge()
+            + above
+            + cap
+            + screen.pt(HUD_UNLOCK_GAP)
+            + screen.pt(HUD_UNLOCK_RIBBON)
+            + below
+    }
+
+    /// The NEW COLOR UNLOCKED banner at `screen`'s scale, under the board
+    /// (whose foot is at `top`), for the paints `unlocked` (rows of
+    /// [`CAR_PAINTS`]): a blue sign as wide as the board, its legend in white,
+    /// and under it each paint's ribbon side by side, as the showroom's wheel
+    /// draws it (narrower, if they must be, to fit). Nothing for none.
+    fn unlock_banner(
+        &self,
+        unlocked: &[usize],
+        top: f32,
+        screen: &Screen,
+        emit: &mut impl FnMut(OverlayQuad),
+    ) {
+        let swatches: Vec<_> = unlocked
+            .iter()
+            .filter_map(|&paint| CAR_PAINTS.get(paint).map(|row| row.swatch()))
+            .collect();
+        if swatches.is_empty() {
+            return;
+        }
+        let gap_over = screen.pt(HUD_STACK_GAP);
+        let height = self.unlock_height(unlocked.len(), screen) - gap_over;
+        let width = screen.pt(HUD_BOARD_WIDTH);
+        let [cx, _] = screen.centre();
+        let banner = [cx - width * 0.5, top + gap_over, width, height];
+        let frame = HUD_UNLOCK_FRAME.scaled(screen.ui);
+        self.signs
+            .plate(banner, frame, HUD_BLUE, HUD_WHITE, screen.glow, emit);
+        let inner = inset(banner, frame.edge());
+        let [pad_x, above, _] = HUD_UNLOCK_PAD.map(|p| screen.pt(p));
+        let room = inner[2] - 2.0 * pad_x;
+
+        // The legend, smaller if it must be to fit across, on the baseline it
+        // would have at its size.
+        let legend = if swatches.len() > 1 {
+            HUD_UNLOCK_MANY
+        } else {
+            HUD_UNLOCK_ONE
+        };
+        let mut style = Style::new(screen.pt(HUD_UNLOCK_PT), HUD_WHITE)
+            .tracked(HUD_TRACK_STRIP)
+            .glowing(screen.glow);
+        let cap = self.cap_px(style.px);
+        let wide = self.width(legend, style);
+        if wide > room {
+            style.px *= room / wide;
+        }
+        let baseline = inner[1] + above + cap;
+        self.centred(legend, cx, baseline, style, emit);
+
+        // The ribbons, side by side, centred under it.
+        let gap = screen.pt(HUD_UNLOCK_GAP);
+        let row = screen.pt(HUD_UNLOCK_RIBBON);
+        let n = swatches.len() as f32;
+        let long = (row * HUD_RIBBON_LONG).min((room - gap * (n - 1.0)) / n);
+        let high = long / HUD_RIBBON_LONG;
+        let middle = baseline + gap + row * 0.5;
+        let mut x = cx - (n * long + (n - 1.0) * gap) * 0.5 + long * 0.5;
+        for (body, stripe) in swatches {
+            self.ribbon([x, middle], [long, high], body, stripe, 1.0, emit);
+            x += long + gap;
+        }
     }
 
     /// The game-over plaque and the board under it at `screen`'s scale, the
@@ -2731,7 +2809,7 @@ impl CarRunner {
     }
 
     /// Where the main menu's buttons stand on `renderer`'s screen, DRIVE,
-    /// DRIVER'S HANDBOOK and UNLOCKABLES, in drawable pixels.
+    /// HANDBOOK and CARS, in drawable pixels.
     pub(crate) fn main_menu_rects(&self, renderer: &dyn Renderer) -> Option<WheelRects> {
         let hud = self.hud.as_ref()?;
         let (screen, _) = self.hud_screen(renderer);
@@ -2762,7 +2840,10 @@ impl CarRunner {
     pub(crate) fn game_over_rects(&self, renderer: &dyn Renderer) -> Option<WheelRects> {
         let hud = self.hud.as_ref()?;
         let (screen, _) = self.hud_screen(renderer);
-        Some(hud.game_over_layout(self.new_best, &screen).wheel)
+        Some(
+            hud.game_over_layout(self.new_best, self.unlocked_now.len(), &screen)
+                .wheel,
+        )
     }
 
     pub(crate) fn draw_hud(&self, renderer: &mut dyn Renderer, view_projection: Mat4) {
@@ -2945,6 +3026,7 @@ impl CarRunner {
                 self.score(),
                 self.best_score(),
                 self.new_best,
+                &self.unlocked_now,
                 &self.over_wheel,
                 &screen,
                 &mut emit,
@@ -3643,6 +3725,72 @@ mod tests {
         assert_centred(&strip, surface, "GameOver with a new best");
     }
 
+    #[test]
+    fn a_paint_unlocked_hangs_a_banner_under_the_board_with_its_ribbon() {
+        let (mut game, mut h, _, _) = drive_to_game_over();
+        let surface = h.renderer().surface_size();
+        game.unlocked_now.clear();
+        let plain = hud_frame(&mut game, &mut h);
+        let wheel_top = |game: &CarRunner, h: &Headless| {
+            game.game_over_rects(h.renderer()).expect("the wheel").band[1]
+        };
+        let plain_wheel = wheel_top(&game, &h);
+        let ribbon_in = |game: &CarRunner, quads: &[OverlayQuad], paint: usize| {
+            let (body, stripe) = CAR_PAINTS[paint].swatch();
+            let banner = bounds(sign_quads(game, quads, HUD_BLUE));
+            let ribbon = bounds(quads.iter().filter(|q| {
+                [body, stripe]
+                    .map(|c| paint_colour(c, 1.0))
+                    .contains(&q.color)
+            }));
+            ribbon[0] >= banner[0]
+                && ribbon[2] <= banner[2]
+                && ribbon[1] >= banner[1]
+                && ribbon[3] <= banner[3]
+        };
+
+        // One paint: a blue banner under the board, its legend, and the
+        // paint's ribbon on it; the block taller, still centred, the wheel
+        // moved down under it.
+        game.unlocked_now = vec![1];
+        let one = hud_frame(&mut game, &mut h);
+        assert_within_surface(&one, surface, "GameOver, a paint unlocked");
+        assert_eq!(
+            text_quads(&game, &one).len(),
+            text_quads(&game, &plain).len() + glyphs_in(&game, &[HUD_UNLOCK_ONE]),
+            "the banner adds its legend",
+        );
+        assert!(
+            sign_quads(&game, &plain, HUD_BLUE).is_empty()
+                && !sign_quads(&game, &one, HUD_BLUE).is_empty(),
+            "the banner is blue",
+        );
+        assert!(
+            ribbon_in(&game, &one, 1),
+            "white with a black stripe, on it"
+        );
+        let (with, without) = (bounds(&one[1..]), bounds(&plain[1..]));
+        assert!(with[3] - with[1] > without[3] - without[1], "taller");
+        assert_centred(&one, surface, "GameOver, a paint unlocked");
+        assert!(wheel_top(&game, &h) > plain_wheel, "the wheel under it");
+
+        // All five at once, the rival's too: the legend says so, and every
+        // ribbon fits on the banner, which is as tall as for one.
+        game.unlocked_now = (1..CAR_PAINTS.len()).collect();
+        let all = hud_frame(&mut game, &mut h);
+        assert_within_surface(&all, surface, "GameOver, every paint unlocked");
+        assert_eq!(
+            text_quads(&game, &all).len(),
+            text_quads(&game, &plain).len() + glyphs_in(&game, &[HUD_UNLOCK_MANY]),
+        );
+        for (paint, row) in CAR_PAINTS.iter().enumerate().skip(1) {
+            assert!(ribbon_in(&game, &all, paint), "{} on it", row.name);
+        }
+        let (all_b, one_b) = (bounds(&all[1..]), bounds(&one[1..]));
+        assert!(((all_b[3] - all_b[1]) - (one_b[3] - one_b[1])).abs() < 1.0);
+        assert_centred(&all, surface, "GameOver, every paint unlocked");
+    }
+
     /// Drive on until the opening fade has gone, then one more frame.
     fn past_the_fade(game: &mut CarRunner, h: &mut Headless) -> Vec<OverlayQuad> {
         while game.fade_alpha() > 0.0 {
@@ -4002,9 +4150,11 @@ mod tests {
                 assert_within_safe(&playing, safe, &format!("{what} playing"));
                 assert_top_signs_clear(&game, &h, &playing, &what);
 
-                // Game over with a new best: the tallest board.
+                // Game over with a new best and every paint unlocked: the
+                // tallest board.
                 game.state = GameState::GameOver;
                 game.new_best = true;
+                game.unlocked_now = (1..CAR_PAINTS.len()).collect();
                 let over = hud_frame(&mut game, &mut h);
                 assert_within_safe(&over[1..], safe, &format!("{what} game over"));
             }
@@ -4751,10 +4901,7 @@ mod tests {
                 .any(|q| q.fill == OverlayFill::Solid && q.rect == [0.0, 0.0, w, ht]),
             "no black over the drone's view",
         );
-        let expected = glyphs_in(
-            &game,
-            &[HUD_WORDMARK, "DRIVE", "DRIVER'S HANDBOOK", "UNLOCKABLES"],
-        );
+        let expected = glyphs_in(&game, &[HUD_WORDMARK, "QUIT", "DRIVE", "HANDBOOK"]);
         assert_eq!(
             text_quads(&game, &quads).len(),
             expected,
@@ -4768,8 +4915,9 @@ mod tests {
         );
         assert!(sign[3] < 0.5 * ht, "the sign high: {sign:?}");
         // The wheel on nothing: no green but the sign's. Low on the screen,
-        // its band highlighted, DRIVE in it, DRIVER'S HANDBOOK under it and
-        // UNLOCKABLES over it, round the wheel, each smaller and fainter.
+        // its band highlighted, DRIVE in it, HANDBOOK under it and
+        // QUIT over it, round the wheel, each smaller and fainter (CARS,
+        // round the back, unseen).
         assert!(
             sign_quads(&game, &quads, HUD_GREEN).iter().all(high),
             "only the sign is green"
@@ -4778,12 +4926,7 @@ mod tests {
         assert_highlights(&game, &quads, wheel.band);
         assert!(wheel.area[1] > 0.55 * ht, "the wheel low: {:?}", wheel.area);
         assert!(wheel.area[1] + wheel.area[3] < ht, "on the screen");
-        assert_wheel(
-            &game,
-            &quads,
-            wheel,
-            ["UNLOCKABLES", "DRIVE", "DRIVER'S HANDBOOK"],
-        );
+        assert_wheel(&game, &quads, wheel, ["QUIT", "DRIVE", "HANDBOOK"]);
         let font = OverlayFill::Sdf(hud_of(&game).font.texture);
         let legends: Vec<&OverlayQuad> = quads
             .iter()
@@ -4824,10 +4967,16 @@ mod tests {
         assert_eq!(above.len(), glyphs_in(game, &[over]), "{over} over it");
         assert_eq!(below.len(), glyphs_in(game, &[under]), "{under} under it");
         assert!(inside.iter().all(|q| q.color == HUD_WHITE));
-        let tallest = |qs: &[&&OverlayQuad]| qs.iter().map(|q| q.rect[3]).fold(0.0, f32::max);
+        // Each one's letters' usual height (the middle one's): a Q's tail
+        // makes its glyph taller than the other capitals'.
+        let usual = |qs: &[&&OverlayQuad]| {
+            let mut tall: Vec<f32> = qs.iter().map(|q| q.rect[3]).collect();
+            tall.sort_by(f32::total_cmp);
+            tall.get(tall.len() / 2).copied().unwrap_or(0.0)
+        };
         for side in [&above, &below] {
             assert!(side.iter().all(|q| q.color[3] < 0.8), "fainter");
-            assert!(tallest(side) < 0.85 * tallest(&inside), "smaller");
+            assert!(usual(side) < 0.85 * usual(&inside), "smaller");
         }
     }
 
@@ -5236,7 +5385,7 @@ mod tests {
     ) {
         let lines = page_lines(&PAGES[number], number);
         let mut all: Vec<&str> = lines.iter().map(String::as_str).collect();
-        all.push("DRIVER'S HANDBOOK");
+        all.push("HANDBOOK");
         assert_eq!(
             text_quads(game, quads).len(),
             glyphs_in(game, &all),
@@ -5288,7 +5437,7 @@ mod tests {
         // paint, round from the last; no hint, the car's own paint shown.
         assert_eq!(
             text_quads(&game, &quads).len(),
-            glyphs_in(&game, &["UNLOCKABLES", "..."]),
+            glyphs_in(&game, &["CARS", "..."]),
         );
         assert!(sign_quads(&game, &quads, HUD_YELLOW).is_empty(), "no hint");
         // The green sign where the score's plate stands while driving, as
@@ -5383,7 +5532,7 @@ mod tests {
         );
         assert_eq!(
             text_quads(&game, &quads).len(),
-            glyphs_in(&game, &["UNLOCKABLES", "20K"]),
+            glyphs_in(&game, &["CARS", "10K"]),
         );
         // On round to the hidden one, in the band as its name: no hint.
         for _ in 0..4 {
@@ -5394,7 +5543,7 @@ mod tests {
         assert!(sign_quads(&game, &quads, HUD_YELLOW).is_empty(), "no hint");
         assert_eq!(
             text_quads(&game, &quads).len(),
-            glyphs_in(&game, &["UNLOCKABLES", "..."]),
+            glyphs_in(&game, &["CARS", "..."]),
         );
         // With a best of 100,000, it is unlocked: the rival's ribbon, black
         // with a yellow stripe, and no name.
@@ -5405,10 +5554,7 @@ mod tests {
             coloured_in(&quads, black, wheel.band) > 0
                 && coloured_in(&quads, yellow, wheel.band) > 0
         );
-        assert_eq!(
-            text_quads(&game, &quads).len(),
-            glyphs_in(&game, &["UNLOCKABLES"]),
-        );
+        assert_eq!(text_quads(&game, &quads).len(), glyphs_in(&game, &["CARS"]),);
     }
 
     #[test]
@@ -5417,7 +5563,7 @@ mod tests {
         let quads = hud_frame(&mut game, &mut h);
         let rects = game.showroom_rects(h.renderer()).expect("its page");
         let page = rects.page;
-        // Its sign where the score stands, reading DRIVER'S HANDBOOK; the
+        // Its sign where the score stands, reading HANDBOOK; the
         // first page, all of it on the paper; no wheel, no hint.
         let tops = top_rects_of(&game, &h);
         let sign = bounds(
