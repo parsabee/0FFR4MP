@@ -1,7 +1,7 @@
 // Copyright (c) 2026 NoSlopWorks. All rights reserved.
 
 //! **The driver's handbook**: the game's rules, written up as a state's
-//! driver handbook is, on three pages the main menu's DRIVER'S HANDBOOK goes
+//! driver handbook is, on three pages the main menu's HANDBOOK goes
 //! to ([`crate::showroom`]).
 //!
 //! Each page is a section: its number and title in a band across its top,
@@ -15,12 +15,8 @@
 /// the road have them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Sign {
-    /// A white sign, an arrow left and one right: steering.
-    Steer,
     /// The "×2" sign: accelerating, the score counting double.
     Double,
-    /// A white sign, an arrow down: braking.
-    Brake,
     /// The stop sign: the pause button.
     Stop,
     /// The near miss's sign: a needle and its thread.
@@ -76,7 +72,7 @@ pub(crate) const PAGES: [Page; 3] = [
                 number: "1.1",
                 heading: "STEERING",
                 text: "Hold LEFT or RIGHT to turn the front wheels. Release, and the vehicle lines up with the road on its own. It drives itself forward, faster the longer you drive.",
-                sign: Some(Sign::Steer),
+                sign: None,
             },
             Rule {
                 number: "1.2",
@@ -88,7 +84,7 @@ pub(crate) const PAGES: [Page; 3] = [
                 number: "1.3",
                 heading: "BRAKING",
                 text: "Tap DOWN to brake. Hold it longer than 0.3 seconds and the camera following you runs into your vehicle.",
-                sign: Some(Sign::Brake),
+                sign: None,
             },
             Rule {
                 number: "1.4",

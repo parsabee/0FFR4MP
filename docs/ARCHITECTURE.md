@@ -435,7 +435,13 @@ While it plays, every car in the wreck is put back on the road for the rest of t
 (the player's `s`, offset and heading; every car's transform, thrown up and tipped over), a traffic
 car the wreck reaches joins it, and the rest of the traffic drives on with the wreck among its obstacles, braking for it
 like any car stopped ahead. The chase camera stops following: it drifts on with the speed it had,
-slowing over `CRASH_CAMERA_HALF_LIFE`, and keeps looking at the car, up in the air too. A beat
+slowing over `CRASH_CAMERA_HALF_LIFE`, and keeps looking at the car, up in the air too. The world
+is streamed from the wreck, so as the two come apart, what the camera still sees is kept: each step
+`lag_of_camera` works out how much further back than usual (`CarRunner::camera_lag`) the stream's
+`despawn_behind`, the terrain and the road are kept. Left behind as the wreck slides on, the usual
+margin is kept behind the camera rather than the car; carried past a wreck that stopped dead, and
+turned to look back at it, everything as far back as its view reaches (the stream's reach, into the
+fog). A new run, or a revive, puts the usual margins back. A beat
 (`CRASH_HOLD_SECONDS`) after every car has come to rest, or at `CRASH_SECONDS` at the most, the run
 is over and the game-over screen comes up; `Space` skips there sooner. The score stands where it was
 at the impact.
@@ -552,7 +558,12 @@ They come from under the bonnet of the player's car (`WRECK_BONNET`) and move wi
 plays out ([`place_wreck_fx`](../src/game.rs#L1106)), always rising straight up. A car on its side
 or roof has its bonnet down by the road inside the body, so there the emitters rise to sit as far
 under the body's top as the bonnet sits under the roof of a car on its wheels. They burn on under
-the game-over screen, and a replay turns them off.
+the game-over screen. A replay (or QUIT) puts them out, and the cops' too, with the smoke and flames
+already in the air ([`snuff_wreck_fx`](../src/game.rs)): an emitter's particles live out their lives
+whatever it is set to after, even destroyed, but take its looks as it changes. So each is set clear
+and nothing across, so they are drawn as nothing at once, then destroyed (its slot freed once they
+have died, within `WRECK_SMOKE_LIFETIME`), and a fresh emitter, unlit, takes its place: the next run
+never starts in the last one's smoke.
 
 ## 3. Scene streaming and the floating-origin rebase
 
@@ -817,7 +828,7 @@ the binary is installed.
 | `city/suburban/*.glb` | the suburbs' 21 houses and 2 street trees, and the kit's colour map and 3 colourways | Kenney City Kit (Suburban) 2.0, CC0 |
 | `city/industrial/*.glb` | the industrial district's 20 factories and warehouses, its yards' props (2 chimneys, 2 tanks, a water tower, 3 shipping containers) and its field's (a solar array, a wind turbine), and the kit's colour map and 3 colourways | Kenney City Kit (Industrial) 2.0, CC0 |
 | `city/retro/*.glb` | what lies about in the factories' field: a lorry, a pallet, planks, bricks, a concrete block, a girder, a skip, a barrier, each with its own textures (the kit shares no colour map) | Kenney Retro Urban Kit 2.0, CC0 |
-| `walls/*.glb` | the walls along a road on the ground: brick by the suburbs (three kinds, the brick at half the kit's size), iron by the factories (a fence, and a pair of grates); the kit's see-through iron bars built as real bars, since the renderer draws no see-through textures | Kenney Retro Urban Kit 2.0, CC0 |
+| `walls/*.glb` | the walls along a road on the ground: yard fences by the suburbs (the fence and the low fence, in the kit's terracotta; the low fence one of its two runs, turned to run along the road), iron by the factories (a fence, and a pair of grates); the Retro Urban kit's see-through iron bars built as real bars, since the renderer draws no see-through textures | Kenney City Kit (Suburban) 2.0 and Retro Urban Kit 2.0, CC0 |
 | `road.gltf` | the road's asphalt texture: clean asphalt, one tile two units square repeated across the road (the markings are geometry) | baked by `gen_asphalt` from `asphalt_src.jpg` (Poly Haven `asphalt_02`, CC0) |
 | `road_wear.gltf` | the wear atlas: four worn pieces of asphalt (a crack along the road, one across it, a patch, a sealed crack) laid here and there on the road | baked by `gen_asphalt` from `asphalt_src.jpg` |
 | `font.bin` | SDF font atlas for the HUD | baked by `gen_font` from `font.ttf` (Overpass ExtraBold, SIL OFL 1.1 — licence text in `assets/font-OFL.txt`) |
@@ -1078,7 +1089,11 @@ keep their own colours. The traffic's paint and glass are drawn with a clear coa
 (`MaterialParams::clearcoat`, [`CLEARCOAT_MATERIALS`](../src/config.rs)) that mirrors the sky,
 most where a panel is seen edge-on, so a dark car keeps its shape in a shadow, where it would
 otherwise shade almost flat black. Paint gets half a coat, as a full one washed colours out to
-pastels in the shade; the player's car gets none, as its one texture covers its stripes too.
+pastels in the shade. The player's car gets the same on its body: its body, wheels and all draw
+from one colour atlas, so the body has its own copy of the material (`Body`), coated, and the
+wheels' (`Atlas`) stays matt; its stripes, glass and trim are in the body's texture, so they are
+coated with it, as a real car's stripes are under its clear coat (and so the rival's, the same
+car).
 
 **Blinkers and brake lights.** A traffic car's lamps signal what its driver does, day or night. A
 lamp at the car's front or rear is split at load time into one part per corner
@@ -1261,7 +1276,8 @@ chaser is sent if the flags ask.
 ### Pausing and the menus
 
 **The main menu is a wheel** ([`wheel.rs`](../src/wheel.rs)), as are the showroom's paints:
-its items (`MainChoice`: DRIVE, DRIVER'S HANDBOOK and UNLOCKABLES) stand round a drum turning through
+its items (`MainChoice`: DRIVE, HANDBOOK, CARS and QUIT, which asks the engine to close the
+game, `EngineCtx::request_exit`) stand round a drum turning through
 a band in its middle (`wheel::place`: an item `offset` round from the band stands
 `sin(offset·WHEEL_SPREAD_DEG)` down, as big as its cosine, and fades out half way round to the
 next but one, so on a small wheel an item going round the back is never seen to), and it goes
@@ -1286,7 +1302,7 @@ button seen going down) and asks the HUD where each wheel stands (`main_menu_rec
 draws with, so what is hit is what is drawn. A wheel's lettering is white on nothing, a soft dark
 shadow under it (`HUD_BUTTON_SHADOW`, the font's glow twin tinted dark) so it reads over the
 scene; its band has a faint white wash (`HUD_BUTTON_WASH`) and a white outline round it, glowing
-at night. Only each menu's own sign, OFF-RAMP, PAUSED or UNLOCKABLES, is a green sign.
+at night. Only each menu's own sign, OFF-RAMP, PAUSED or CARS, is a green sign.
 
 **Pausing.** While `Playing`, `Escape` or a click on the pause button pauses: `GameState::Paused`,
 in which `update` runs only the pause menu, so nothing else moves. The car goes quiet over
@@ -1311,7 +1327,7 @@ next run does), and the traffic layer comes back up to `TITLE_TRAFFIC_VOLUME`.
 
 ### Unlockables: the showroom
 
-UNLOCKABLES on the main menu is `GameState::Showroom`, with a `Showroom` of `Room::Unlockables`
+CARS on the main menu is `GameState::Showroom`, with a `Showroom` of `Room::Unlockables`
 ([`showroom.rs`](../src/showroom.rs)) beside the `Title`, which stays (its drone keeps swaying, its
 highlight kept). `showroom.rs` is the move's timing, pure functions of how far along it is
 (`along`: seconds from the key, run backwards on the way back): the camera looks up from the
@@ -1346,17 +1362,19 @@ it turns in fills `SHOWROOM_FRAME` of the view's width, so it fits an upright ph
 
 **The signs** fade up as the camera looks down (`Showroom::signs`) while the main menu's fade as it
 looks up (`Showroom::menu`). They stand where the driving HUD's do (`top_rects`, as the run's
-`TopLayout` has them): a green UNLOCKABLES sign where the score's plate stands and as tall, its
+`TopLayout` has them): a green CARS sign where the score's plate stands and as tall, its
 lettering (`HUD_SHOWROOM_PT`) shrunk if need be to stand clear of the U-turn sign; and at the
 foot, where the main menu's wheel stands, a wheel of the player's car's paints (`CAR_PAINTS`: each
 one's name, its bodywork's and its stripes' colours, the best score that unlocks it, the word
 hinting how, and whether it is hidden while it is locked). Each paint on the wheel is a ribbon
 (`paint_wheel`): a rounded bar in its bodywork's colour (`CarPaint::swatch`; the car's own from
 `CAR_OWN_COLOURS`) with one stripe along it in its stripes', edged in white, `HUD_RIBBON_*` its
-proportions. The paint shown (`Showroom::shown`) is the one driven (`CarRunner::driven`), so
-there is nothing to confirm, but for one not unlocked yet (`showroom::unlocked`, against
-`CarRunner::best_ever`), which leaves the paint driven as it was; its hint (`showroom::hint`)
-stands on a yellow sign under the UNLOCKABLES sign, where the spare life's sign stands while
+proportions. The car is drawn in the paint shown (`Showroom::shown`, `CarRunner::paint_drawn`);
+`Space` or a tap on the band (`wheel::step`'s press) picks it as the one driven
+(`CarRunner::driven`) and begins the way back, but for one not unlocked yet
+(`showroom::unlocked`, against `CarRunner::best_ever`), which can't be picked. Going back by
+the U-turn sign or `Escape` leaves the paint driven as it was. A locked paint's hint (`showroom::hint`)
+stands on a yellow sign under the CARS sign, where the spare life's sign stands while
 driving and as tall, the same width whichever it shows. A hidden paint, while it is locked
 (`showroom::hidden`), stands on the wheel as `HIDDEN_PAINT`, with no ribbon and no hint.
 
@@ -1398,12 +1416,12 @@ two layers from silence, up over the fall: the showroom's music (`SHOWROOM_MUSIC
 `SHOWROOM_MUSIC_VOLUME`) and the car idling (the engine's hum at `SHOWROOM_IDLE_RATE`, soft at
 `SHOWROOM_IDLE_VOLUME`); BACK stops both over the rise (`showroom_sound_down`). The loop channel,
 the driving music's, is left alone. When the move is done the `Showroom` goes and the game is
-`Ready` on the title, UNLOCKABLES highlighted.
+`Ready` on the title, CARS highlighted.
 
 
 ### The driver's handbook
 
-DRIVER'S HANDBOOK on the main menu is the same `GameState::Showroom`, its `Showroom` of
+HANDBOOK on the main menu is the same `GameState::Showroom`, its `Showroom` of
 `Room::Handbook`: the same move there and back, the same place (a road of its own, no traffic),
 and the same music; but the car is hidden there throughout (`car_hidden`, so neither drawn nor
 lighting the road at night), and no engine idles under the music (`ShowroomSound::idle` is

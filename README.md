@@ -292,7 +292,7 @@ There are six kinds of car on the road: a hatchback, a saloon, an SUV, a coupé,
 and a police car, which is always a cop (below). The first four come in five colours each, the model's own and four more
 (no yellow or orange, so the taxi and your car stand out), and every car gets one at
 random. Their paint and glass have a clear coat that mirrors the sky, so even a black car
-keeps its shape in a building's shadow.
+keeps its shape in a building's shadow. Your car's body has it too, in every paint.
 
 **Buses and trucks** come too, about one vehicle in seven: a city bus, a school bus, a box
 truck, a truck towing a box trailer, and a semi. They are slower than the rest of the traffic
@@ -326,17 +326,18 @@ A session opens on black. Stick Shift Engine's logo fades up and away, then the 
 own sign fades up: a green guide sign reading OFF-RAMP with an exit arrow. Then the
 black lifts on the freeway seen from a drone hovering beside it, swaying a little,
 looking back down the road through a long lens at the traffic coming up it. The main
-menu comes up at the foot of the screen as a wheel: DRIVE, DRIVER'S HANDBOOK and
-UNLOCKABLES round a drum, the one picked in a band outlined in white, the ones either side
+menu comes up at the foot of the screen as a wheel: DRIVE, HANDBOOK, CARS and
+QUIT round a drum, the one picked in a band outlined in white, the ones either side
 of it above and below, smaller and fainter, white lettering on nothing (a soft shadow
-under it reads over the scene). The wheel goes round: on past UNLOCKABLES is DRIVE again.
-Only the OFF-RAMP sign (and, paused, the PAUSED sign; in the showroom, the UNLOCKABLES
+under it reads over the scene). The wheel goes round: on past QUIT is DRIVE again.
+Only the OFF-RAMP sign (and, paused, the PAUSED sign; in the showroom, the CARS
 sign) is on green. Nothing skips any of it: the menu takes its keys once it is up, about
 six seconds in. `Up` and `Down` turn the wheel an item at a time (DRIVE is in the band to
 begin with), easing round; the mouse drags it round, pulled up or down, and lets it
 settle on the nearest; a tap on the item above or below turns that one into the band; and
-`Space`, or a tap on the band, presses what is in it. DRIVER'S HANDBOOK goes to [the
-driver's handbook](#the-drivers-handbook); UNLOCKABLES goes to [the showroom](#unlockables).
+`Space`, or a tap on the band, presses what is in it. HANDBOOK goes to [the
+driver's handbook](#the-drivers-handbook); CARS goes to [the showroom](#cars); QUIT closes
+the game.
 
 Your car waits out of sight, far back down the road, and its lane stays open: the
 traffic keeps to its lanes on the title, and keeps coming however long you watch. Press
@@ -345,9 +346,9 @@ braking down to the run's speed, while the drone swings round behind it and its 
 widens: it becomes the chase camera. One second after the key the car is yours, and the
 score fades up. (How it all sounds is [below](#the-hud).) A replay after a crash starts straight away, as it always has.
 
-### Unlockables
+### Cars
 
-UNLOCKABLES on the main menu goes to the showroom of the cars to drive. The camera looks
+CARS on the main menu goes to the showroom of the cars to drive. The camera looks
 up from the drone's view into the sky and rises into it, and the freeway's sound fades
 away under it. Up there, out of its sight, the world moves on to a level stretch of
 three-lane road further along, picked at random each time (each lane its own, no
@@ -360,24 +361,31 @@ chords, played as arcade smooth jazz (a square-wave lead softened into a soprano
 electric piano, a sliding bass, a soft drum machine, vibraphone fills). Under it, softly,
 your car's engine idles. Both fade away as the camera rises on the way back.
 
-In the top-left corner, where the score stands while driving, a green UNLOCKABLES sign, and
+In the top-left corner, where the score stands while driving, a green CARS sign, and
 at the foot, where the main menu's wheel stands, a wheel of your car's paints, turned as the
 main menu's is: each a ribbon in its bodywork's colour with one stripe along it in its
-stripes'. The paint shown is the paint you drive; there is nothing to confirm. Your car
-starts in its own, yellow with a black stripe; your best score of any run unlocks the rest:
+stripes'. Turning it shows your car in each paint; `Space`, or a tap on the band, picks
+the paint in it and goes back to the main menu, and from then on you drive it. Going back
+with the U-turn sign or `Escape` picks nothing: you drive what you drove before. A locked
+paint can't be picked. Your car starts in its own, yellow with a black stripe; your best
+score of any run unlocks the rest:
 
 | Paint | Unlocked by a best of | Its hint |
 | --- | --- | --- |
 | Yellow, a black stripe | (to begin with) | |
-| White, a black stripe | 20,000 | 20K |
-| Blue, a white stripe | 40,000 | 40K |
-| Red, a white stripe | 60,000 | 60K |
-| Green, a white stripe | 80,000 | 80K |
+| White, a black stripe | 10,000 | 10K |
+| Blue, a white stripe | 20,000 | 20K |
+| Red, a white stripe | 40,000 | 40K |
+| Green, a white stripe | 70,000 | 70K |
 | `...` | 100,000 | |
+
+The run that unlocks a paint says so as it ends: under the game-over board, a blue NEW
+COLOR UNLOCKED banner with the ribbon of each paint it unlocked (NEW COLORS, for more than
+one). Pick it in CARS to drive it.
 
 A paint not unlocked yet stands in the car's place blacked out, a flat black silhouette
 turning on the road, and the word hinting how to unlock it on a yellow sign under the
-UNLOCKABLES sign, where the spare life's sign stands while driving; the car you drive stays
+CARS sign, where the spare life's sign stands while driving; the car you drive stays
 as it was. The last is hidden: no ribbon but `...` on the wheel, and no hint, until it is
 unlocked. It is the rival's, black with a yellow stripe. Your best and the paint
 you drive are kept from one launch to the next, in `~/Library/Application
@@ -385,14 +393,14 @@ Support/Offramp/save.txt` (`--best SCORE` previews the paints as if SCORE were y
 and keeps nothing). In the top-right corner, where the pause button stands while driving, a white U-turn
 sign: click it, or press `Escape`, and the same move plays the other way, up into the
 sky and down to the main menu on a freeway further on with its traffic and its sound
-back, UNLOCKABLES still highlighted.
+back, CARS still highlighted.
 
 ### The driver's handbook
 
-DRIVER'S HANDBOOK on the main menu goes where UNLOCKABLES does, the same way: up into the
+HANDBOOK on the main menu goes where CARS does, the same way: up into the
 sky, down to a level road of its own with no traffic on it, and the showroom's jazz coming
 in; but no car stands on the road there, and no engine idles under the music. In the top-left
-corner a green DRIVER'S HANDBOOK sign stands where the score does while driving, and
+corner a green HANDBOOK sign stands where the score does while driving, and
 under it a page of the game's rules, set as a state's driver handbook is: on paper, its
 section's number and title in a green band across its top, then its rules, each numbered
 (1.1, 1.2...), headed in green capitals, a few plain sentences, and beside most the road
@@ -433,7 +441,8 @@ once you have lost them. While the rival chases you, a ROAD RAGE
 plaque stands there instead: the same plaque turned inside out, black with a yellow
 border and yellow lettering, like the rival's car. After a crash, a yellow GAME OVER plaque
 hangs over a green board listing the score and the session best, with a yellow NEW BEST
-strip when the run beat an earlier one, and under it a wheel of RESTART (in its band) and
+strip when the run beat an earlier one, a blue NEW COLOR UNLOCKED banner under it when the
+run unlocked a paint for your car ([Cars](#cars)), and under them a wheel of RESTART (in its band) and
 QUIT, worked like the pause menu's: RESTART begins another run, QUIT goes back to the main
 menu. At night the green signs' borders and lettering
 glow, as real signs do in headlights.
@@ -718,8 +727,8 @@ the same family as the walls and the exit signs:
   lorry, a solar array, or now and then a wind turbine. What is too deep for the strip
   before the factories stands out along the district's ends, where there are none.
 - **Walls.** On the ground, the road is walled off from the city: by the suburbs' houses
-  with brick (mostly a plain wall, now and then a taller one or a broken one), all along the
-  industrial district with iron (a fence on concrete posts, or grates), and downtown, in the
+  with yard fences in the suburbs' own terracotta (a fence on pillars, or a low one you
+  see the yards over), all along the industrial district with iron (a fence on concrete posts, or grates), and downtown, in the
   city and wherever nothing stands with the grey wall.
 - **Overpasses.** On the freeway you look down from the deck over the rooftops, the
   suburbs' lawns and the factories' yards; on the ground the walls stand between the road
@@ -766,10 +775,10 @@ One line per module in [`src/`](src), and what it owns:
 | [`wheel.rs`](src/wheel.rs) | A menu as a wheel (the main menu, the showroom's paints): its items round a drum turning through a band, the ones either side smaller and fainter, going round past the last to the first; turned an item at a time by the keys, dragged round by the mouse and settling on the nearest, a tap on an item above or below turning it into the band and one on the band pressing it; easing from item to item. Pure; `hud.rs` draws it, `game.rs` feeds it the input. |
 | [`handbook.rs`](src/handbook.rs) | The driver's handbook's words: three sections, each a page, its numbered rules and the road sign pictured beside each. Pure; `hud.rs` sets them on the page. |
 | [`pager.rs`](src/pager.rs) | Pages side by side, one shown at a time (the handbook's): turned a page at a time by the keys, swiped across by the mouse and settling on the nearest or, swiped far enough, the next; stopping at the first and the last, giving a little past them; easing from page to page. Pure; `hud.rs` draws it, `game.rs` feeds it the input. |
-| [`showroom.rs`](src/showroom.rs) | UNLOCKABLES' showroom (and the driver's handbook's, the same place, its `Room`): the move there and back (looking up from the drone, rising into the sky, the world moving on at the top, coming down still looking up and looking down at the car; the turn between the two ways it looks, made up in the sky), how opaque the main menu and the showroom's signs are, and how the car floats and turns; which paints a best score unlocks, their names and hints. Pure; `game.rs` moves the world and points the camera, `hud.rs` draws the signs. |
+| [`showroom.rs`](src/showroom.rs) | CARS' showroom (and the driver's handbook's, the same place, its `Room`): the move there and back (looking up from the drone, rising into the sky, the world moving on at the top, coming down still looking up and looking down at the car; the turn between the two ways it looks, made up in the sky), how opaque the main menu and the showroom's signs are, and how the car floats and turns; which paints a best score unlocks, their names and hints. Pure; `game.rs` moves the world and points the camera, `hud.rs` draws the signs. |
 | [`save.rs`](src/save.rs) | The save: the best score of any run and the paint driven, kept from one launch to the next in a small text file in the user's application support folder; a missing or unreadable one is a fresh save. |
-| [`menu.rs`](src/menu.rs) | The menus' choices (the main menu's DRIVE, DRIVER'S HANDBOOK and UNLOCKABLES, the pause menu's RESUME and QUIT, the game-over screen's RESTART and QUIT), each menu a wheel of them (`wheel.rs`), and the mouse as a step sees it. Pure; `game.rs` reads the input and does what was pressed, `hud.rs` draws them. |
-| [`hud.rs`](src/hud.rs) | The on-screen HUD, laid out as freeway signs: loads the SDF font atlas and the engine's logo and draws the title (the engine's logo, the game's sign and the main menu's buttons, each fading as the title has it), the main menu's and the showroom's wheels, the showroom's signs (UNLOCKABLES, the hint to a locked paint and the U-turn sign), the pause button and the pause menu, the score plate and the spare life's and "×2" signs beside it, the POLICE PURSUIT and ROAD RAGE signs, the game-over plaque and board, their night glow, and the screen washes through the engine's 2D overlay seam. Allocation-free, letter-spaced text via `StackStr` + `FontAtlas::layout`. |
+| [`menu.rs`](src/menu.rs) | The menus' choices (the main menu's DRIVE, HANDBOOK, CARS and QUIT, the pause menu's RESUME and QUIT, the game-over screen's RESTART and QUIT), each menu a wheel of them (`wheel.rs`), and the mouse as a step sees it. Pure; `game.rs` reads the input and does what was pressed, `hud.rs` draws them. |
+| [`hud.rs`](src/hud.rs) | The on-screen HUD, laid out as freeway signs: loads the SDF font atlas and the engine's logo and draws the title (the engine's logo, the game's sign and the main menu's buttons, each fading as the title has it), the main menu's and the showroom's wheels, the showroom's signs (CARS, the hint to a locked paint and the U-turn sign), the pause button and the pause menu, the score plate and the spare life's and "×2" signs beside it, the POLICE PURSUIT and ROAD RAGE signs, the game-over plaque and board, their night glow, and the screen washes through the engine's 2D overlay seam. Allocation-free, letter-spaced text via `StackStr` + `FontAtlas::layout`. |
 | [`signs.rs`](src/signs.rs) | The sign kit the HUD is built from: rounded plates (nine-sliced), key-cap outlines, arrows, the multiplication sign, the spare life's cross, and the pictures (a warning diamond, a stop sign's octagon and more) as signed-distance fields generated at startup, and the glow atlas for their night glow. |
 
 ## Asset bakers (`examples/`)
@@ -822,14 +831,15 @@ font's full licence text is committed alongside it as `assets/font-OFL.txt`.
 
 | Asset | Source | Licence |
 | --- | --- | --- |
-| `sports_car.glb` (player, the muscle car, and recoloured, the rival), `car.glb`, `car2.glb`, `police_car.glb`, `suv.glb`, `sports_car2.glb`, `taxi.glb` (traffic) | **Quaternius** car models ([Realistic Car Pack](https://quaternius.itch.io/lowpoly-cars)) | CC0 1.0 — public domain, no attribution required |
+| `sports_car.glb` (player, the muscle car, and recoloured, the rival), `car.glb`, `car2.glb`, `police_car.glb`, `suv.glb`, `sports_car2.glb`, `taxi.glb` (traffic) | **Quaternius** car models ([Realistic Car Pack](https://quaternius.itch.io/lowpoly-cars)); in `sports_car.glb`, the body given its own copy of the colour atlas's material, so it alone is clear-coated | CC0 1.0 — public domain, no attribution required |
 | `long/box_truck.glb`, `long/truck_trailer.glb`, `long/semi.glb`, `long/school_bus.glb`, `long/bus.glb` (the trucks and buses) | **Quaternius** Truck ([Poly Pizza](https://poly.pizza/m/cXw6oiFtZ8)): the box truck as it is; as the tractor of a box trailer on a drawbar, and (its cab) of a semi-trailer, both trailers built for the game in its colours; and built into the two buses, in the colours of the buses of his LowPoly Public Transport ([OpenGameArt](https://opengameart.org/content/lowpoly-public-transport)): its cab and its box drawn out long (the school bus), and its box alone drawn out long with a flat front (the city bus) | CC0 1.0 — public domain, no attribution required |
 | `ambulance.glb` (the ambulances that carry spare lives) | **Quaternius** LowPoly Public Transport's Ambulance ([OpenGameArt](https://opengameart.org/content/lowpoly-public-transport)), converted from its OBJ to glTF, its colours given and its lamps named for the game's glowing materials | CC0 1.0 — public domain, no attribution required |
 | `city/commercial/*.glb` (downtown and the city: `building-a`–`n`, `building-skyscraper-a`–`e`, and the colour maps `colormap`, `colourway-a` and `-b`) | **Kenney** City Kit (Commercial) 2.1 ([kenney.nl](https://kenney.nl/assets/city-kit-commercial)), its colour maps on quads, each model with a 1-pixel placeholder in their place | CC0 1.0 — public domain, no attribution required |
 | `city/suburban/*.glb` (the suburbs: `building-type-a`–`u`, and the colour maps `colormap`, `colourway-a`–`c`) | **Kenney** City Kit (Suburban) 2.0 ([kenney.nl](https://kenney.nl/assets/city-kit-suburban)), the same | CC0 1.0 — public domain, no attribution required |
 | `city/industrial/*.glb` (the industrial district: `building-a`–`t`, `chimney-large`, `chimney-medium`, `detail-tank`, `detail-tank-large`, `water-tower`, `shipping-container-a`–`c`, and in its field `solar-panel-landscape-group` and `windmill`, and the colour maps `colormap`, `colourway-a`–`c`) | **Kenney** City Kit (Industrial) 2.0 ([kenney.nl](https://kenney.nl/assets/city-kit-industrial)), the same | CC0 1.0 — public domain, no attribution required |
 | `wall.glb` (the grey wall along the road on the ground: downtown, in the city, and where nothing stands) | **Kenney** City Kit (Suburban) 2.0, its `fence` model, with its colour map turned grey and embedded ([kenney.nl](https://kenney.nl/assets/city-kit-suburban)) | CC0 1.0 — public domain, no attribution required |
-| `walls/brick-a.glb`, `brick-b.glb`, `brick-broken.glb` (the brick walls by the suburbs), `walls/fence.glb`, `grate.glb` (the iron walls by the factories) | **Kenney** Retro Urban Kit 2.0 ([kenney.nl](https://www.kenney.nl)): its `wall-type-a`, `wall-type-b`, `wall-broken-type-a` (their brick texture at half its size, repeated twice along and twice up each piece), `wall-fence`, and two of its `wall-c-flat` side by side, their textures embedded and their see-through bars made iron bars | CC0 1.0 — public domain, no attribution required |
+| `walls/yard.glb`, `yard-low.glb` (the yard fences by the suburbs) | **Kenney** City Kit (Suburban) 2.0 ([kenney.nl](https://kenney.nl/assets/city-kit-suburban)): its `fence`, and one of the two runs of its `fence-low`, turned to run along the road, in the kit's own colours, their colour map embedded | CC0 1.0 — public domain, no attribution required |
+| `walls/fence.glb`, `grate.glb` (the iron walls by the factories) | **Kenney** Retro Urban Kit 2.0 ([kenney.nl](https://www.kenney.nl)): its `wall-fence`, and two of its `wall-c-flat` side by side, their textures embedded and their see-through bars made iron bars | CC0 1.0 — public domain, no attribution required |
 | `city/retro/*.glb` (what lies about in the factories' field: `truck-grey`, `pallet`, `planks`, `detail-bricks-type-a`, `detail-block`, `detail-beam`, `detail-dumpster-closed`, `detail-barrier-strong-type-a`) | **Kenney** Retro Urban Kit 2.0 ([kenney.nl](https://www.kenney.nl)), their textures embedded | CC0 1.0 — public domain, no attribution required |
 | `sign_highway.glb` (the exit signs over the road) | **Kenney** City Kit (Roads) 2.2, its `sign-highway` model, its left panel taken off and its colour map embedded ([kenney.nl](https://kenney.nl/assets/city-kit-roads)) | CC0 1.0 — public domain, no attribution required |
 | `city/trees/*.glb` (the suburbs' street trees: `tree_default`, `tree_small`, `tree_simple`) | **Kenney** Nature Kit 2.1 ([kenney.nl](https://kenney.nl/assets/nature-kit)), their bark recoloured in the files to the woods' brown, their leaves painted in code in the fall's colours | CC0 1.0 — public domain, no attribution required |

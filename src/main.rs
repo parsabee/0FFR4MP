@@ -169,7 +169,7 @@
 //!   frame, the guardrails, and the footprints the crash test compares.
 //! - [`title`] — the title a session opens on: the engine's logo, the game's
 //!   sign, the freeway from a drone beside it, and the car driving in.
-//! - [`showroom`] — UNLOCKABLES: the camera up into the sky from the drone,
+//! - [`showroom`] — CARS: the camera up into the sky from the drone,
 //!   down to the car turning on a road of its own with no traffic, and back.
 //! - [`wheel`] — a menu as a wheel: its items round a drum turning through a
 //!   band, turned by the keys and dragged by the mouse (the main menu, and the
