@@ -518,9 +518,10 @@ pub(crate) struct TerrainChunk {
     pub(crate) anchor: DVec2,
 }
 
-/// How far behind the player the road is kept, along it: past everything
-/// that still asks where the road was there (a traffic car not yet despawned,
-/// the terrain behind the camera).
+/// How far behind the player the road is kept, along it, at the least: past
+/// everything that still asks where the road was there (a traffic car not
+/// yet despawned, the terrain behind the camera). Further while the stream
+/// keeps more ([`CarRunner::prepare_road`]).
 const ROAD_KEPT_BEHIND: f64 = 240.0;
 
 /// The room a bump leaves between the cars, in world units: more than traffic
@@ -3311,7 +3312,10 @@ impl CarRunner {
     /// far back as its view reaches: the stream's reach, the distance fog.
     fn lag_of_camera(&self, ctx: &EngineCtx) -> f64 {
         let camera = ctx.camera();
+        // Where it is along the road held: off either end of it, the search
+        // for its place runs on along the end's heading, without end.
         let (s, _) = self.road.locate(self.road.plane(camera.position()), self.s);
+        let s = s.clamp(self.road.start(), self.road.end());
         let look = camera.target() - camera.position();
         let on = Road::forward(self.road.heading(s));
         let back = if look.dot(on) >= 0.0 {
@@ -4090,8 +4094,19 @@ impl CarRunner {
             .max(terrain);
         self.road
             .extend_to(self.s + reach, ramp_progress(self.session_time));
-        self.road
-            .trim_before(self.s - ROAD_KEPT_BEHIND - self.camera_lag);
+        // Kept behind: past the camera, wherever a crash has left it; and
+        // past everything the stream keeps, which may still ask where the
+        // road is there. The stream lets a thing go once it is
+        // `despawn_behind` behind the car along the axis it streams on, and
+        // where the road heads as far off that axis as it ever does, that is
+        // `1 / cos(CURVE_HEADING_LIMIT_DEG)` (twice) as far along the road.
+        let streamed = f64::from(streaming.despawn_behind)
+            / f64::from(config::CURVE_HEADING_LIMIT_DEG)
+                .to_radians()
+                .cos()
+            + interval;
+        let behind = (ROAD_KEPT_BEHIND + self.camera_lag).max(streamed);
+        self.road.trim_before(self.s - behind);
 
         // The lots of every slot the stream can reach this step.
         let focus = self.road.plane(self.player_position()).y;
@@ -8256,8 +8271,17 @@ mod tests {
 
         // The sports car's headlamp material also covers its reverse lights at the
         // back, which would read as white tail lights from the chase camera, so
-        // that part stays unlit; its front lamps still place its headlight beams.
-        assert_eq!(game.player_car.parts_glowing_as(Glow::Headlamp).count(), 0);
+        // those stay unlit; its two front lamps glow, one at each front corner.
+        let lit: Vec<Option<Side>> = game
+            .player_car
+            .parts_glowing_as(Glow::Headlamp)
+            .map(|part| part.corner)
+            .collect();
+        assert_eq!(
+            lit,
+            [Some(Side::Left), Some(Side::Right)],
+            "its front lamps"
+        );
         for (name, car) in config::TRAFFIC_CAR_ASSETS.iter().zip(&game.traffic_cars) {
             assert!(
                 car.parts_glowing_as(Glow::Headlamp).count() > 0,
@@ -14016,6 +14040,7 @@ mod tests {
             h.input_mut().release_key(Key::Up);
             assert_eq!(game.state, GameState::Crashing, "{what}");
             let (mut most, mut kept, mut gap) = (0.0f64, 0, 0.0f32);
+            let mut start = game.road.start();
             while game.state == GameState::Crashing {
                 // What stands in the camera's view (buildings, walls, the
                 // road's pieces and the street lights)...
@@ -14054,11 +14079,28 @@ mod tests {
                     for e in seen {
                         assert!(h.world().contains(e), "{what}: {e:?} went in view");
                     }
-                    assert!(
-                        h.scene().config().despawn_behind
-                            >= config::DESPAWN_BEHIND + game.camera_lag as f32
-                    );
+                    let despawn = h.scene().config().despawn_behind;
+                    assert!(despawn >= config::DESPAWN_BEHIND + game.camera_lag as f32);
+                    // And the road kept past all the stream keeps, wherever
+                    // the road heads: cut, so far back along it that a car
+                    // kept there can still ask where the road is...
+                    let reach = f64::from(despawn)
+                        / f64::from(config::CURVE_HEADING_LIMIT_DEG)
+                            .to_radians()
+                            .cos();
+                    if game.road.start() > start {
+                        assert!(
+                            game.s - game.road.start() >= reach,
+                            "{what}: the road cut {:.0} back, the stream reaching {reach:.0}",
+                            game.s - game.road.start()
+                        );
+                    }
+                    // ...and every car still about on it.
+                    for (_, driver) in h.world().query::<&Driver>().iter() {
+                        assert!(driver.s >= game.road.start(), "{what}: a car off the road");
+                    }
                 }
+                start = game.road.start();
             }
             assert!(gap > 40.0, "{what}: far from the camera, {gap:.0}");
             assert!(most > 20.0, "{what}: kept further back, {most:.0}");
