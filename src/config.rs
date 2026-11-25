@@ -2149,68 +2149,77 @@ pub(crate) struct CarPaint {
     pub(crate) name: &'static str,
     /// Its bodywork's colour and its stripes', sRGB; `None` for the car's own.
     pub(crate) colours: Option<([u8; 3], [u8; 3])>,
-    /// The best score that unlocks it, in a run of any session.
+    /// The best score that unlocks it, in a run of any session, unless
+    /// `--unlock-at` says otherwise ([`crate::showroom::Unlocks`]).
     pub(crate) unlock_at: u64,
-    /// While it is locked, the word hinting how to unlock it (none for a
-    /// hidden one).
-    pub(crate) hint: &'static str,
     /// Whether, while it is locked, it is hidden: its ribbon not shown, but
-    /// [`HIDDEN_PAINT`] in its place, and no hint.
+    /// [`HIDDEN_PAINT`] in its place, and no hint of the score it takes
+    /// ([`crate::showroom::Unlocks::hint`]).
     pub(crate) hidden: bool,
 }
 
 /// The paints the player's car comes in, in order round the showroom's
-/// wheel: its own, yellow with black stripes, to begin with; then one
-/// unlocked at each of 10,000, 20,000, 40,000 and 70,000 of the best score,
-/// further apart as they go; and last, hidden, with no hint, the rival's
-/// ([`RIVAL_SWAP_CELLS`]), at 100,000.
+/// wheel: its own, yellow with black stripes, and white with black, to begin
+/// with; then one unlocked at each of 15,000, 20,000 and 30,000 of the best
+/// score; and last, hidden, with no hint, the rival's
+/// ([`RIVAL_SWAP_CELLS`]), at 50,000.
 pub(crate) const CAR_PAINTS: [CarPaint; 6] = [
     CarPaint {
         name: "YELLOW/BLACK",
         colours: None,
         unlock_at: 0,
-        hint: "",
         hidden: false,
     },
     CarPaint {
         name: "WHITE/BLACK",
         colours: Some(([232, 232, 226], [31, 31, 31])),
-        unlock_at: 10_000,
-        hint: "10K",
+        unlock_at: 0,
         hidden: false,
     },
     CarPaint {
         name: "BLUE/WHITE",
         colours: Some(([30, 84, 192], [236, 236, 230])),
-        unlock_at: 20_000,
-        hint: "20K",
+        unlock_at: 15_000,
         hidden: false,
     },
     CarPaint {
         name: "RED/WHITE",
         colours: Some(([196, 32, 34], [236, 236, 230])),
-        unlock_at: 40_000,
-        hint: "40K",
+        unlock_at: 20_000,
         hidden: false,
     },
     CarPaint {
         name: "GREEN/WHITE",
         colours: Some(([30, 138, 64], [236, 236, 230])),
-        unlock_at: 70_000,
-        hint: "70K",
+        unlock_at: 30_000,
         hidden: false,
     },
     CarPaint {
         name: "RIVAL",
         colours: Some(([31, 31, 31], [218, 167, 0])),
-        unlock_at: 100_000,
-        hint: "",
+        unlock_at: 50_000,
         hidden: true,
     },
 ];
 /// The player's car's own paint, as its atlas has it: its bodywork's yellow
 /// and its stripes' black (what its ribbon on the showroom's wheel shows).
 pub(crate) const CAR_OWN_COLOURS: ([u8; 3], [u8; 3]) = ([218, 167, 0], [31, 31, 31]);
+/// The rival's paint, by its row of [`CAR_PAINTS`]: the player's own turned
+/// inside out, black with a yellow stripe. Driven by the player, it turns the
+/// rival the player's own way out, yellow with black stripes
+/// ([`crate::game::CarRunner::rival_turned`]).
+pub(crate) const RIVAL_PAINT: usize = CAR_PAINTS.len() - 1;
+const _: () = {
+    let (own, rival) = (CAR_OWN_COLOURS, CAR_PAINTS[RIVAL_PAINT].colours);
+    let Some((body, stripe)) = rival else {
+        panic!("the rival's paint has colours");
+    };
+    let mut i = 0;
+    while i < 3 {
+        assert!(body[i] == own.1[i] && stripe[i] == own.0[i]);
+        i += 1;
+    }
+};
 
 impl CarPaint {
     /// Its bodywork's colour and its stripes', sRGB.
@@ -2820,7 +2829,7 @@ pub(crate) const RIVAL_CRASH_POINTS: f32 = 300.0;
 
 /// Seconds the rival waits on the player's tail, at least, before it comes
 /// past for a brake check: at the start of a chase, and after dropping back.
-pub(crate) const RIVAL_WAIT_SECONDS: f32 = 2.0;
+pub(crate) const RIVAL_WAIT_SECONDS: f32 = 1.0;
 
 /// How far ahead of the player the rival cuts in, bumper to bumper, in
 /// seconds of their speed: so at any speed a player who reacts in time can
@@ -2833,7 +2842,7 @@ pub(crate) const RIVAL_GAP_MIN: f32 = 2.5;
 
 /// How far past where it cuts in the lane it comes past in, and the player's
 /// lane, must be clear of traffic for it to come past, in world units.
-pub(crate) const RIVAL_OPENING_AHEAD: f32 = 10.0;
+pub(crate) const RIVAL_OPENING_AHEAD: f32 = 5.0;
 
 /// The rival only begins to come past while the player keeps to its line:
 /// moving across the road slower than this, in world units a second.
@@ -2842,7 +2851,7 @@ pub(crate) const RIVAL_STEADY: f32 = 1.0;
 /// About how long the rival takes to come past the player, in seconds: the
 /// traffic must stay out of its way for this long, as the player comes up on
 /// it, for it to begin.
-pub(crate) const RIVAL_PASS_SECONDS: f32 = 2.5;
+pub(crate) const RIVAL_PASS_SECONDS: f32 = 1.6;
 
 /// Within this across the road of the player's line, and of its place along
 /// the road ahead of it ([`RIVAL_HEADWAY`]), the rival in front of the player
@@ -2855,7 +2864,7 @@ pub(crate) const RIVAL_SETTLE_SECONDS: f32 = 0.5;
 
 /// ...and after a brake check, long enough for the player's brakes to have
 /// come back ([`BRAKE_UP_SECONDS`]), so a tap still clears the next.
-pub(crate) const RIVAL_AGAIN_SECONDS: f32 = 2.0;
+pub(crate) const RIVAL_AGAIN_SECONDS: f32 = 1.25;
 
 /// In a brake check the rival slows to this share of the speed it was
 /// doing...
@@ -2869,6 +2878,42 @@ pub(crate) const RIVAL_BRAKE_HOLD: f32 = 0.5;
 
 /// ...and lets off over this many, back up to the speed it was doing.
 pub(crate) const RIVAL_BRAKE_UP: f32 = 0.5;
+
+/// How quickly the chasing rival closes on where it means to be, in radians a
+/// second, along the road and across it: quicker than a cop
+/// ([`COP_RESPONSE`]), a sports car driven hard.
+pub(crate) const RIVAL_RESPONSE: (f32, f32) = (4.0, 5.5);
+
+/// The hardest the chasing rival speeds up or slows down against the player,
+/// in world units a second squared, but for the traffic
+/// ([`RIVAL_TRAFFIC_BRAKE`]).
+pub(crate) const RIVAL_ACCEL: f32 = 24.0;
+
+/// The fastest the chasing rival closes on the player, or drops back, against
+/// the player's speed, in world units a second: faster than a cop
+/// ([`COP_CLOSING_SPEED`]).
+pub(crate) const RIVAL_CLOSING_SPEED: f32 = 30.0;
+
+/// The fastest the chasing rival moves across the road, in world units a
+/// second: a lane in under half a second.
+pub(crate) const RIVAL_SIDE_SPEED: f32 = 8.0;
+
+/// The hardest the chasing rival brakes for a car in its way, in world units
+/// a second squared: it never drives into one it can see, nor moves over
+/// into a line it could not stop short of one in
+/// ([`crate::rival::keep`]).
+pub(crate) const RIVAL_TRAFFIC_BRAKE: f32 = 10.0;
+
+/// How far ahead the chasing rival looks for traffic in its line, in seconds
+/// until it would come up on it: in front of the player, it takes a line
+/// clear for this long ([`crate::rival::clear_line`]).
+pub(crate) const RIVAL_LOOK_SECONDS: f32 = 1.5;
+
+/// How far ahead the chasing rival looks for the road's rails coming in, in
+/// seconds of its speed: it keeps between the nearer of them there and where
+/// it is, so it is out of a lane that ends (an exit's, at its gore) by the
+/// time it ends, and never runs on past it onto the ramp.
+pub(crate) const RIVAL_RAILS_LOOK: f32 = 1.2;
 
 /// How loud the rival's horn is as it stands on its brakes in front of the
 /// player.

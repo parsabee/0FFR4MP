@@ -235,31 +235,78 @@ impl Showroom {
     }
 }
 
-/// Whether the paint `paint` (its row of [`CAR_PAINTS`]) is unlocked by a
-/// best score of `best`.
-pub(crate) fn unlocked(paint: usize, best: u64) -> bool {
-    CAR_PAINTS
-        .get(paint)
-        .is_some_and(|paint| best >= paint.unlock_at)
+/// How many paints the car comes in ([`CAR_PAINTS`]).
+pub(crate) const PAINTS: usize = CAR_PAINTS.len();
+
+/// How the car's paints unlock this launch: each at the best score
+/// [`CAR_PAINTS`] gives it, unless `--unlock-at` gives it another, and any
+/// `--unlock` names unlocked whatever the best.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Unlocks {
+    /// The best score that unlocks each paint, by its row of [`CAR_PAINTS`].
+    pub(crate) at: [u64; PAINTS],
+    /// Whether each is unlocked whatever the best.
+    pub(crate) given: [bool; PAINTS],
 }
 
-/// Whether the paint `paint` is hidden, with a best score of `best`: a
-/// hidden one, still locked, stands on the wheel as
-/// [`HIDDEN_PAINT`](crate::config::HIDDEN_PAINT), not as
-/// its ribbon.
-pub(crate) fn hidden(paint: usize, best: u64) -> bool {
-    CAR_PAINTS
-        .get(paint)
-        .is_some_and(|row| row.hidden && !unlocked(paint, best))
+impl Default for Unlocks {
+    fn default() -> Self {
+        Self {
+            at: CAR_PAINTS.map(|paint| paint.unlock_at),
+            given: [false; PAINTS],
+        }
+    }
 }
 
-/// While the paint `paint` is locked, with a best score of `best`, the word
-/// hinting how to unlock it: none for a hidden one.
-pub(crate) fn hint(paint: usize, best: u64) -> Option<&'static str> {
-    CAR_PAINTS
-        .get(paint)
-        .filter(|row| !row.hidden && !unlocked(paint, best))
-        .map(|row| row.hint)
+impl Unlocks {
+    /// Whether the paint `paint` (its row of [`CAR_PAINTS`]) is unlocked with
+    /// a best score of `best`.
+    pub(crate) fn unlocked(&self, paint: usize, best: u64) -> bool {
+        paint < PAINTS && (self.given[paint] || best >= self.at[paint])
+    }
+
+    /// Whether the paint `paint` is hidden, with a best score of `best`: a
+    /// hidden one, still locked, stands on the wheel as
+    /// [`HIDDEN_PAINT`](crate::config::HIDDEN_PAINT), not as its ribbon.
+    pub(crate) fn hidden(&self, paint: usize, best: u64) -> bool {
+        CAR_PAINTS
+            .get(paint)
+            .is_some_and(|row| row.hidden && !self.unlocked(paint, best))
+    }
+
+    /// While the paint `paint` is locked, with a best score of `best`, the
+    /// word hinting how to unlock it: the score it takes ([`score_word`]).
+    /// None for a hidden one.
+    pub(crate) fn hint(&self, paint: usize, best: u64) -> Option<String> {
+        CAR_PAINTS
+            .get(paint)
+            .filter(|row| !row.hidden && !self.unlocked(paint, best))
+            .map(|_| score_word(self.at[paint]))
+    }
+
+    /// Every hint the paints can show this launch, whatever the best.
+    pub(crate) fn hints(&self) -> impl Iterator<Item = String> + '_ {
+        (0..PAINTS)
+            .filter(|&paint| !CAR_PAINTS[paint].hidden && !self.given[paint] && self.at[paint] > 0)
+            .map(|paint| score_word(self.at[paint]))
+    }
+}
+
+/// A score as a locked paint's hint has it: in thousands (`10K`, `2.5K`),
+/// millions (`1.2M`) or billions, to a tenth, rounded up so it never asks
+/// for less than it takes; or as it is, under a thousand.
+pub(crate) fn score_word(score: u64) -> String {
+    for (unit, letter) in [(1_000_000_000, 'B'), (1_000_000, 'M'), (1_000, 'K')] {
+        if score >= unit {
+            let tenths = score.div_ceil(unit / 10);
+            return if tenths.is_multiple_of(10) {
+                format!("{}{letter}", tenths / 10)
+            } else {
+                format!("{}.{}{letter}", tenths / 10, tenths % 10)
+            };
+        }
+    }
+    score.to_string()
 }
 
 #[cfg(test)]
@@ -379,8 +426,8 @@ mod tests {
 
     #[test]
     fn each_paint_unlocks_at_its_best_score_and_the_last_is_the_rivals_hidden_till_then() {
-        // Its own to begin with; then one at each of 10,000, 20,000, 40,000
-        // and 70,000, further apart as they go.
+        // Its own and white to begin with; then one at each of 15,000,
+        // 20,000 and 30,000.
         let names: Vec<&str> = CAR_PAINTS.iter().map(|p| p.name).collect();
         assert_eq!(
             names,
@@ -393,32 +440,80 @@ mod tests {
                 "RIVAL"
             ]
         );
-        let at: Vec<u64> = CAR_PAINTS.iter().map(|p| p.unlock_at).collect();
-        assert_eq!(at, [0, 10_000, 20_000, 40_000, 70_000, 100_000]);
+        let unlocks = Unlocks::default();
+        assert_eq!(unlocks.at, [0, 0, 15_000, 20_000, 30_000, 50_000]);
         for (paint, row) in CAR_PAINTS.iter().enumerate() {
-            assert!(unlocked(paint, row.unlock_at), "{}", row.name);
+            assert!(unlocks.unlocked(paint, row.unlock_at), "{}", row.name);
             if row.unlock_at > 0 {
-                assert!(!unlocked(paint, row.unlock_at - 1), "{}", row.name);
+                assert!(!unlocks.unlocked(paint, row.unlock_at - 1), "{}", row.name);
                 // While locked, a hint of one word; but the hidden one, none.
-                match hint(paint, row.unlock_at - 1) {
+                match unlocks.hint(paint, row.unlock_at - 1) {
                     Some(word) => assert!(!word.is_empty() && !word.contains(' '), "{word:?}"),
                     None => assert!(row.hidden, "{}", row.name),
                 }
             }
-            assert_eq!(hint(paint, row.unlock_at), None);
+            assert_eq!(unlocks.hint(paint, row.unlock_at), None);
         }
-        assert!(unlocked(0, 0) && !unlocked(1, 9_999) && unlocked(1, 10_000));
-        assert_eq!(hint(1, 0), Some("10K"));
+        assert!(unlocks.unlocked(0, 0) && unlocks.unlocked(1, 0));
+        assert!(!unlocks.unlocked(2, 14_999) && unlocks.unlocked(2, 15_000));
+        let hints: Vec<Option<String>> = (0..PAINTS).map(|p| unlocks.hint(p, 0)).collect();
+        assert_eq!(
+            hints,
+            [None, None, Some("15K"), Some("20K"), Some("30K"), None].map(|h| h.map(String::from))
+        );
         // The last, the rival's (black, a yellow stripe), hidden until it is
         // unlocked, with no hint.
-        let rival = CAR_PAINTS.len() - 1;
-        assert!(hidden(rival, 99_999) && !hidden(rival, 100_000));
-        assert_eq!(hint(rival, 0), None, "no hint");
+        let rival = PAINTS - 1;
+        assert!(unlocks.hidden(rival, 49_999) && !unlocks.hidden(rival, 50_000));
+        assert_eq!(unlocks.hint(rival, 0), None, "no hint");
         assert_eq!(CAR_PAINTS[rival].swatch(), ([31, 31, 31], [218, 167, 0]));
-        assert!((0..rival).all(|paint| !hidden(paint, 0)), "the rest show");
+        assert!(
+            (0..rival).all(|paint| !unlocks.hidden(paint, 0)),
+            "the rest show"
+        );
         // The car's own: yellow, black stripes.
         assert_eq!(CAR_PAINTS[0].swatch(), crate::config::CAR_OWN_COLOURS);
-        assert!(!unlocked(CAR_PAINTS.len(), u64::MAX), "no such paint");
+        assert!(!unlocks.unlocked(PAINTS, u64::MAX), "no such paint");
+    }
+
+    #[test]
+    fn paints_can_be_given_and_their_scores_changed_and_the_hints_follow() {
+        // Blue at 500, the rival's given (`--unlock-at blue=500 --unlock rival`).
+        let mut unlocks = Unlocks::default();
+        unlocks.at[2] = 500;
+        unlocks.given[5] = true;
+        assert!(!unlocks.unlocked(2, 499) && unlocks.unlocked(2, 500));
+        assert_eq!(unlocks.hint(2, 0).as_deref(), Some("500"));
+        assert!(
+            unlocks.unlocked(5, 0) && !unlocks.hidden(5, 0),
+            "given, so shown"
+        );
+        assert_eq!(unlocks.hint(5, 0), None);
+        // The others as ever.
+        assert!(!unlocks.unlocked(3, 19_999) && unlocks.unlocked(3, 20_000));
+        // The hints the plate must fit: the locked, unhidden ones' scores.
+        let hints: Vec<String> = unlocks.hints().collect();
+        assert_eq!(hints, ["500", "20K", "30K"]);
+    }
+
+    #[test]
+    fn a_hint_puts_the_score_in_thousands_or_millions_rounded_up() {
+        for (score, word) in [
+            (0, "0"),
+            (500, "500"),
+            (999, "999"),
+            (1_000, "1K"),
+            (2_500, "2.5K"),
+            (2_501, "2.6K"),
+            (10_000, "10K"),
+            (70_000, "70K"),
+            (100_000, "100K"),
+            (1_000_000, "1M"),
+            (1_250_000, "1.3M"),
+            (3_000_000_000, "3B"),
+        ] {
+            assert_eq!(score_word(score), word, "{score}");
+        }
     }
 
     #[test]

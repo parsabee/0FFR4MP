@@ -173,7 +173,7 @@ impl CarRunner {
             .collect();
         traffic.sort_by(|a, b| a.0.distance(focus).total_cmp(&b.0.distance(focus)));
         for (at, turn, variant) in traffic {
-            let Some(model) = pick_model(&self.traffic_cars, variant) else {
+            let Some(model) = self.traffic_model(variant) else {
                 continue;
             };
             if model.headlamps.is_empty() {

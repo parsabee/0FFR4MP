@@ -43,6 +43,8 @@ cargo run -p offramp -- --extra-life        # begin every run holding a spare li
 cargo run -p offramp -- --ambulance-every 30 # an ambulance every 30 s instead of 5 minutes
 cargo run -p offramp -- --rival-every 30    # the rival every 30 s or so (default 120)
 cargo run -p offramp -- --best 60000        # preview the showroom as if 60,000 were your best (saves nothing)
+cargo run -p offramp -- --unlock blue,rival  # those paints unlocked in CARS, whatever your best (or --unlock all)
+cargo run -p offramp -- --unlock-at blue=500,rival=2k  # the scores that unlock them, for this launch
 cargo run -p offramp -- --record            # record the run to recordings/offramp-<time>.mp4 (720p)
 cargo run -p offramp -- --diagnostics       # capture diagnostics from launch (or Graphics ▸ ⌃⌘D any time)
 cargo run -p offramp -- --device iphone-15-pro  # in an iPhone 15 Pro's window (--landscape on its side)
@@ -367,17 +369,18 @@ main menu's is: each a ribbon in its bodywork's colour with one stripe along it 
 stripes'. Turning it shows your car in each paint; `Space`, or a tap on the band, picks
 the paint in it and goes back to the main menu, and from then on you drive it. Going back
 with the U-turn sign or `Escape` picks nothing: you drive what you drove before. A locked
-paint can't be picked. Your car starts in its own, yellow with a black stripe; your best
-score of any run unlocks the rest:
+paint can't be picked. Your car starts in its own, yellow with a black stripe, and white
+with a black stripe is yours from the start too; your best score of any run unlocks the
+rest:
 
 | Paint | Unlocked by a best of | Its hint |
 | --- | --- | --- |
 | Yellow, a black stripe | (to begin with) | |
-| White, a black stripe | 10,000 | 10K |
-| Blue, a white stripe | 20,000 | 20K |
-| Red, a white stripe | 40,000 | 40K |
-| Green, a white stripe | 70,000 | 70K |
-| `...` | 100,000 | |
+| White, a black stripe | (to begin with) | |
+| Blue, a white stripe | 15,000 | 15K |
+| Red, a white stripe | 20,000 | 20K |
+| Green, a white stripe | 30,000 | 30K |
+| `...` | 50,000 | |
 
 The run that unlocks a paint says so as it ends: under the game-over board, a blue NEW
 COLOR UNLOCKED banner with the ribbon of each paint it unlocked (NEW COLORS, for more than
@@ -387,13 +390,20 @@ A paint not unlocked yet stands in the car's place blacked out, a flat black sil
 turning on the road, and the word hinting how to unlock it on a yellow sign under the
 CARS sign, where the spare life's sign stands while driving; the car you drive stays
 as it was. The last is hidden: no ribbon but `...` on the wheel, and no hint, until it is
-unlocked. It is the rival's, black with a yellow stripe. Your best and the paint
+unlocked. It is the rival's, black with a yellow stripe; drive it, and the rival comes
+yellow with black stripes, your car's own way out. Your best and the paint
 you drive are kept from one launch to the next, in `~/Library/Application
 Support/Offramp/save.txt` (`--best SCORE` previews the paints as if SCORE were your best,
-and keeps nothing). In the top-right corner, where the pause button stands while driving, a white U-turn
-sign: click it, or press `Escape`, and the same move plays the other way, up into the
-sky and down to the main menu on a freeway further on with its traffic and its sound
-back, CARS still highlighted.
+and keeps nothing). In the top-right corner, where the pause button stands while driving, a
+white U-turn sign: click it, or press `Escape`, and the same move plays the other way, up
+into the sky and down to the main menu on a freeway further on with its traffic and its
+sound back, CARS still highlighted.
+
+For trying them out, `--unlock PAINTS` has paints unlocked whatever your best (`blue`,
+`red`, `green`, `rival`, comma separated, or `all`), and `--unlock-at PAINT=SCORE,...`
+sets the best score that unlocks each, in place of its own (`500`, `2.5k`, `1m`; the hint
+follows it). Both last for the launch: your best and the paint you pick are still saved,
+but a paint given by `--unlock` is yours to drive only while it is given.
 
 ### The driver's handbook
 
@@ -513,19 +523,23 @@ far enough behind to leave the road.
 ### The rival
 
 Every two minutes or so (one to three), when no cop is about, **the rival** comes: your own
-car turned inside out, black with a yellow stripe. It drives faster than any of the
+car turned inside out, black with a yellow stripe (or, if you drive the rival's own black
+paint, yellow with black stripes, the other way about). It drives faster than any of the
 traffic, weaving past it, but still slower than you, so you come up on it. No cop comes
 while it is about. `--rival-every SECONDS` sets how often it comes, on average.
 
-Get past it and it gives chase, as a cop would: it slots in behind you and follows your
-line through the traffic, and it crashes, as a cop does, into a car it cannot get round,
-or into one side of a gap you thread with it on your tail. But it doesn't want to run
-you off the road. It wants to **brake-check** you:
+Get past it and it gives chase: it slots in behind you and follows your line through the
+traffic. It drives better than a cop: quicker to come past and to move over, it looks a
+second and a half ahead for the traffic and takes a lane clear of it, never moves over into
+a car it couldn't stop for, and brakes in time for a slower car in its way, its brake
+lights lit, rather than drive into it. But it doesn't want to run you off the road. It wants
+to **brake-check** you:
 
-- **When the moment is right** it comes past you a lane over: once it has sat on your
-  tail a couple of seconds, you are keeping to your lane, and that lane and the road
-  ahead of you are clear for as long as passing takes. A car coming into its way before
-  it is past you, and it drops back to wait again.
+- **When the moment is right** it speeds up and comes past you a lane over: once it has
+  sat on your tail a second, you are keeping to your lane, its lane is clear for as long
+  as passing takes, and yours is clear where it will cut in. A car coming into its way
+  before it is level with you, and it drops back, to try again a moment later; once level
+  with you, it carries on.
 - **Past you, it cuts in** a short way ahead (a quarter of a second at your speed), and
   once it has been lined up there for half a second, it stands on its brakes, brake
   lights blazing and horn blaring: down to 70% of its speed in half a second, held for
@@ -533,12 +547,16 @@ you off the road. It wants to **brake-check** you:
 - **Do nothing and you drive into it**: an ordinary crash, and the run is over. A tap of
   the brakes in time (within about 0.6 s of its brake lights coming on) gets you clear,
   and so does moving over into another lane.
-- **It never gives up.** Two seconds after one brake check it tries another, cutting
-  across in front of you again if you have moved over; and if you got past it, it is
-  back on your tail. Holding `Up` does not lose it. Only a crash ends its chase: make it
-  hit a car (in front of you it goes round the traffic in its way, but boxed in, it
-  hits), or take an exit, which it follows you into, hitting the barrels at the fork.
-  Either way it's **+300**.
+- **In front of you it keeps to your line**, round the traffic in its way. Boxed in behind
+  a slower car, it brakes for it, and then you can drive into it too: get round, or tap
+  the brakes.
+- **It never gives up.** A second and a quarter after one brake check it tries another,
+  cutting across in front of you again if you have moved over; and if you got past it, it
+  is back on your tail. Holding `Up` does not lose it. Only a crash ends its chase: take an
+  exit, which it follows you into, hitting the barrels at the fork (or, in front of you,
+  swerving for it too late into the barrier beside it); thread a gap with it
+  right on your tail, and it can't fit through after you; or let a car cut in on it too
+  near to stop for. Either way it's **+300**.
 
 `--road-rage` begins every run with the rival right behind you, already after you.
 
