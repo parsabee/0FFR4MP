@@ -60,7 +60,7 @@ use crate::scenery::{
     crossing_geometry, deck_geometry, exit_sign_legend, ground_geometry, rail_geometry,
     ramp_geometry, streetlight_geometry, terrain_geometry, wear_geometry, Geometry, Lot,
 };
-use crate::showroom::{self, Room, Showroom};
+use crate::showroom::{Room, Showroom, Unlocks};
 use crate::title::Title;
 use crate::traffic::{self, Car, Driver};
 use crate::vehicle::{reach, CarState, Footprint, Side};
@@ -266,8 +266,11 @@ pub(crate) struct CarRunner {
     /// showroom, and kept ([`Self::save`]).
     pub(crate) driven: usize,
     /// The best score of any run, of this session or any before it: what
-    /// unlocks the paints ([`showroom::unlocked`]). Kept ([`Self::save`]).
+    /// unlocks the paints ([`Self::unlocks`]). Kept ([`Self::save`]).
     pub(crate) best_ever: u64,
+    /// How the paints unlock this launch: at their usual best scores, unless
+    /// `--unlock-at` or `--unlock` say otherwise.
+    pub(crate) unlocks: Unlocks,
     /// The paints the last run to end unlocked, by their rows of
     /// [`config::CAR_PAINTS`], in order: the game-over screen's NEW COLOR
     /// UNLOCKED banner shows each one's ribbon. None, mostly.
@@ -1008,6 +1011,11 @@ pub(crate) struct Ghost {
     /// never takes a ramp, so it swerves for the road it is on, too late, and
     /// hits the cushion: a crash, played out on that road ([`CarRunner::old_wrecks`]).
     cushion: Option<(f64, f32)>,
+    /// For the rival past the gore already as the player took the exit (in
+    /// front of it): the side of the road the exit is on, `-1` left or `1`
+    /// right. It swerves for the exit, too late, into the barrier on that side
+    /// where it is, rather than the cushion behind it.
+    beside: Option<f32>,
 }
 
 /// A car on a two-way road's other carriageway, driving the other way. Its
@@ -1391,6 +1399,7 @@ impl CarRunner {
             showroom_visits: 0,
             driven: 0,
             best_ever: 0,
+            unlocks: Unlocks::default(),
             unlocked_now: Vec::new(),
             save: None,
             signs_fade: 0.0,
@@ -1492,11 +1501,18 @@ impl CarRunner {
         if let Some(path) = &path {
             let save = Save::load(path);
             self.best_ever = save.best;
-            if showroom::unlocked(save.paint, save.best) {
+            if self.unlocks.unlocked(save.paint, save.best) {
                 self.driven = save.paint;
             }
         }
         self.save = path;
+        self
+    }
+
+    /// The same game with its paints unlocked as `unlocks` has them
+    /// (`--unlock`, `--unlock-at`), for this launch.
+    pub(crate) fn with_unlocks(mut self, unlocks: Unlocks) -> Self {
+        self.unlocks = unlocks;
         self
     }
 
@@ -1531,7 +1547,7 @@ impl CarRunner {
     fn beat_best_ever(&mut self, score: u64) {
         self.unlocked_now = (0..config::CAR_PAINTS.len())
             .filter(|&paint| {
-                !showroom::unlocked(paint, self.best_ever) && showroom::unlocked(paint, score)
+                !self.unlocks.unlocked(paint, self.best_ever) && self.unlocks.unlocked(paint, score)
             })
             .collect();
         if score <= self.best_ever {
@@ -2292,17 +2308,37 @@ impl CarRunner {
             .map(|(entity, driver)| (entity, driver.clone()))
             .collect();
         for (entity, driver) in drivers {
+            let doomed = doomed.contains(&entity);
+            // One already past the cushion (the rival in front of the
+            // player) swerves for the exit too late, into the barrier beside
+            // it, where it is: kept between the road's rails there, its crash
+            // played out on the road it stays on.
+            let nose = f64::from(self.police_half().y);
+            let past = doomed && driver.s + nose >= cushion.0;
+            let (offset, cushion, beside) = if past {
+                let held = driver.s.clamp(self.road.start(), self.road.end());
+                let rails = lanes::rails(&self.road, held);
+                let half = self.half_of(config::RIVAL_CAR).x;
+                let offset = driver.car.offset.clamp(
+                    rails.left + half,
+                    (rails.right - half).max(rails.left + half),
+                );
+                (offset, Some((driver.s, offset)), Some(sign))
+            } else {
+                (driver.car.offset, doomed.then_some(cushion), None)
+            };
             let world = ctx.world_mut();
             let _ = world.remove_one::<Driver>(entity);
             let _ = world.insert_one(
                 entity,
                 Ghost {
                     s: driver.s,
-                    offset: driver.car.offset,
+                    offset,
                     heading: driver.car.heading,
                     // A wreck stays where it is.
                     speed: if driver.wrecked { 0.0 } else { driver.speed },
-                    cushion: doomed.contains(&entity).then_some(cushion),
+                    cushion,
+                    beside,
                 },
             );
         }
@@ -2568,8 +2604,19 @@ impl CarRunner {
         );
         let hit = magnitude(ghost.speed, Struck::Car { square: 1.0 });
         let forward = car.forward();
-        let nose = car.at + forward * f64::from(model.footprint.y);
-        car.crash_into(-forward, nose, f64::from(hit - config::CRASH_MAGNITUDE));
+        let (normal, point) = match ghost.beside {
+            // Into the barrier on the exit's side, its corner first.
+            Some(sign) => {
+                let out = DVec2::new(forward.y, -forward.x) * f64::from(sign);
+                let corner = car.at
+                    + out * f64::from(model.footprint.x)
+                    + forward * f64::from(model.footprint.y);
+                (-out, corner)
+            }
+            // Head on into the cushion.
+            None => (-forward, car.at + forward * f64::from(model.footprint.y)),
+        };
+        car.crash_into(normal, point, f64::from(hit - config::CRASH_MAGNITUDE));
         let _ = ctx.world_mut().remove_one::<Ghost>(entity);
         self.old_wrecks.push(Wreck::new(vec![car], 0.0));
         let tier = CrashTier::of(hit);
@@ -4879,7 +4926,7 @@ impl CarRunner {
                 let wheel = rects.map(|r| r.paints).unwrap_or_default();
                 let pressed = wheel::step(&mut show.wheel, wheel, pointer, Self::menu_keys(ctx));
                 show.shown = show.wheel.picked();
-                if let Some(paint) = pressed.filter(|&p| showroom::unlocked(p, self.best_ever)) {
+                if let Some(paint) = pressed.filter(|&p| self.unlocks.unlocked(p, self.best_ever)) {
                     self.driven = paint;
                     self.leave_the_showroom(ctx, &mut show);
                     return show;
@@ -4901,6 +4948,24 @@ impl CarRunner {
         show
     }
 
+    /// Whether the rival is turned the player's own way out, yellow with black
+    /// stripes: while the player drives the rival's paint
+    /// ([`config::RIVAL_PAINT`]), black with a yellow stripe, the rival is the
+    /// other way about.
+    pub(crate) fn rival_turned(&self) -> bool {
+        self.driven == config::RIVAL_PAINT
+    }
+
+    /// The model a traffic car of `variant` is drawn with
+    /// ([`TrafficVariant`]): its own, but the rival, turned
+    /// ([`Self::rival_turned`]), is the player's car in its own paint.
+    pub(crate) fn traffic_model(&self, variant: usize) -> Option<&Model> {
+        if variant == config::RIVAL_CAR && self.rival_turned() {
+            return self.player_paints.first();
+        }
+        pick_model(&self.traffic_cars, variant)
+    }
+
     /// The paint the player's car is drawn in: in CARS, the one on the
     /// wheel's band (blacked out instead, if it is locked:
     /// [`Self::blacked_out`]); everywhere else, the one driven.
@@ -4915,7 +4980,7 @@ impl CarRunner {
     pub(crate) fn blacked_out(&self) -> bool {
         self.showroom
             .filter(|show| show.there && show.room == Room::Unlockables)
-            .is_some_and(|show| !showroom::unlocked(show.shown, self.best_ever))
+            .is_some_and(|show| !self.unlocks.unlocked(show.shown, self.best_ever))
     }
 
     /// The U-turn sign, or Escape, in the showroom: the way back begins. The main menu it
@@ -6729,11 +6794,15 @@ impl CarRunner {
     ///
     /// On the player's tail it drives in its wake, round the traffic. Coming
     /// past, it keeps a lane over from the player; in front, in the player's
-    /// line, or round any car in its way there. Braking, it slows on its own
-    /// brakes in its line, its brake lights lit and its horn blaring. It keeps
-    /// off the player's car but as it brakes, when the player can drive into
-    /// it. In view a car it has not got round, it hits ([`Self::crash_cop`]),
-    /// and on the player's tail as it threads a gap it swerves into one side
+    /// line, or round any car in its way there ([`rival::clear_line`]).
+    /// Braking, it slows on its own brakes in its line, its brake lights lit
+    /// and its horn blaring. Whatever it does, it keeps off the traffic it
+    /// can see ([`rival::keep`]), braking for a car in its way, its brake
+    /// lights lit, and never moving over into one; and off the player's car,
+    /// but as it brakes, or is held back by a car ahead of it, when the player
+    /// can drive into it. In view a car it has not kept off (one cutting in
+    /// nearer than it can stop for), it hits ([`Self::crash_cop`]), and on the
+    /// player's tail as it threads a gap it swerves into one side
     /// ([`Chasing::squeezed`]).
     fn drive_rival(&mut self, ctx: &mut EngineCtx, side_rate: f32, dt: f32) {
         let Some(mut rage) = self.rage else {
@@ -6752,7 +6821,10 @@ impl CarRunner {
         let half = self.half_of(config::RIVAL_CAR);
         let cars = self.traffic_around(ctx);
         let others: Vec<traffic::Body> = cars.iter().map(|(_, body)| *body).collect();
-        let rails = lanes::rails(&self.road, self.s);
+        // The road's rails where it is and a little way on: it keeps between
+        // the nearer of them, so it leaves a lane that ends (an exit's, at
+        // its gore) before it ends.
+        let rails = self.rails_ahead_of(self.s - f64::from(chasing.behind.at), speed_now);
         let speed = self.current_speed();
         let player_offset = self.car.offset;
         let ahead = rival::cut_ahead(player, half, speed);
@@ -6802,6 +6874,9 @@ impl CarRunner {
             speed: speed_now,
             line: chasing.across.at,
         };
+        // How much quicker the player's car is than it was.
+        let quicker = rage.player_speed.map_or(0.0, |was| speed - was);
+        rage.player_speed = Some(speed);
         let was = std::mem::discriminant(&rage.now);
         if rage.step(sight, dt) == Began::Braking {
             self.play_variant(ctx, |sounds| &sounds.horns, config::RIVAL_HORN_VOLUME);
@@ -6810,7 +6885,7 @@ impl CarRunner {
         self.rage = Some(rage);
 
         let view = self.chase_distance() - config::COP_SEEN_AHEAD_OF_CAMERA;
-        let (along, across) = config::COP_RESPONSE;
+        let (along, across) = config::RIVAL_RESPONSE;
         let Ok(driver_s) = ctx.world().get::<&Driver>(entity).map(|driver| driver.s) else {
             return;
         };
@@ -6841,19 +6916,42 @@ impl CarRunner {
         };
         let behind_player = chasing.behind.at > apart;
         let in_front = chasing.behind.at < -apart;
-        let (place, own) = match rage.now {
+        // What the traffic it can see leaves it, as it is, and the player's
+        // car, but as it brakes in front of it, when the player can drive
+        // into it.
+        let mut around = traffic.to_vec();
+        if !matches!(rage.now, Move::Brake { .. }) {
+            around.push(traffic::Body {
+                at: Vec2::new(player_offset, 0.0),
+                half: player,
+                heading: 0.0,
+                speed,
+                lanes: [None, None],
+            });
+        }
+        let keep = rival::keep(
+            Vec2::new(chasing.across.at, chasing.behind.at),
+            Vec2::new(chasing.across.rate, chasing.behind.rate),
+            half,
+            speed,
+            &around,
+        );
+        let (mut place, own) = match rage.now {
             Move::Tail => {
-                let (mut place, _, mut own) = cops::plan(
-                    0,
-                    0.0,
-                    rage.side,
+                // In the player's wake, or a lane either way of it (or two)
+                // round the traffic.
+                let tail = cops::formation(0, 0.0, rage.side, player, half).y;
+                let line = rival::clear_line(
                     wake,
-                    player,
+                    Vec2::new(chasing.across.at, chasing.behind.at),
                     half,
-                    chasing.behind.at,
+                    chasing.behind.rate,
+                    speed,
                     traffic,
                     rails,
+                    &keep,
                 );
+                let (mut place, mut own) = (Vec2::new(line, tail), line == wake);
                 if !behind_player {
                     // Back from in front, it keeps its line until it is
                     // behind the player.
@@ -6869,8 +6967,23 @@ impl CarRunner {
                 (place, own)
             }
             Move::Pass => {
+                // A lane over from the player; or, with no lane there any
+                // more, or one it cannot reach, in the player's line, or round
+                // a car in it.
                 let line = rival::passing_line(rage.side, player_offset, half, rails)
-                    .unwrap_or(chasing.across.at);
+                    .filter(|x| keep.reaches(*x))
+                    .unwrap_or_else(|| {
+                        rival::clear_line(
+                            player_offset,
+                            Vec2::new(chasing.across.at, chasing.behind.at),
+                            half,
+                            chasing.behind.rate,
+                            speed,
+                            &others,
+                            rails,
+                            &keep,
+                        )
+                    });
                 (Vec2::new(line, -ahead), true)
             }
             Move::Ahead => {
@@ -6882,13 +6995,15 @@ impl CarRunner {
                     chasing.across.at
                 };
                 let line = if seen {
-                    cops::clear_line(
+                    rival::clear_line(
                         want,
+                        Vec2::new(chasing.across.at, chasing.behind.at),
                         half,
-                        chasing.behind.at,
-                        chasing.behind.at - config::COP_LOOK_AHEAD,
+                        chasing.behind.rate,
+                        speed,
                         &others,
                         rails,
+                        &keep,
                     )
                 } else {
                     want
@@ -6897,6 +7012,11 @@ impl CarRunner {
             }
             Move::Brake { line, .. } => (Vec2::new(line, chasing.behind.at), false),
         };
+        // Never into the line of a car it could not stop for, but swerving
+        // into one it cannot fit past after the player.
+        if squeezed.is_none() {
+            place.x = keep.reaching(place.x);
+        }
         let line = place.x;
         // How fast its place moves: across the road, only while it keeps to
         // its own way (a way round a car stands still); neither as its move
@@ -6914,6 +7034,7 @@ impl CarRunner {
             _ => (0.0, if own { side_rate } else { 0.0 }),
         };
         chasing.place = Some((place.y, line, own));
+        let was = chasing.behind.rate;
         match rage.now {
             Move::Brake { from, .. } => {
                 // On its own brakes: the player closes on it, unless it brakes
@@ -6926,8 +7047,8 @@ impl CarRunner {
                 place.y,
                 behind_rate,
                 along,
-                config::COP_ACCEL,
-                config::COP_CLOSING_SPEED,
+                config::RIVAL_ACCEL,
+                config::RIVAL_CLOSING_SPEED,
                 dt,
             ),
         }
@@ -6935,10 +7056,16 @@ impl CarRunner {
             line,
             line_rate,
             across,
-            config::COP_ACCEL,
-            config::COP_SIDE_SPEED,
+            config::RIVAL_ACCEL,
+            config::RIVAL_SIDE_SPEED,
             dt,
         );
+        // It never drives into a car it can see, braking for one in its way,
+        // nor moves over into one.
+        let kept = keep.along(chasing.behind.at, [was, chasing.behind.rate], quicker, dt);
+        (chasing.behind.at, chasing.behind.rate) = (kept.at, kept.rate);
+        (chasing.across.at, chasing.across.rate) =
+            keep.across(chasing.across.at, chasing.across.rate);
         // Coming into view, never inside a car...
         if planning && !seen {
             let held = cops::held_back(chasing.behind.at, chasing.across.at, half, traffic);
@@ -6955,7 +7082,9 @@ impl CarRunner {
             if chasing.behind.at >= 0.0 && chasing.behind.at < apart {
                 chasing.behind.at = apart;
                 chasing.behind.rate = chasing.behind.rate.max(0.0);
-            } else if chasing.behind.at < 0.0 && chasing.behind.at > -apart {
+            } else if chasing.behind.at < 0.0 && chasing.behind.at > -apart && !kept.held {
+                // In front of the player, unless the car ahead holds it back:
+                // then the player can drive into it.
                 chasing.behind.at = -apart;
                 chasing.behind.rate = chasing.behind.rate.min(0.0);
             }
@@ -6976,7 +7105,7 @@ impl CarRunner {
         driver.speed = (speed - chasing.behind.rate).max(0.0);
         driver.car.heading = chasing.across.rate.atan2(driver.speed.max(1.0));
         driver.car.wheel = 0.0;
-        if rage.braking() {
+        if rage.braking() || kept.braking {
             driver.hold_brakes();
         } else {
             driver.release_brakes();
@@ -6997,6 +7126,26 @@ impl CarRunner {
         }
         if let Some(car) = crashed {
             self.crash_cop(ctx, entity, car);
+        }
+    }
+
+    /// The road's rails for a car at `s` doing `speed`: the nearer of them
+    /// there and [`config::RIVAL_RAILS_LOOK`] seconds on, so that it is
+    /// between them still when it gets there (where they are both on the
+    /// road held); just there's, should they not overlap.
+    fn rails_ahead_of(&self, s: f64, speed: f32) -> lanes::Rails {
+        let held = |s: f64| s.clamp(self.road.start(), self.road.end());
+        let here = lanes::rails(&self.road, held(s));
+        let on = held(s + f64::from(speed.max(0.0) * config::RIVAL_RAILS_LOOK));
+        let there = lanes::rails(&self.road, on);
+        let both = lanes::Rails {
+            left: here.left.max(there.left),
+            right: here.right.min(there.right),
+        };
+        if both.left < both.right {
+            both
+        } else {
+            here
         }
     }
 
@@ -15573,6 +15722,116 @@ mod tests {
     }
 
     #[test]
+    fn a_rival_in_front_boxed_in_behind_a_slow_car_brakes_for_it_and_the_player_can_hit_it() {
+        let (mut game, mut h, rival) = rival_behind(CarRunner::new());
+        // Wait for it to come past and line up in front.
+        let mut lined_up = false;
+        for _ in 0..60 * 10 {
+            clear_all_but_the_rival(&game, &h);
+            h.run(&mut game, 1);
+            if game
+                .rage
+                .is_some_and(|r| r.now == Move::Ahead && r.time > 0.0)
+            {
+                lined_up = true;
+                break;
+            }
+        }
+        assert!(lined_up, "in front of the player");
+        // A slow car well ahead of it in its line, and a car alongside it in
+        // each other lane, keeping pace: it cannot get round.
+        let speed = game.current_speed();
+        let line = h.world().get::<&Chasing>(rival).expect("chasing").across.at;
+        let slow = h
+            .world()
+            .query::<&Driver>()
+            .without::<&Rival>()
+            .iter()
+            .map(|(e, _)| e)
+            .next()
+            .expect("a car");
+        let lanes: Vec<f32> = [-1.0, 0.0, 1.0]
+            .map(|l| l * config::LANE_WIDTH)
+            .into_iter()
+            .filter(|x| (x - line).abs() > 1.0)
+            .collect();
+        let mut slow_s = h.world().get::<&Driver>(rival).expect("driven").s + 18.0;
+        let mut beside: Vec<Entity> = Vec::new();
+        let (mut lit, mut slowest) = (false, f32::MAX);
+        for _ in 0..60 * 6 {
+            // Two cars beside it (others, should one go).
+            beside.retain(|car| h.world().contains(*car));
+            while beside.len() < lanes.len() {
+                let spare = h
+                    .world()
+                    .query::<&Driver>()
+                    .without::<&Rival>()
+                    .iter()
+                    .map(|(e, _)| e)
+                    .find(|e| *e != slow && !beside.contains(e))
+                    .expect("a spare car");
+                beside.push(spare);
+            }
+            let mut kept = beside.clone();
+            kept.extend([slow, rival]);
+            clear_all_but(&game, &h, &kept);
+            if let Some(rage) = &mut game.rage {
+                // No brake check of its own.
+                if rage.now == Move::Ahead {
+                    rage.time = 0.0;
+                }
+            }
+            let (rival_s, rival_speed) = h
+                .world()
+                .get::<&Driver>(rival)
+                .map(|d| (d.s, d.speed))
+                .expect("driven");
+            {
+                // The slow car keeps its line, and its speed.
+                let mut car = h.world().get::<&mut Driver>(slow).expect("a car");
+                car.s = slow_s;
+                car.keep_lane(60.0);
+                car.car = CarState {
+                    offset: line,
+                    ..CarState::default()
+                };
+                car.speed = 0.4 * speed;
+                slow_s += f64::from(car.speed * FIXED_DT);
+            }
+            for (car, x) in beside.iter().zip(&lanes) {
+                let mut car = h.world().get::<&mut Driver>(*car).expect("a car");
+                car.s = rival_s;
+                car.keep_lane(60.0);
+                car.car = CarState {
+                    offset: *x,
+                    ..CarState::default()
+                };
+                car.speed = rival_speed;
+            }
+            h.run(&mut game, 1);
+            if game.state != GameState::Playing {
+                break;
+            }
+            let driver = h.world().get::<&Driver>(rival).expect("driven");
+            assert!(!driver.wrecked, "it never hits the slow car");
+            lit |= driver.lamps().braking;
+            slowest = slowest.min(driver.speed);
+        }
+        assert!(lit, "its brake lights lit");
+        assert!(
+            slowest < 0.8 * speed,
+            "it slowed for the car: {slowest} of {speed}"
+        );
+        // The player, doing nothing, drives into it.
+        assert_ne!(game.state, GameState::Playing);
+        let wreck = game.wreck.as_ref().expect("a crash");
+        assert!(
+            wreck.cars.iter().any(|car| car.who == Who::Traffic(rival)),
+            "into the rival"
+        );
+    }
+
+    #[test]
     fn a_tap_of_the_brakes_clears_the_brake_check_and_the_rival_tries_again() {
         let (mut game, mut h, _) = rival_behind(CarRunner::new());
         let mut checks = 0;
@@ -15757,6 +16016,77 @@ mod tests {
             "{}: 300, grown, doubled by Up",
             bonus.points
         );
+    }
+
+    #[test]
+    fn the_rival_in_front_as_the_player_takes_an_exit_crashes_where_it_is() {
+        use crate::road::{Kind, Side as RoadSide};
+        // Begun in the exit's lane, hands off the wheel: it takes the exit,
+        // the rival come past by then, in front of it.
+        let ramp =
+            CarRunner::new()
+                .with_seed(2)
+                .at_ramp(2, true, RoadSide::Right, Some(Kind::BelowExit));
+        let (mut game, mut h, rival) = rival_behind(ramp);
+        let half = game.half_of(config::RIVAL_CAR).x;
+        let (mut in_front, mut last) = (false, None);
+        for _ in 0..60 * 30 {
+            if game.road.taken().is_some() {
+                break;
+            }
+            clear_all_but_the_rival(&game, &h);
+            if let Ok(chasing) = h.world().get::<&Chasing>(rival) {
+                in_front = chasing.behind.at < 0.0;
+                // Chasing, it keeps between the road's rails where it is:
+                // never past the gore onto the ramp.
+                let s = game.s - f64::from(chasing.behind.at);
+                let rails = lanes::rails(&game.road, s);
+                let x = chasing.across.at;
+                assert!(
+                    x >= rails.left + half - 0.05 && x <= rails.right - half + 0.05,
+                    "{x} between {rails:?} at {s}"
+                );
+                last = Some((s, x));
+            }
+            // Clear of its brake checks.
+            let tap = braking_for(&game).is_some_and(|t| (0.25..0.25 + 16.0 / 60.0).contains(&t));
+            hold_keys(&mut h, if tap { &[Key::Down] } else { &[] });
+            h.run(&mut game, 1);
+            assert_eq!(game.state, GameState::Playing);
+        }
+        assert!(game.road.taken().is_some(), "took the exit");
+        assert!(in_front, "with the rival in front");
+        assert!(game.rage.is_none(), "its chase is over");
+        // It crashes where it was, beside the exit, its crash played out on
+        // the road left; and the run goes on.
+        let (was_s, was_x) = last.expect("it chased");
+        let (mut struck, mut paid) = (false, false);
+        for _ in 0..60 * 10 {
+            hold_keys(&mut h, &[]);
+            h.run(&mut game, 1);
+            let car = game
+                .old_wrecks
+                .iter()
+                .flat_map(|wreck| &wreck.cars)
+                .find(|car| car.who == Who::Traffic(rival))
+                .map(|car| (car.s, car.at));
+            if let Some((s, _)) = car.filter(|_| !struck) {
+                assert!((s - was_s).abs() < 3.0, "where it was: {s} not {was_s}");
+                paid = game.bonuses.last().map(|bonus| bonus.kind) == Some(BonusKind::RivalCrash);
+                struck = true;
+            }
+            for wreck in &game.old_wrecks {
+                for car in &wreck.cars {
+                    let old = game.old_road.as_ref().expect("the road left");
+                    assert!(old.holds(car.s), "its wreck on the road left: {}", car.s);
+                }
+            }
+            if game.state != GameState::Playing {
+                break;
+            }
+        }
+        assert!(struck, "it crashed (from {was_x} across)");
+        assert!(paid, "for the rival's crash");
     }
 
     #[test]
@@ -16685,9 +17015,10 @@ mod tests {
         );
         assert_eq!(cars_on(&h), 0);
         // Down the wheel of the paints from the car's own: with no best yet,
-        // every other one locked, the car blacked out in its place, no
-        // headlamps lit, the paint driven still its own; and round, past the
-        // hidden one, to its own again. Space on a locked one does nothing.
+        // white unlocked too, every other one locked, the car blacked out in
+        // its place, no headlamps lit, the paint driven still its own; and
+        // round, past the hidden one, to its own again. Space on a locked one
+        // does nothing.
         let lights =
             |game: &CarRunner, h: &Headless| game.night_lights(h.scene().world(), 1.0).len();
         let lit = lights(&game, &h);
@@ -16695,24 +17026,26 @@ mod tests {
         assert_eq!(game.best_ever, 0);
         for step in 0..=config::CAR_PAINTS.len() {
             let shown = step % config::CAR_PAINTS.len();
+            let locked = shown > 1;
             if step > 0 {
                 tap(&mut game, &mut h, Key::Down);
             }
-            if shown != 0 {
+            if locked {
                 tap(&mut game, &mut h, Key::Space);
                 assert_eq!(game.state, GameState::Showroom, "step {step}");
                 assert!(game.showroom.is_some_and(|s| s.ready()), "still there");
             }
             assert_eq!(game.showroom.map(|s| s.shown), Some(shown), "step {step}");
-            assert_eq!(game.blacked_out(), shown != 0, "step {step}");
+            assert_eq!(game.blacked_out(), locked, "step {step}");
             assert_eq!(game.driven, 0);
-            let less = if shown != 0 { headlamps } else { 0 };
+            let less = if locked { headlamps } else { 0 };
             assert_eq!(lights(&game, &h), lit - less, "step {step}");
         }
-        // Down, to white with black stripes, locked: the car drawn flat black
-        // in its place, no clear coat, nothing lit.
+        // Down past white, to blue with white stripes, locked: the car drawn
+        // flat black in its place, no clear coat, nothing lit.
         tap(&mut game, &mut h, Key::Down);
-        assert_eq!(game.showroom.map(|s| s.shown), Some(1));
+        tap(&mut game, &mut h, Key::Down);
+        assert_eq!(game.showroom.map(|s| s.shown), Some(2));
         let player = game.player.expect("the car");
         let at = h
             .scene()
@@ -16743,15 +17076,18 @@ mod tests {
             drawn.all(|d| d.material.emissive == [0.0; 3]),
             "nothing lit"
         );
-        // A tap on the item over the band: its own paint again.
+        // Taps on the item over the band, twice: white, then its own paint
+        // again.
         let wheel = game.showroom_rects(h.renderer()).expect("its wheel").paints;
         let band = [
             wheel.band[0] + wheel.band[2] * 0.5,
             wheel.band[1] + wheel.band[3] * 0.5,
         ];
-        h.run(&mut game, 30);
-        tap_at(&mut game, &mut h, [band[0], band[1] - wheel.spacing]);
-        assert_eq!(game.showroom.map(|s| s.shown), Some(0));
+        for shown in [1, 0] {
+            h.run(&mut game, 30);
+            tap_at(&mut game, &mut h, [band[0], band[1] - wheel.spacing]);
+            assert_eq!(game.showroom.map(|s| s.shown), Some(shown));
+        }
         assert!(!game.blacked_out());
         assert_eq!(game.state, GameState::Showroom);
         assert_eq!(game.driven, 0);
@@ -16767,8 +17103,8 @@ mod tests {
                 .iter()
                 .any(|d| d.texture == Some(paint))
         };
-        // A best of 25,000: white and blue unlocked, red not.
-        game.best_ever = 25_000;
+        // A best of 17,000: white and blue unlocked, red not.
+        game.best_ever = 17_000;
         press_unlockables(&mut game, &mut h);
         fly(&mut game, &mut h, |g| g.showroom.is_some_and(|s| s.ready()));
         // Down to blue with white stripes: shown, the car drawn in it, but
@@ -16830,8 +17166,8 @@ mod tests {
         let path = folder.join("save.txt");
         let mut game = CarRunner::new().with_save(Some(path.clone()));
         assert_eq!((game.best_ever, game.driven), (0, 0), "a fresh save");
-        // A run of 15,000: the best, kept, white and black unlocked, and the
-        // game-over screen says so.
+        // A run of 15,000: the best, kept, blue unlocked, and the game-over
+        // screen says so.
         game.beat_best_ever(15_000);
         assert_eq!(
             Save::load(&path),
@@ -16840,16 +17176,18 @@ mod tests {
                 paint: 0
             }
         );
-        assert!(showroom::unlocked(1, game.best_ever) && !showroom::unlocked(2, game.best_ever));
-        assert_eq!(game.unlocked_now, [1]);
+        assert!(
+            game.unlocks.unlocked(2, game.best_ever) && !game.unlocks.unlocked(3, game.best_ever)
+        );
+        assert_eq!(game.unlocked_now, [2]);
         // A lower one leaves it, and unlocks nothing.
         game.beat_best_ever(5_000);
         assert_eq!(Save::load(&path).best, 15_000);
         assert!(game.unlocked_now.is_empty());
         // One past the rest: all of them at once, the rival's too.
         let mut far = CarRunner::new();
-        far.beat_best_ever(100_000);
-        assert_eq!(far.unlocked_now, [1, 2, 3, 4, 5]);
+        far.beat_best_ever(50_000);
+        assert_eq!(far.unlocked_now, [2, 3, 4, 5]);
         far.beat_best_ever(120_000);
         assert!(far.unlocked_now.is_empty(), "already unlocked");
         // The next launch reads it, and drives the paint picked, if it is
@@ -16881,6 +17219,88 @@ mod tests {
         let (mut game, mut h) = started();
         assert!(drive_until_over(&mut game, &mut h, 3000), "a crash");
         assert_eq!(game.best_ever, game.score());
+    }
+
+    #[test]
+    fn paints_given_or_rescored_by_the_flags_unlock_in_cars_and_at_a_runs_end() {
+        // `--unlock-at blue=500 --unlock rival`.
+        let mut unlocks = Unlocks::default();
+        unlocks.at[2] = 500;
+        unlocks.given[config::RIVAL_PAINT] = true;
+        let mut game = CarRunner::new().with_unlocks(unlocks);
+        assert!(game.unlocks.unlocked(config::RIVAL_PAINT, 0), "given");
+        assert!(!game.unlocks.unlocked(2, 0));
+        // A run of 600 unlocks blue, and says so; not red, at 20,000, nor
+        // the rival's, given already.
+        game.beat_best_ever(600);
+        assert_eq!(game.unlocked_now, [2]);
+        // A saved paint given by the flag is driven; without it, not.
+        let folder = std::env::temp_dir().join(format!("offramp-given-{}", std::process::id()));
+        let path = folder.join("save.txt");
+        Save {
+            best: 0,
+            paint: config::RIVAL_PAINT,
+        }
+        .store(&path)
+        .expect("kept");
+        let given = CarRunner::new()
+            .with_unlocks(unlocks)
+            .with_save(Some(path.clone()));
+        assert_eq!(given.driven, config::RIVAL_PAINT);
+        assert_eq!(CarRunner::new().with_save(Some(path.clone())).driven, 0);
+        std::fs::remove_dir_all(&folder).expect("cleaned up");
+    }
+
+    #[test]
+    fn a_paint_given_by_the_flags_is_shown_and_picked_in_cars_and_its_hint_follows_its_score() {
+        let mut unlocks = Unlocks::default();
+        unlocks.at[1] = 2_500;
+        unlocks.given[config::RIVAL_PAINT] = true;
+        let (mut game, mut h) = on_the_title(5);
+        game.unlocks = unlocks;
+        press_unlockables(&mut game, &mut h);
+        fly(&mut game, &mut h, |g| g.showroom.is_some_and(|s| s.ready()));
+        // Up from the car's own, round to the last: the rival's, shown, not
+        // hidden nor blacked out, and picked with Space.
+        tap(&mut game, &mut h, Key::Up);
+        assert_eq!(game.showroom.map(|s| s.shown), Some(config::RIVAL_PAINT));
+        assert!(!game.blacked_out() && !game.unlocks.hidden(config::RIVAL_PAINT, 0));
+        tap(&mut game, &mut h, Key::Space);
+        assert_eq!(game.driven, config::RIVAL_PAINT, "picked");
+        // White, locked, hints at its own score.
+        assert_eq!(
+            game.unlocks.hint(1, game.best_ever).as_deref(),
+            Some("2.5K")
+        );
+    }
+
+    #[test]
+    fn driving_the_rivals_own_paint_turns_the_rival_yellow_with_black_stripes() {
+        let atlas = |model: &Model| model.parts.iter().find_map(|part| part.texture);
+        for (driven, turned) in [(0, false), (config::RIVAL_PAINT, true)] {
+            let mut game = CarRunner::new();
+            game.driven = driven;
+            let (mut game, mut h, _) = rival_behind(game);
+            assert_eq!(game.rival_turned(), turned);
+            let rival = game.traffic_model(config::RIVAL_CAR).expect("its model");
+            let (own, black) = (
+                atlas(&game.player_paints[0]),
+                atlas(&game.traffic_cars[config::RIVAL_CAR]),
+            );
+            assert_eq!(atlas(rival), if turned { own } else { black });
+            // As big as ever, either way.
+            assert_eq!(rival.footprint, game.half_of(config::RIVAL_CAR));
+            // And drawn so, behind the player: the player's car in the
+            // rival's paint, the rival in the car's own.
+            clear_all_but_the_rival(&game, &h);
+            let draws = next_frame_draws(&mut game, &mut h);
+            let drawn = |texture| draws.iter().any(|d| d.texture == texture);
+            assert_eq!(drawn(black), !turned, "driving {driven}");
+            assert!(drawn(own), "driving {driven}");
+            if turned {
+                assert!(drawn(atlas(&game.player_paints[config::RIVAL_PAINT])));
+            }
+        }
     }
 
     #[test]

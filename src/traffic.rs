@@ -538,6 +538,20 @@ fn safe(me: &Body, cruise: f32, lane: usize, line: f32, others: &[Body], player:
     true
 }
 
+/// Whether a car of `others` in no lane of its own (a chasing cop, the rival,
+/// driven by the game) is coming up behind `me` in its way down `line` in
+/// `lane` so fast that it would have to brake hard for it: one a car moving
+/// over into that lane goes back for.
+fn chaser_coming(me: &Body, lane: usize, line: f32, others: &[Body]) -> bool {
+    let chasers: Vec<Body> = others
+        .iter()
+        .filter(|other| other.lanes == [None, None] && other.speed > me.speed)
+        .copied()
+        .collect();
+    behind_in(me, lane, line, &chasers)
+        .is_some_and(|(gap, speed)| idm(speed, speed, Some((gap, me.speed))) < -TRAFFIC_BRAKE)
+}
+
 /// The lanes beside `lane`.
 fn beside(lane: usize) -> impl Iterator<Item = usize> {
     [lane.checked_sub(1), (lane + 1 < LANES).then_some(lane + 1)]
@@ -596,14 +610,18 @@ fn decide(
     let cruise = driver.cruise(pace);
     driver.whim -= dt;
 
-    // Moving over: go back if the player comes up, while the car is still on the
-    // side of the lane line it left. (Back in its lane, it has nothing to go
-    // back to.)
+    // Moving over: go back if the player comes up, or a car in no lane of its
+    // own (a chasing cop, the rival) comes up fast behind it there, while the
+    // car is still on the side of the lane line it left. (Back in its lane,
+    // it has nothing to go back to.)
     if driver.moving() && driver.lane != driver.from {
         let between = 0.5 * (CarRunner::lane_x(driver.from) + CarRunner::lane_x(driver.lane));
         let still_back = (driver.car.offset - between).signum()
             == (CarRunner::lane_x(driver.from) - between).signum();
-        if still_back && !player_leaves(me, driver.line(driver.lane), player) {
+        let line = driver.line(driver.lane);
+        if still_back
+            && (!player_leaves(me, line, player) || chaser_coming(me, driver.lane, line, others))
+        {
             driver.lane = driver.from;
         }
         return;

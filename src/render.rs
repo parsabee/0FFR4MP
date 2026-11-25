@@ -323,7 +323,7 @@ impl CarRunner {
                 .player_paints
                 .get(self.paint_drawn())
                 .or(Some(&self.player_car)),
-            PlacedModel::Traffic(i, ..) => pick_model(&self.traffic_cars, i),
+            PlacedModel::Traffic(i, ..) => self.traffic_model(i),
             PlacedModel::BlackedOut => self.blacked_out_car.as_ref(),
             PlacedModel::Building(i, _) => pick_model(&self.buildings, i),
             PlacedModel::Wall(i) => pick_model(&self.walls, i),

@@ -186,7 +186,9 @@ which drives them front to back, each against where the others stand by then:
   band it would sweep across on its way, and could come up on it during the move
   ([`player_leaves`](../src/traffic.rs#L425)): with cars keeping to places across their lanes, the
   player can drive beside one in its own lane, so the way over matters as much as where it ends.
-  It goes back if the player closes in while it is still on its own side of the line. Underneath that is a hard rule: a car whose
+  It goes back if the player closes in while it is still on its own side of the line, or a car in
+  no lane of its own (a chasing cop, the rival) comes up behind it there so fast it would have to
+  brake hard (`chaser_coming`). Underneath that is a hard rule: a car whose
   [`step`](../src/traffic.rs#L582) would touch the player or another car stays where it is. Because
   the crash test runs before traffic moves, every crash is the player driving into traffic. Over a
   20 000-frame drive the hard rule never fires; the gap rules keep everyone clear.
@@ -320,7 +322,9 @@ uploaded (`assets::load_recoloured_model`, `RIVAL_SWAP_CELLS`): the bodywork's y
 stripes' black. It shares the player's meshes and has a texture of its own, and it is a traffic
 model like any other, at index `RIVAL_CAR` after `TRAFFIC_CAR_ASSETS`, never picked for random
 traffic, so everything that handles a traffic car by its variant (collision, lamps, headlights,
-wrecks) handles it.
+wrecks) handles it. While the player drives the rival's own paint (`RIVAL_PAINT`), it is drawn
+the other way about, as the player's car in its own paint (`CarRunner::rival_turned`,
+`traffic_model`, which the renderer and the headlight beams draw traffic models through).
 
 **Coming.** A countdown of its own (`rival_due`, `--rival-every` seconds give or take half) runs
 down as the cops' does. Once it has, and no cop is about (on the road or chasing), the next
@@ -333,21 +337,29 @@ Until it chases, it drives as traffic does, and may even take an exit.
 `Rage` starts. `drive_rival` runs each step after the cops: the rage's next move
 (`Rage::step`, from what the rival sees: how far behind it is, whether it has an opening, whether
 it is lined up), then its place for that move, eased into along the road and across it as a
-chasing cop's is (`cops::Follow`):
+chasing cop's is (`cops::Follow`), but quicker (`RIVAL_RESPONSE`, `RIVAL_ACCEL`,
+`RIVAL_CLOSING_SPEED`, `RIVAL_SIDE_SPEED`):
 
-- **Tail:** in the player's wake, round the traffic (`cops::plan`, as the first cop with nothing
-  closed). After `RIVAL_WAIT_SECONDS`, with the player keeping to its line (`RIVAL_STEADY`), it
-  takes the first side with an opening (`rival::opening`): its passing line, a lane over from the
-  player, and the player's own line ahead, where it cuts in, both clear of the traffic. Clear for
-  the whole pass: each car is swept back by how far the player gains on it over
-  `RIVAL_PASS_SECONDS`.
+Its lines are kept between the road's rails where it is and `RIVAL_RAILS_LOOK` seconds on,
+the nearer of each (`rails_ahead_of`), so it is out of a lane that ends (an exit's, at its gore)
+before it ends, and never runs on past the gore beside the ramp.
+
+- **Tail:** in the player's wake, or a lane or two either way of it round the traffic
+  (`rival::clear_line`). After `RIVAL_WAIT_SECONDS`, with the player keeping to its line
+  (`RIVAL_STEADY`), it takes the first side with an opening (`rival::opening`): its passing line,
+  a lane over from the player, clear of the traffic for the whole pass (each car swept back by how
+  far the player gains on it over `RIVAL_PASS_SECONDS`), and the player's own line clear where it
+  cuts in for a moment (`RIVAL_CUT_IN_SECONDS`): a car further ahead in it the player has to get
+  round anyway, and the rival, in front by then, follows it round.
 - **Pass:** to `cut_ahead` in front of the player on its passing line. A car about to come into
-  its way before it is in front sends it back to the tail; once in front, it carries on.
-- **Ahead:** in the player's line, or the nearest line clear for `COP_LOOK_AHEAD` in front of it
-  (`cops::clear_line`), at `cut_ahead`: the cars' half lengths and `RIVAL_HEADWAY` seconds of the
-  speed between them, so the brake check is as fair at any speed. Lined up there (in the line,
-  and at the place) for `RIVAL_SETTLE_SECONDS` (`RIVAL_AGAIN_SECONDS` after a brake check), it
-  brakes; and if the player gets past it, it goes back on the tail.
+  its way before it is level with the player sends it back to the tail, to try again after
+  `RIVAL_RETRY_SECONDS`; once level, it carries on.
+- **Ahead:** in the player's line, or the nearest line it would not come up on a car in for
+  `RIVAL_LOOK_SECONDS` (`rival::clear_line`), at `cut_ahead`: the cars' half lengths and
+  `RIVAL_HEADWAY` seconds of the speed between them, so the brake check is as fair at any speed.
+  Lined up there (in the line, and at the place) for `RIVAL_SETTLE_SECONDS`
+  (`RIVAL_AGAIN_SECONDS` after a brake check), it brakes; and if the player gets past it, it goes
+  back on the tail.
 - **Brake:** off its `Follow` along the road: its own speed (`rival::brake_speed`) down to
   `RIVAL_BRAKE_TO` of what it was over `RIVAL_BRAKE_DOWN`, held `RIVAL_BRAKE_HOLD`, back over
   `RIVAL_BRAKE_UP`, in the line it braked in. Its brake lights are held on (`Driver::hold_brakes`)
@@ -355,7 +367,23 @@ chasing cop's is (`cops::Follow`):
   it, and one who taps the brakes (most of the `BRAKE_LIMIT` they allow) within about 0.6 s, or
   moves over, does not (`rival`'s tests run the two speeds against each other at 14, 25 and 45).
 
-Like a cop it keeps off the player's car, from behind or now in front, but not as it brakes: the
+**Keeping off the traffic.** Unlike a cop, it never drives into a car it can see. Each step,
+before it moves, `rival::keep` reads the traffic around it, and the player's car but as it brakes
+(`Keep`): along the road, for each car in its line (or coming into it within
+`RIVAL_ACROSS_LOOK`, either moving over), the slowest it may drop back from the player and still
+stop short of it braking at `RIVAL_TRAFFIC_BRAKE` (a step at a time); across it, how far it may
+go before it touches a car beside it (`side`), and how far it may set out for, short of the line
+of any car it could not stop for there (`reach`, which `clear_line` keeps to, so it never stops
+half way between lanes, and which every line it heads for is held to, `Keep::reaching`, its
+passing line too). Setting out to come past, it counts a car moving over into its passing lane
+within `RIVAL_MERGE_LOOK` as in it. After its step, `Keep::along` holds it to that, its own speed changing
+no faster than `RIVAL_HARDEST_BRAKE` (allowing for the player's speeding up or slowing down,
+which it is reckoned against), and lights its brake lights while it brakes harder than it meant
+to; `Keep::across` stops it at a car beside it. So it brakes for a slow car in its way, and only
+a car cutting in nearer than it can stop for is hit.
+
+As a cop does it keeps off the player's car, from behind or in front, but not as it brakes, nor
+while the car ahead of it holds it back (`Along::held`): then the player can drive into it. The
 player's crash test (`touches`) leaves out chasing cars, but not the rival, so driving into it is
 an ordinary crash. In view it hits a car it has not got round (`cops::hits`), and a near miss
 with it on the tail squeezes it into one side of the gap, as a cop. Its crash is a cop's
@@ -363,7 +391,9 @@ with it on the tail squeezes it into one side of the gap, as a cop. Its crash is
 the rage, for `RIVAL_CRASH_POINTS`. Nothing else does: there is no lost count, and holding `Up`
 does nothing to it. Taking an exit dooms it wherever it is: like a cop on the player's tail in
 the exit's lane, it drives on as a `Ghost` into the crash cushion at the gore
-(`crash_into_cushion`), for the same bonus. A replay takes it off the road; `--road-rage` sends a
+(`crash_into_cushion`), for the same bonus. In front of the player, already past the gore, it
+swerves for the exit too late and hits the barrier on that side where it is (`Ghost::beside`): its
+crash plays out on the road left from there, between its rails. A replay takes it off the road; `--road-rage` sends a
 new one after the player as each run starts, as `--chase` does a cop (`send_after_the_player`).
 
 ### Crashes
@@ -1371,18 +1401,26 @@ looks up (`Showroom::menu`). They stand where the driving HUD's do (`top_rects`,
 `TopLayout` has them): a green CARS sign where the score's plate stands and as tall, its
 lettering (`HUD_SHOWROOM_PT`) shrunk if need be to stand clear of the U-turn sign; and at the
 foot, where the main menu's wheel stands, a wheel of the player's car's paints (`CAR_PAINTS`: each
-one's name, its bodywork's and its stripes' colours, the best score that unlocks it, the word
-hinting how, and whether it is hidden while it is locked). Each paint on the wheel is a ribbon
+one's name, its bodywork's and its stripes' colours, the best score that unlocks it, and
+whether it is hidden while it is locked). Each paint on the wheel is a ribbon
 (`paint_wheel`): a rounded bar in its bodywork's colour (`CarPaint::swatch`; the car's own from
 `CAR_OWN_COLOURS`) with one stripe along it in its stripes', edged in white, `HUD_RIBBON_*` its
 proportions. The car is drawn in the paint shown (`Showroom::shown`, `CarRunner::paint_drawn`);
 `Space` or a tap on the band (`wheel::step`'s press) picks it as the one driven
 (`CarRunner::driven`) and begins the way back, but for one not unlocked yet
-(`showroom::unlocked`, against `CarRunner::best_ever`), which can't be picked. Going back by
-the U-turn sign or `Escape` leaves the paint driven as it was. A locked paint's hint (`showroom::hint`)
-stands on a yellow sign under the CARS sign, where the spare life's sign stands while
-driving and as tall, the same width whichever it shows. A hidden paint, while it is locked
-(`showroom::hidden`), stands on the wheel as `HIDDEN_PAINT`, with no ribbon and no hint.
+(`Unlocks::unlocked`, against `CarRunner::best_ever`), which can't be picked. Going back by
+the U-turn sign or `Escape` leaves the paint driven as it was. A locked paint's hint
+(`Unlocks::hint`: the score it takes, in thousands or millions, `showroom::score_word`) stands
+on a yellow sign under the CARS sign, where the spare life's sign stands while driving and as
+tall, as wide as the widest hint this launch can show (`Unlocks::hints`) whichever it shows. A
+hidden paint, while it is locked (`Unlocks::hidden`), stands on the wheel as `HIDDEN_PAINT`,
+with no ribbon and no hint.
+
+**Unlocking** (`showroom::Unlocks`, `CarRunner::unlocks`): each paint at its `CarPaint::unlock_at`,
+unless `--unlock-at PAINT=SCORE` gives it another for the launch (`Unlocks::at`), and any
+`--unlock` names unlocked whatever the best (`Unlocks::given`). Everything that asks whether a
+paint is unlocked asks it: CARS, the NEW COLOR UNLOCKED banner (`beat_best_ever`), and the save's
+paint as it is read.
 
 **The paints.** Each is the player's car with two cells of its colour atlas filled
 (`CAR_PAINT_CELLS`, the cells the rival swaps: the bodywork's yellow and the stripes' black) before

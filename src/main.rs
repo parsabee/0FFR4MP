@@ -43,11 +43,13 @@
 //! its beacons flashing.
 //!
 //! Every two minutes or so, when no cop is about, the rival comes: the
-//! player's own car, black with a yellow stripe, faster than the traffic. Once
-//! the player gets past it, it chases it, and when the moment is right it
-//! comes past, cuts in front and brake-checks it, again and again: a tap of
-//! the brakes or a move into another lane gets the player clear, driving into
-//! it ends the run. It never gives up: only making it crash, or taking an exit
+//! player's own car, black with a yellow stripe (yellow with black, if the
+//! player drives its black), faster than the traffic. Once the player gets
+//! past it, it chases it, a better driver than a cop, braking for the
+//! traffic rather than hitting it, and when the moment is right it comes
+//! past, cuts in front and brake-checks it, again and again: a tap of the
+//! brakes or a move into another lane gets the player clear, driving into it
+//! ends the run. It never gives up: only making it crash, or taking an exit
 //! (which it follows the player into, hitting the barrels), ends its chase,
 //! for a bonus. A black ROAD RAGE sign stands in the HUD's corner while it
 //! chases. `--rival-every <SECONDS>` sets how often it comes, and `--road-rage`
@@ -382,7 +384,8 @@ struct Cli {
     chase: bool,
 
     /// How often the rival comes, the black car with the yellow stripe that
-    /// brake-checks you: the seconds between one and the next, on average
+    /// brake-checks you (yellow with black, if you drive its black): the
+    /// seconds between one and the next, on average
     /// (each gap give or take half of that). It never comes while a cop is
     /// about.
     #[arg(long, value_name = "SECONDS", default_value_t = config::RIVAL_EVERY, value_parser = seconds)]
@@ -417,6 +420,87 @@ struct Cli {
     /// your best nor the paint you pick.
     #[arg(long, value_name = "SCORE")]
     best: Option<u64>,
+
+    /// Have these of the car's paints unlocked in CARS whatever your best,
+    /// for this launch: their names on its wheel, comma separated (blue,
+    /// red, green, rival), or `all`. Your best and the paint you pick
+    /// are still saved, but a paint given this way is yours to drive only
+    /// while it is given.
+    #[arg(long, value_name = "PAINTS", value_delimiter = ',', value_parser = paints_given)]
+    unlock: Vec<Given>,
+
+    /// The best score that unlocks each paint in CARS, for this launch, in
+    /// place of its own: PAINT=SCORE, comma separated, the score a number or
+    /// in thousands or millions (`--unlock-at blue=500,rival=2.5k`). A run
+    /// that beats it shows NEW COLOR UNLOCKED at its end, as ever.
+    #[arg(long, value_name = "PAINT=SCORE", value_delimiter = ',', value_parser = paint_at)]
+    unlock_at: Vec<(usize, u64)>,
+}
+
+/// A paint `--unlock` gives: one, by its row of [`config::CAR_PAINTS`], or
+/// all of them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Given {
+    /// This paint.
+    One(usize),
+    /// Every paint.
+    All,
+}
+
+/// The paint named `name` on the showroom's wheel, by its row of
+/// [`config::CAR_PAINTS`]: its name's first word, in any case (`white` for
+/// WHITE/BLACK, `rival` for RIVAL).
+fn paint_named(name: &str) -> Result<usize, String> {
+    let name = name.trim().to_lowercase();
+    let word = |paint: &config::CarPaint| paint.name.split('/').next().unwrap_or("").to_lowercase();
+    config::CAR_PAINTS
+        .iter()
+        .position(|paint| word(paint) == name)
+        .ok_or_else(|| {
+            let names: Vec<String> = config::CAR_PAINTS.iter().map(word).collect();
+            format!("`{name}` is not a paint: {}", names.join(", "))
+        })
+}
+
+/// A paint for `--unlock`: one named on the wheel ([`paint_named`]), or
+/// `all`.
+fn paints_given(text: &str) -> Result<Given, String> {
+    if text.trim().eq_ignore_ascii_case("all") {
+        return Ok(Given::All);
+    }
+    paint_named(text).map(Given::One)
+}
+
+/// A paint and the best score that unlocks it, for `--unlock-at`:
+/// `PAINT=SCORE`, the score a whole number, or in thousands (`k`) or
+/// millions (`m`), to a fraction (`2.5k`). Not the car's own, which is
+/// always unlocked.
+fn paint_at(text: &str) -> Result<(usize, u64), String> {
+    let (name, score) = text
+        .split_once('=')
+        .ok_or_else(|| format!("`{text}` is not PAINT=SCORE"))?;
+    let paint = paint_named(name)?;
+    if paint == 0 {
+        return Err(format!(
+            "`{}` is the car's own paint: it is always unlocked",
+            name.trim()
+        ));
+    }
+    let score = score.trim().to_lowercase();
+    let (number, unit) = match score.strip_suffix('k') {
+        Some(number) => (number, 1e3),
+        None => match score.strip_suffix('m') {
+            Some(number) => (number, 1e6),
+            None => (score.as_str(), 1.0),
+        },
+    };
+    let points = number
+        .parse::<f64>()
+        .ok()
+        .map(|n| n * unit)
+        .filter(|points| points.is_finite() && *points >= 0.0 && *points < 1e18)
+        .ok_or_else(|| format!("`{score}` is not a score"))?;
+    Ok((paint, points.round() as u64))
 }
 
 /// A number of seconds for a flag: more than none, and finite.
@@ -564,6 +648,22 @@ impl Cli {
 
     /// The game the flags ask for: its time of day, how fast and where it
     /// begins.
+    /// How the paints unlock this launch: as ever, but for `--unlock-at`'s
+    /// scores and `--unlock`'s paints.
+    fn unlocks(&self) -> showroom::Unlocks {
+        let mut unlocks = showroom::Unlocks::default();
+        for &(paint, score) in &self.unlock_at {
+            unlocks.at[paint] = score;
+        }
+        for given in &self.unlock {
+            match *given {
+                Given::One(paint) => unlocks.given[paint] = true,
+                Given::All => unlocks.given = [true; showroom::PAINTS],
+            }
+        }
+        unlocks
+    }
+
     fn game(&self) -> CarRunner {
         let speed = config::START_SPEEDS[usize::from(self.speed - 1)];
         let game = CarRunner::new()
@@ -580,7 +680,8 @@ impl Cli {
             .with_rival_every(self.rival_every)
             .with_road_rage(self.road_rage)
             .with_extra_life(self.extra_life)
-            .with_ambulance_every(self.ambulance_every);
+            .with_ambulance_every(self.ambulance_every)
+            .with_unlocks(self.unlocks());
         if self.descent {
             return game.at_descent(self.two_way);
         }
@@ -1068,6 +1169,45 @@ mod tests {
         }
         // One chase or the other.
         assert!(parse(&["offramp", "--road-rage", "--chase"]).is_err());
+    }
+
+    #[test]
+    fn the_unlock_flags_give_paints_and_set_the_scores_that_unlock_them() {
+        let parse = |args: &[&str]| Cli::try_parse_from(args).map(|cli| cli.game().unlocks);
+        let plain = parse(&["offramp"]).expect("valid");
+        assert_eq!(plain, showroom::Unlocks::default());
+        // Given, by name, in any case.
+        let given = parse(&["offramp", "--unlock", "White,rival"]).expect("valid");
+        assert_eq!(given.given, [false, true, false, false, false, true]);
+        assert!(given.unlocked(5, 0) && !given.unlocked(2, 0));
+        let all = parse(&["offramp", "--unlock", "all"]).expect("valid");
+        assert!((0..showroom::PAINTS).all(|paint| all.unlocked(paint, 0)));
+        // Their scores, the rest as ever.
+        let at = parse(&[
+            "offramp",
+            "--unlock-at",
+            "blue=500,rival=2.5k",
+            "--unlock-at",
+            "green=1M",
+        ])
+        .expect("valid");
+        assert_eq!(at.at, [0, 0, 500, 20_000, 1_000_000, 2_500]);
+        assert_eq!(at.hint(2, 0).as_deref(), Some("500"));
+        // Both at once: a given paint is unlocked whatever its score.
+        let both =
+            parse(&["offramp", "--unlock", "red", "--unlock-at", "red=5000"]).expect("valid");
+        assert!(both.unlocked(3, 0));
+        for bad in [
+            "purple=10",
+            "blue",
+            "blue=",
+            "blue=-5",
+            "blue=lots",
+            "yellow=100",
+        ] {
+            assert!(parse(&["offramp", "--unlock-at", bad]).is_err(), "{bad}");
+        }
+        assert!(parse(&["offramp", "--unlock", "purple"]).is_err());
     }
 
     #[test]
