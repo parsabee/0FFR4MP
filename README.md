@@ -56,6 +56,38 @@ GPU and no Metal device**, prints `smoke: 120 frames OK`, and exits 0 — so it 
 headless CI runners. Headless input is empty after the opening start tap, so the car
 runs straight down the middle lane: a fully deterministic run.
 
+### In a web browser
+
+Offramp also runs in a web page, as WebAssembly on WebGPU, through Stick Shift Engine's
+browser host (`stickshift-web`). It needs a browser with WebGPU: a recent Chrome, Edge or
+Safari.
+
+```sh
+rustup target add wasm32-unknown-unknown       # once
+cargo install wasm-bindgen-cli --version 0.2.128 --locked  # once: Cargo.lock's wasm-bindgen
+./scripts/web.sh serve                         # build into target/web, serve it at localhost:8000
+```
+
+`scripts/web.sh` builds the game for `wasm32-unknown-unknown`, runs `wasm-bindgen` for its
+JavaScript glue, and puts it in `target/web` with the page ([`web/index.html`](web/index.html))
+and the files the game loads. Any static web server can serve that folder.
+
+The page fetches every file the game loads before it starts (a page has no filesystem),
+counting them in on a green sign, then opens on the title as the window does. The keys go
+to the game from the start; the sound starts at your first key or click, the earliest a
+page may play it. Your best and the paint you drive are kept in the page's `localStorage`.
+The address carries the flags the command line does: `?road-rage&seed=42&unlock=blue,rival`
+runs as `--road-rage --seed 42 --unlock blue,rival` would (the window's own, `--record`,
+`--device` and `--diagnostics`, do nothing there).
+
+What differs from the window:
+
+- **No QUIT** on the main menu: the page is the game. QUIT on the pause menu and the
+  game-over screen still goes back to the main menu.
+- **No smoke, sparks, tyre smoke or rain drops yet**: the engine's WebGPU renderer does
+  not draw particles yet (the engine's ARCHITECTURE: "Not yet ported: drawing particles").
+  Everything else draws as it does in the window.
+
 ### In an iPhone's or iPad mini's window
 
 `--device <DEVICE>` runs the game in a window the size and shape of a device's screen, in its
@@ -150,8 +182,10 @@ OFFRAMP_ASSETS=/path/to/assets cargo run -p offramp -- --smoke
 ```
 
 Only the files the demo loads ship in an installed `assets/` (the models, `road.gltf` and `road_wear.gltf`, the
-sounds, `font.bin` and its licence `font-OFL.txt`, and the engine's logo, `engine_logo.gltf` and
-`engine_logo.png`); the baker sources (`asphalt_src.jpg`, `font.ttf`) stay in the source tree.
+sounds, `font.bin` and its licence `font-OFL.txt`, and the engine's logo, `engine_logo.gltf`, its
+image inside it); the baker sources (`asphalt_src.jpg`, `font.ttf`) stay in the source tree. Every
+asset the game loads is loaded from its file's bytes ([`src/files.rs`](src/files.rs)), so each
+`.gltf` carries its buffers and images inside it: a web page has no folder to look beside it in.
 
 ### Controls
 
@@ -765,8 +799,10 @@ One line per module in [`src/`](src), and what it owns:
 
 | Module | Owns |
 | --- | --- |
-| [`main.rs`](src/main.rs) | The binary: CLI parsing, the windowed entry (builds the Metal backend and injects it via a factory), and the `--smoke` oracle. |
-| [`asset_root.rs`](src/asset_root.rs) | Finds the `assets/` directory once at startup (`$OFFRAMP_ASSETS`, an installed `share/offramp/assets`, or the checkout) and joins asset names onto it. |
+| [`main.rs`](src/main.rs) | The binary: CLI parsing, the windowed entry (builds the Metal backend and injects it via a factory), and the `--smoke` oracle; in a web page, the web entry (`web.rs`). |
+| [`web.rs`](src/web.rs) | The web build's entry (wasm32 only): fetches every file the game loads (listed by `build.rs`), counting them in on the page, reads the flags from the page's address, and starts the game in the page's canvas through the engine's browser host. |
+| [`asset_root.rs`](src/asset_root.rs) | Finds the `assets/` directory once at startup (`$OFFRAMP_ASSETS`, an installed `share/offramp/assets`, or the checkout; in a web page, `assets/` beside it) and joins asset names onto it. |
+| [`files.rs`](src/files.rs) | The game's files, read by path: from disk natively, from the files the page fetched in a web page; a glTF imported from its bytes, and the load-once cache of imported, uploaded scenes every model goes through. |
 | [`config.rs`](src/config.rs) | Every tuning constant, grouped by area — lanes/speed/camera, the road's curves, car physics, car fit, asset file names, the city's kits, models and districts, guardrail, terrain, the far city band, HUD, the six times of day, night lights, audio mix. No logic. |
 | [`rng.rs`](src/rng.rs) | Deterministic randomness: the seeded SplitMix64 lane PRNG, and the independent per-lot hash that picks cosmetic variants (each traffic car's model and colour, and which buildings light their windows) without perturbing it. |
 | [`road.rs`](src/road.rs) | The road's centreline: straights and curves that ease in and out (spirals into and out of each arc), laid ahead from the seed as the session goes and growing sharper over its first ten minutes of driving, never tighter than the car can take at top speed. Every position on the road goes through it. It also lays the interchanges (what crosses, on which side), and when the player takes a ramp it re-lays itself along it, onto the other level, two-way or one-way. |
@@ -794,8 +830,8 @@ One line per module in [`src/`](src), and what it owns:
 | [`handbook.rs`](src/handbook.rs) | The driver's handbook's words: three sections, each a page, its numbered rules and the road sign pictured beside each. Pure; `hud.rs` sets them on the page. |
 | [`pager.rs`](src/pager.rs) | Pages side by side, one shown at a time (the handbook's): turned a page at a time by the keys, swiped across by the mouse and settling on the nearest or, swiped far enough, the next; stopping at the first and the last, giving a little past them; easing from page to page. Pure; `hud.rs` draws it, `game.rs` feeds it the input. |
 | [`showroom.rs`](src/showroom.rs) | CARS' showroom (and the driver's handbook's, the same place, its `Room`): the move there and back (looking up from the drone, rising into the sky, the world moving on at the top, coming down still looking up and looking down at the car; the turn between the two ways it looks, made up in the sky), how opaque the main menu and the showroom's signs are, and how the car floats and turns; which paints a best score unlocks, their names and hints. Pure; `game.rs` moves the world and points the camera, `hud.rs` draws the signs. |
-| [`save.rs`](src/save.rs) | The save: the best score of any run and the paint driven, kept from one launch to the next in a small text file in the user's application support folder; a missing or unreadable one is a fresh save. |
-| [`menu.rs`](src/menu.rs) | The menus' choices (the main menu's DRIVE, HANDBOOK, CARS and QUIT, the pause menu's RESUME and QUIT, the game-over screen's RESTART and QUIT), each menu a wheel of them (`wheel.rs`), and the mouse as a step sees it. Pure; `game.rs` reads the input and does what was pressed, `hud.rs` draws them. |
+| [`save.rs`](src/save.rs) | The save: the best score of any run and the paint driven, kept from one launch to the next in a small text file in the user's application support folder (in a web page, in its `localStorage`); a missing or unreadable one is a fresh save. |
+| [`menu.rs`](src/menu.rs) | The menus' choices (the main menu's DRIVE, HANDBOOK, CARS and QUIT, no QUIT in a web page, the pause menu's RESUME and QUIT, the game-over screen's RESTART and QUIT), each menu a wheel of them (`wheel.rs`), and the mouse as a step sees it. Pure; `game.rs` reads the input and does what was pressed, `hud.rs` draws them. |
 | [`hud.rs`](src/hud.rs) | The on-screen HUD, laid out as freeway signs: loads the SDF font atlas and the engine's logo and draws the title (the engine's logo, the game's sign and the main menu's buttons, each fading as the title has it), the main menu's and the showroom's wheels, the showroom's signs (CARS, the hint to a locked paint and the U-turn sign), the pause button and the pause menu, the score plate and the spare life's and "×2" signs beside it, the POLICE PURSUIT and ROAD RAGE signs, the game-over plaque and board, their night glow, and the screen washes through the engine's 2D overlay seam. Allocation-free, letter-spaced text via `StackStr` + `FontAtlas::layout`. |
 | [`signs.rs`](src/signs.rs) | The sign kit the HUD is built from: rounded plates (nine-sliced), key-cap outlines, arrows, the multiplication sign, the spare life's cross, and the pictures (a warning diamond, a stop sign's octagon and more) as signed-distance fields generated at startup, and the glow atlas for their night glow. |
 
@@ -862,7 +898,7 @@ font's full licence text is committed alongside it as `assets/font-OFL.txt`.
 | `sign_highway.glb` (the exit signs over the road) | **Kenney** City Kit (Roads) 2.2, its `sign-highway` model, its left panel taken off and its colour map embedded ([kenney.nl](https://kenney.nl/assets/city-kit-roads)) | CC0 1.0 — public domain, no attribution required |
 | `city/trees/*.glb` (the suburbs' street trees: `tree_default`, `tree_small`, `tree_simple`) | **Kenney** Nature Kit 2.1 ([kenney.nl](https://kenney.nl/assets/nature-kit)), their bark recoloured in the files to the woods' brown, their leaves painted in code in the fall's colours | CC0 1.0 — public domain, no attribution required |
 | `forest/*.glb` (the woods on the interchanges' open ground: `tree_pineTallA`–`D`, `tree_pineSmallC`, `plant_bush`, `plant_bushLarge`, `plant_flatTall`, `plant_flatShort`, `log_large`, `stump_old`, `rock_largeA`) | **Kenney** Nature Kit 2.1 ([kenney.nl](https://kenney.nl/assets/nature-kit)), recoloured in code to a northwest wood's | CC0 1.0 — public domain, no attribution required |
-| `engine_logo.png`, and `engine_logo.gltf`, a quad wearing it (the title's opening) | **Stick Shift Engine**'s logo, its `docs/images/logo-dark.svg` ([StickShiftEngine](https://github.com/parsabee/StickShiftEngine)) rendered 1024 pixels wide on clear | Apache License 2.0, as the engine is |
+| `engine_logo.gltf`, a quad wearing the logo, its PNG embedded (the title's opening) | **Stick Shift Engine**'s logo, its `docs/images/logo-dark.svg` ([StickShiftEngine](https://github.com/parsabee/StickShiftEngine)) rendered 1024 pixels wide on clear | Apache License 2.0, as the engine is |
 | `asphalt_src.jpg` (baked into `road.gltf` and `road_wear.gltf`) | **Poly Haven** [`asphalt_02`](https://polyhaven.com/a/asphalt_02) diffuse | CC0 1.0 — public domain, no attribution required |
 | `font.ttf` (baked into `font.bin`) | **Overpass** ExtraBold, © 2021 The Overpass Project Authors ([RedHatOfficial/Overpass](https://github.com/RedHatOfficial/Overpass)) | SIL Open Font License 1.1 — see `assets/font-OFL.txt` |
 | `runner_loop.wav` (music) | Generated for this project with **Claude** (Anthropic) | CC0 1.0 — public domain, no attribution required |

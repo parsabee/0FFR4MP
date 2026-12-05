@@ -104,6 +104,15 @@
 //! chases and the time of day) and a summary, in
 //! `diagnostics/offramp-<time>/`. `--diagnostics` starts one at launch.
 //!
+//! # In a web page
+//!
+//! Built for `wasm32-unknown-unknown` (`scripts/web.sh`), the game runs in a
+//! web page on WebGPU through the engine's browser host, `stickshift-web`. The
+//! page fetches the files the game loads first; the page's address carries the
+//! flags (`?road-rage&seed=42`); the save is kept in its `localStorage`; and
+//! the main menu has no QUIT. The engine's WebGPU renderer does not draw
+//! particles yet, so the smoke, sparks and rain are missing there.
+//!
 //! # Controls
 //!
 //! - **Left** — steer left, for as long as it is held.
@@ -138,6 +147,12 @@
 //!   scenery hash.
 //! - [`asset_root`] — where `assets/` lives at runtime (`$OFFRAMP_ASSETS`, an
 //!   installed `share/offramp/assets`, or the source checkout), resolved once.
+//! - [`files`] — the game's files read by path (from disk, or in a web page
+//!   from the files it fetched), a glTF imported from its bytes, and the
+//!   load-once cache every model goes through.
+//! - `web` (in a web page only) — the web build's entry: fetches the files,
+//!   reads the flags from the page's address, and starts the game in its
+//!   canvas.
 //! - [`assets`] — glTF import through `stickshift-assets`, fit transforms, which
 //!   parts glow after dark, and the vertex-layout helpers.
 //! - [`scenery`] — procedural geometry (guardrails, streetlights, hill terrain)
@@ -201,6 +216,9 @@
 // targets by default, but CI's explicit `-D rustdoc::private_intra_doc_links`
 // (meant for the library crates) re-denies it and fails `cargo doc`.
 #![allow(rustdoc::private_intra_doc_links)]
+// In a web page there is no command line, window, recording or diagnostics:
+// what only the native launch uses lies idle there.
+#![cfg_attr(target_arch = "wasm32", allow(dead_code))]
 
 use clap::Parser;
 
@@ -214,6 +232,7 @@ mod crack;
 mod crash;
 mod daytime;
 mod exit_signs;
+mod files;
 mod forest;
 mod game;
 mod handbook;
@@ -234,6 +253,8 @@ mod title;
 mod traffic;
 mod vehicle;
 mod weather;
+#[cfg(target_arch = "wasm32")]
+mod web;
 mod wheel;
 
 // The tests' and the demo recorder's driver; the game itself never uses it.
@@ -700,6 +721,14 @@ impl Cli {
     }
 }
 
+/// In a web page: fetch the game's files and run it in the page's canvas
+/// ([`web`]).
+#[cfg(target_arch = "wasm32")]
+fn main() {
+    wasm_bindgen_futures::spawn_local(web::run());
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 fn main() {
     let mut cli = Cli::parse();
 
@@ -823,8 +852,9 @@ fn run_windowed(game: &mut CarRunner, config: stickshift_core::RunConfig) {
     );
 }
 
-/// Non-macOS fallback: no Metal backend, run against the null seam.
-#[cfg(not(target_os = "macos"))]
+/// Non-macOS fallback: no Metal backend, run against the null seam. (A web
+/// page runs the game through [`web`] instead.)
+#[cfg(not(any(target_os = "macos", target_arch = "wasm32")))]
 fn run_windowed(game: &mut CarRunner, config: stickshift_core::RunConfig) {
     stickshift_core::run_with_config(game, None, config);
 }

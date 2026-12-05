@@ -53,7 +53,11 @@ pub(crate) trait Choice: Copy + PartialEq + Sized + 'static {
 }
 
 impl Choice for MainChoice {
+    #[cfg(not(target_arch = "wasm32"))]
     const ALL: &'static [Self] = &[Self::Drive, Self::Handbook, Self::Unlockables, Self::Quit];
+    /// In a web page there is nothing to quit to: the page is the game.
+    #[cfg(target_arch = "wasm32")]
+    const ALL: &'static [Self] = &[Self::Drive, Self::Handbook, Self::Unlockables];
 
     fn legend(self) -> &'static str {
         match self {

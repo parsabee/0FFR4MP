@@ -823,8 +823,14 @@ Every model the demo draws is a committed glTF file imported exactly once throug
   mesh (the road tile and the wear atlas, for their textures; the deck and the worn pieces on it
   are built per lot, bent along the road).
 
-Both go through [`AssetCache::load`](https://github.com/parsabee/StickShiftEngine/blob/v0.2.2/crates/stickshift-assets/src/lib.rs), which dedups by path so
-one file is parsed and uploaded once (the engine's "upload once, reference by handle" rule). The *fit*
+Both go through the game's own [`AssetCache::load`](../src/files.rs), which dedups by path so
+one file is parsed and uploaded once (the engine's "upload once, reference by handle" rule). It
+is the engine's `stickshift_assets::AssetCache` read through the game's files
+([`files.rs`](../src/files.rs)): each file's bytes are imported (`stickshift_assets::import_slice`)
+and uploaded (`upload_scene`), so every model, the font atlas, the logo and (when they are heard)
+the sounds (`Audio::load_bytes`) load from bytes. Natively the bytes come from disk; in a web page,
+which has no filesystem, from the files the page fetched before the game started
+([§8](#the-web-build)). A `.gltf` must therefore carry its buffers and images inside it. The *fit*
 functions turn a model's authored bounds into a placement transform:
 [`fit_transform`](../src/assets.rs#L700) scales a car so its longer horizontal
 extent is `CAR_LEN`, yaws it to face `-Z`, and lifts its underside to the road;
@@ -1759,6 +1765,32 @@ resolution. It comes from the engine's windowed entry, not the demo. The only de
 code is the HUD's UI scale in [hud.rs](../src/hud.rs), which keeps the text the
 same size at every resolution. Draw distance scales the demo's 180-unit reach and its fog together
 (0.5× / 0.75× / 1×). See [GETTING_STARTED.md](https://github.com/parsabee/StickShiftEngine/blob/v0.2.2/docs/GETTING_STARTED.md#graphics-settings-the-built-in-menu-or-your-own-ui).
+
+### The web build
+
+The same binary crate builds for `wasm32-unknown-unknown` and runs in a web page, on WebGPU,
+through the engine's browser host (`stickshift_web::start`): `main` there spawns
+[`web::run`](../src/web.rs), and the window's code (the CLI's run, the winit runner, recording,
+diagnostics) is compiled out. The engine's `stickshift-core` is built without `windowed` there
+(the game's `Cargo.toml` turns it on natively only), and `stickshift-web` comes in.
+
+- **Files.** [`build.rs`](../build.rs) lists every runtime file under `assets/` (models, the
+  sounds, the font atlas). `web::run` fetches them all at once from `assets/` beside the page,
+  counting them in on the page's status line, and hands them to `files::provide`; from then on
+  `files::read` serves them by the same paths the native build reads from disk
+  (`asset_root::init` is `assets` there).
+- **Flags.** The page's address is read as the command line: `?road-rage&seed=42` is
+  `--road-rage --seed 42` (`web::query_args`), parsed by the same `Cli`, so `Cli::game` builds the
+  game alike. The window's own flags do nothing.
+- **The save** goes to the page's `localStorage` under `offramp.save` (`save::default_path` and
+  `Save::load`/`store` there), in the same text.
+- **The menu** has no QUIT (`MainChoice::ALL`): there is nothing to quit to.
+- **Not drawn there yet:** particles (the wreck's smoke, sparks, tyre smoke, rain), which the
+  engine's WebGPU backend does not draw yet. The game creates and feeds its emitters as ever.
+
+`scripts/web.sh` builds it (`cargo build --target wasm32-unknown-unknown`, then `wasm-bindgen
+--target web`) into `target/web` with [`web/index.html`](../web/index.html) and the runtime files.
+CI lints the web build (`cargo clippy --target wasm32-unknown-unknown -- -D warnings`).
 
 ---
 

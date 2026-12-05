@@ -53,6 +53,8 @@ mod crash;
 mod daytime;
 #[path = "../src/exit_signs.rs"]
 mod exit_signs;
+#[path = "../src/files.rs"]
+mod files;
 #[path = "../src/forest.rs"]
 mod forest;
 #[path = "../src/game.rs"]

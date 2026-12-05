@@ -26,17 +26,43 @@ precompiled-shaders = ["stickshift-render/precompiled-shaders"]
 clap = { version = "4.5", features = ["derive"] }
 stickshift-assets = { git = "https://github.com/parsabee/StickShiftEngine", branch = "main" }
 stickshift-camera = { git = "https://github.com/parsabee/StickShiftEngine", branch = "main" }
-stickshift-core = { git = "https://github.com/parsabee/StickShiftEngine", branch = "main" }
+# Without its winit runner (`windowed`) everywhere but natively, below: a web
+# page runs the game through `stickshift-web` instead.
+stickshift-core = { git = "https://github.com/parsabee/StickShiftEngine", branch = "main", default-features = false }
 stickshift-ecs = { git = "https://github.com/parsabee/StickShiftEngine", branch = "main" }
 stickshift-math = { git = "https://github.com/parsabee/StickShiftEngine", branch = "main" }
 stickshift-render-api = { git = "https://github.com/parsabee/StickShiftEngine", branch = "main" }
 stickshift-scene = { git = "https://github.com/parsabee/StickShiftEngine", branch = "main" }
+
+# Natively, the engine's winit runner: the game's window.
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+stickshift-core = { git = "https://github.com/parsabee/StickShiftEngine", branch = "main", features = ["windowed"] }
 
 # The Metal backend lives below the engine's render seam. Only the game binary
 # depends on `stickshift-render` (and thus `metal`); it constructs the backend and
 # hands it to the engine through a factory.
 [target.'cfg(target_os = "macos")'.dependencies]
 stickshift-render = { git = "https://github.com/parsabee/StickShiftEngine", branch = "main" }
+
+# In a web page (`wasm32-unknown-unknown`): the engine's browser host, which runs
+# the game in a canvas on WebGPU, and the page's glue (`src/web.rs`).
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+stickshift-web = { git = "https://github.com/parsabee/StickShiftEngine", branch = "main" }
+wasm-bindgen = "0.2"
+wasm-bindgen-futures = "0.4"
+js-sys = "0.3"
+web-sys = { version = "0.3", features = [
+    "console",
+    "Document",
+    "Element",
+    "HtmlCanvasElement",
+    "HtmlElement",
+    "Location",
+    "Node",
+    "Response",
+    "Storage",
+    "Window",
+] }
 
 # `image` and `fontdue` are dev-dependencies only: the asset bakers and the GIF
 # recorder use them. The game decodes its embedded PNGs through stickshift-assets.

@@ -127,13 +127,20 @@ pub(crate) fn init() -> Result<&'static Path, NotFound> {
     if let Some(root) = ROOT.get() {
         return Ok(root);
     }
-    let env = std::env::var_os(ENV_VAR);
-    let exe = std::env::current_exe().ok();
-    let root = resolve_from(
-        env.as_deref(),
-        exe.as_deref(),
-        Path::new(env!("CARGO_MANIFEST_DIR")),
-    )?;
+    // In a web page, `assets/` beside the page: the files it fetched, by
+    // those paths (`crate::files`).
+    #[cfg(target_arch = "wasm32")]
+    let root = PathBuf::from("assets");
+    #[cfg(not(target_arch = "wasm32"))]
+    let root = {
+        let env = std::env::var_os(ENV_VAR);
+        let exe = std::env::current_exe().ok();
+        resolve_from(
+            env.as_deref(),
+            exe.as_deref(),
+            Path::new(env!("CARGO_MANIFEST_DIR")),
+        )?
+    };
     Ok(ROOT.get_or_init(|| root))
 }
 

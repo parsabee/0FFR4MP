@@ -44,3 +44,8 @@ jobs:
       # The headless smoke oracle: 120 frames with no GPU.
       - name: Smoke oracle
         run: cargo run --locked -- --smoke
+
+      # The web build: the game as WebAssembly (rust-toolchain.toml installs the
+      # target) builds and lints clean.
+      - name: Clippy, web (wasm32, deny warnings)
+        run: cargo clippy --locked --target wasm32-unknown-unknown -- -D warnings

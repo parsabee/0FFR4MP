@@ -279,7 +279,7 @@ impl HudAssets {
 /// # Panics
 /// If the file is missing or wears no image: it is a committed asset.
 fn load_engine_logo(renderer: &mut dyn Renderer, path: &str) -> EngineLogo {
-    let scene = stickshift_assets::import_gltf(path)
+    let scene = crate::files::import(path)
         .unwrap_or_else(|e| panic!("import the engine's logo {path}: {e}"));
     let image = scene
         .meshes
@@ -384,15 +384,12 @@ struct TitleMenu {
 }
 
 /// The main menu's choices' legends, in order round its wheel.
-fn main_legends() -> [&'static str; 4] {
-    [
-        MainChoice::Drive.legend(),
-        MainChoice::Handbook.legend(),
-        MainChoice::Unlockables.legend(),
-        MainChoice::Quit.legend(),
-    ]
+fn main_legends() -> Vec<&'static str> {
+    MainChoice::ALL
+        .iter()
+        .map(|choice| choice.legend())
+        .collect()
 }
-const _: () = assert!(<MainChoice as Choice>::ALL.len() == 4);
 
 /// The pause menu's choices' legends, in order down its wheel.
 fn pause_legends() -> [&'static str; 2] {
@@ -547,7 +544,7 @@ struct TopRects {
 /// If the file is missing or malformed: it is a committed asset, so a bad one is a
 /// build error, not a runtime condition to recover from.
 pub(crate) fn load_font(renderer: &mut dyn Renderer, path: &str) -> (FontAtlas, TextureHandle) {
-    let data = std::fs::read(path).unwrap_or_else(|e| panic!("read font atlas {path}: {e}"));
+    let data = crate::files::read(path).unwrap_or_else(|e| panic!("read font atlas {e}"));
     assert!(
         data.len() >= 28 && &data[..4] == FONT_MAGIC,
         "{path} is not a KFNT font atlas",

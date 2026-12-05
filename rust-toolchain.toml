@@ -9,4 +9,6 @@
 [toolchain]
 channel = "1.91.0"
 components = ["rustfmt", "clippy", "rust-analyzer"]
+# The web build's (`scripts/web.sh`): the game as WebAssembly.
+targets = ["wasm32-unknown-unknown"]
 # targets = ["aarch64-apple-ios", "aarch64-apple-ios-sim"]  # uncomment for iOS (v0.2)

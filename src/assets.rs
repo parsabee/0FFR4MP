@@ -14,7 +14,7 @@
 //! bounds into a placement transform, and the small helpers the render pass
 //! ([`crate::render`]) uses to compose and pick among loaded parts.
 
-use stickshift_assets::AssetCache;
+use crate::files::AssetCache;
 use stickshift_core::Renderer;
 use stickshift_math::glam::{Mat4, Quat, Vec2, Vec3};
 use stickshift_math::Transform;
@@ -972,7 +972,7 @@ mod tests {
 
     #[test]
     fn each_paint_fills_the_cars_bodywork_and_stripes_and_nothing_else() {
-        let scene = stickshift_assets::import_gltf(asset_path(PLAYER_CAR_ASSET)).expect("import");
+        let scene = crate::files::import(&asset_path(PLAYER_CAR_ASSET)).expect("import");
         let atlas = scene
             .meshes
             .iter()
@@ -1023,7 +1023,7 @@ mod tests {
 
     #[test]
     fn the_rival_is_the_players_car_black_with_a_yellow_stripe() {
-        let scene = stickshift_assets::import_gltf(asset_path(PLAYER_CAR_ASSET)).expect("import");
+        let scene = crate::files::import(&asset_path(PLAYER_CAR_ASSET)).expect("import");
         let atlas = scene
             .meshes
             .iter()
