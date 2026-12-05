@@ -76,6 +76,8 @@ mod lanes;
 mod lighting;
 #[path = "../src/menu.rs"]
 mod menu;
+#[path = "../src/pad.rs"]
+mod pad;
 #[path = "../src/pager.rs"]
 mod pager;
 #[path = "../src/render.rs"]
