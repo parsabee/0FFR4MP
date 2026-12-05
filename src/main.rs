@@ -111,8 +111,8 @@
 //! web page on WebGPU through the engine's browser host, `stickshift-web`. The
 //! page fetches the files the game loads first; the page's address carries the
 //! flags (`?road-rage&seed=42`); the save is kept in its `localStorage`; and
-//! the main menu has no QUIT. The engine's WebGPU renderer does not draw
-//! particles yet, so the smoke, sparks and rain are missing there.
+//! the main menu has no QUIT. Everything else, the smoke, sparks, flames and
+//! rain included, draws as it does in the window.
 //!
 //! # Controls
 //!

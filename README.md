@@ -110,13 +110,10 @@ The address carries the flags the command line does: `?road-rage&seed=42&unlock=
 runs as `--road-rage --seed 42 --unlock blue,rival` would (the window's own, `--record`,
 `--device` and `--diagnostics`, do nothing there).
 
-What differs from the window:
-
-- **No QUIT** on the main menu: the page is the game. QUIT on the pause menu and the
-  game-over screen still goes back to the main menu.
-- **No smoke, sparks, tyre smoke or rain drops yet**: the engine's WebGPU renderer does
-  not draw particles yet (the engine's ARCHITECTURE: "Not yet ported: drawing particles").
-  Everything else draws as it does in the window.
+The main menu has no QUIT, since the page is the game; QUIT on the pause menu and the
+game-over screen still goes back to the main menu. Everything draws as it does in the window,
+the smoke, sparks, flames, tyre smoke and rain included: the engine's WebGPU renderer spawns,
+moves and draws the particles on the GPU as its Metal one does.
 
 ### In an iPhone's or iPad mini's window
 
