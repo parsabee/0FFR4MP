@@ -2,6 +2,8 @@
 
 An endless freeway runner on [Stick Shift Engine](https://github.com/parsabee/StickShiftEngine).
 
+<h2 align="center"><a href="https://parsabee.github.io/0FFR4MP/">▶ Play Here</a></h2>
+
 <div align="center">
 
 [![CI](https://github.com/parsabee/0FFR4MP/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/parsabee/0FFR4MP/actions/workflows/ci.yml)
@@ -100,8 +102,10 @@ Pages on with **GitHub Actions** as its source (Settings ▸ Pages), and the nex
 
 The page fetches every file the game loads before it starts (a page has no filesystem),
 counting them in on a green sign, then opens on the title as the window does. The keys go
-to the game from the start; the sound starts at your first key or click, the earliest a
-page may play it. Your best and the paint you drive are kept in the page's `localStorage`.
+to the game from the start; the sound starts at your first key, click or tap, the earliest a
+page may play it (on an iPhone, even with the ring switch on silent). On a phone the page
+fills the screen above the browser's toolbars, and the menus work by touch, but driving
+takes the arrow keys: there are no touch controls yet. Your best and the paint you drive are kept in the page's `localStorage`.
 The address carries the flags the command line does: `?road-rage&seed=42&unlock=blue,rival`
 runs as `--road-rage --seed 42 --unlock blue,rival` would (the window's own, `--record`,
 `--device` and `--diagnostics`, do nothing there).

@@ -7,9 +7,16 @@
 <title>Offramp</title>
 <meta name="description" content="Offramp: an endless freeway runner, played in your browser.">
 <style>
-  html, body { margin: 0; height: 100%; background: #000; overflow: hidden; }
-  /* The host sizes the drawing buffer from the canvas's CSS size. */
-  #offramp { display: block; width: 100vw; height: 100vh; outline: none; touch-action: none; }
+  html, body { margin: 0; height: 100%; background: #000; overflow: hidden; overscroll-behavior: none; }
+  /* The host sizes the drawing buffer from the canvas's CSS size: the screen
+     the browser shows, which on a phone stops above its toolbars (dvh, with vh
+     for a browser without it). */
+  #offramp {
+    position: fixed; inset: 0; display: block;
+    width: 100vw; height: 100vh; height: 100dvh;
+    outline: none; touch-action: none;
+    -webkit-touch-callout: none; -webkit-user-select: none; user-select: none;
+  }
   /* The status line, as the game's guide signs are: white on green. */
   #status {
     position: fixed; left: 50%; top: 50%; transform: translate(-50%, -50%);
@@ -28,6 +35,11 @@
 <div id="status">Loading…</div>
 <script type="module">
   const status = document.getElementById('status');
+  // On an iPhone the ring/silent switch mutes a page's sound unless the page
+  // says it plays media, as a video does (Safari 17 on).
+  if (navigator.audioSession) {
+    try { navigator.audioSession.type = 'playback'; } catch (error) { console.warn(error); }
+  }
   if (!navigator.gpu) {
     status.textContent = 'Offramp needs WebGPU: try a recent Chrome, Edge or Safari.';
   } else {
