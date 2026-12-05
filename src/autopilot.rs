@@ -1,4 +1,5 @@
-// Copyright (c) 2026 NoSlopWorks. All rights reserved.
+// Copyright (c) 2026 Parsa Bagheri
+// SPDX-License-Identifier: GPL-3.0-or-later
 
 //! A driver for the tests and the demo recorder. It picks a traffic lane to be
 //! in, and steers there by holding Left or Right as a player would, so

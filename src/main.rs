@@ -1,4 +1,5 @@
-// Copyright (c) 2026 NoSlopWorks. All rights reserved.
+// Copyright (c) 2026 Parsa Bagheri
+// SPDX-License-Identifier: GPL-3.0-or-later
 
 //! `offramp` — Stick Shift Engine's first title: a playable endless runner, and the
 //! host for the headless smoke oracle.

@@ -1,4 +1,5 @@
-// Copyright (c) 2026 NoSlopWorks. All rights reserved.
+// Copyright (c) 2026 Parsa Bagheri
+// SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Assembles PNG frames into a looping animated GIF, scaling each frame to a
 //! given width. Used by `scripts/record-demo-gif.sh`.

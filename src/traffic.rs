@@ -1,4 +1,5 @@
-// Copyright (c) 2026 NoSlopWorks. All rights reserved.
+// Copyright (c) 2026 Parsa Bagheri
+// SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Traffic that drives. Every traffic car cruises at its own speed, follows the
 //! car ahead, changes lanes to pass a slower one (and now and then on a whim),

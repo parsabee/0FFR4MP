@@ -1,4 +1,5 @@
-// Copyright (c) 2026 NoSlopWorks. All rights reserved.
+// Copyright (c) 2026 Parsa Bagheri
+// SPDX-License-Identifier: GPL-3.0-or-later
 
 //! The roadside city: the districts the road runs through, what each lot of
 //! road has beside it, and the far city band that draws it before it streams

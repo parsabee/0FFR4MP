@@ -940,8 +940,16 @@ starts.
 
 ## Licences
 
-Copyright (c) 2026 NoSlopWorks. All rights reserved; see [LICENSE](LICENSE).
+Copyright (c) 2026 Parsa Bagheri.
 
-The engine, [Stick Shift Engine](https://github.com/parsabee/StickShiftEngine), is Apache-2.0; a
-build of the game that is distributed must carry the engine's licence and its notices. The
-assets keep the licences listed above.
+Offramp is free software: you can redistribute it and/or modify it under the terms of the
+GNU General Public License as published by the Free Software Foundation, either version 3
+of the License, or (at your option) any later version. It is distributed in the hope that
+it will be useful, but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See [LICENSE](LICENSE) for the full
+text. Each source file says so in its header (`SPDX-License-Identifier: GPL-3.0-or-later`).
+
+The engine, [Stick Shift Engine](https://github.com/parsabee/StickShiftEngine), is Apache-2.0,
+which the GPL v3 can take in; a build of the game that is distributed must carry the engine's
+licence and its notices too. The assets keep the licences listed above ([Asset
+licences](#asset-licences)): they are not under the GPL.

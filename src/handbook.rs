@@ -1,4 +1,5 @@
-// Copyright (c) 2026 NoSlopWorks. All rights reserved.
+// Copyright (c) 2026 Parsa Bagheri
+// SPDX-License-Identifier: GPL-3.0-or-later
 
 //! **The driver's handbook**: the game's rules, written up as a state's
 //! driver handbook is, on three pages the main menu's HANDBOOK goes

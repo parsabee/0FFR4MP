@@ -1,4 +1,5 @@
-// Copyright (c) 2026 NoSlopWorks. All rights reserved.
+// Copyright (c) 2026 Parsa Bagheri
+// SPDX-License-Identifier: GPL-3.0-or-later
 
 //! The demo's **HUD**: the title screen, the live score while playing, and the
 //! game-over screen reporting the run with a replay prompt, all in the look of
