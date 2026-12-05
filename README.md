@@ -4,6 +4,21 @@
 
 An endless freeway runner on [Stick Shift Engine](https://github.com/parsabee/StickShiftEngine).
 
+<div align="center">
+
+[![CI](https://github.com/parsabee/0FFR4MP/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/parsabee/0FFR4MP/actions/workflows/ci.yml)
+[![Pages](https://github.com/parsabee/0FFR4MP/actions/workflows/pages.yml/badge.svg?branch=main)](https://github.com/parsabee/0FFR4MP/actions/workflows/pages.yml)
+[![Play](https://img.shields.io/badge/play-in%20your%20browser-0B6B3A)](https://parsabee.github.io/0FFR4MP/)
+[![Engine](https://img.shields.io/badge/engine-Stick%20Shift%20Engine-B7410E)](https://github.com/parsabee/StickShiftEngine)
+<br>
+[![License](https://img.shields.io/badge/license-GPL--3.0--or--later-blue.svg)](LICENSE)
+[![Rust](https://img.shields.io/badge/rust-1.91%2B-orange?logo=rust)](rust-toolchain.toml)
+[![Platforms](https://img.shields.io/badge/platforms-macOS%20%7C%20web-lightgrey)](#run-it)
+[![Graphics](https://img.shields.io/badge/graphics-Metal%20%7C%20WebGPU-8A2BE2)](docs/ARCHITECTURE.md)
+[![WebAssembly](https://img.shields.io/badge/WebAssembly-wasm32-654FF0?logo=webassembly&logoColor=white)](#in-a-web-browser)
+
+</div>
+
 <p align="center">
   <img src="docs/images/traffic.gif" width="49%" alt="Weaving through the city's traffic at twice the speed, into a curve">
   <img src="docs/images/rival.gif" width="49%" alt="The rival, black with a yellow stripe, comes past and cuts in to brake-check">
