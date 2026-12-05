@@ -46,15 +46,36 @@ impl Save {
 
     /// The save kept at `path`, or a fresh one if there is none (or it can't
     /// be read).
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn load(path: &Path) -> Self {
         std::fs::read_to_string(path)
             .map(|text| Self::parse(&text))
             .unwrap_or_default()
     }
 
+    /// In a web page, the save kept under the key `path` in its
+    /// `localStorage`, or a fresh one.
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn load(path: &Path) -> Self {
+        local_storage()
+            .and_then(|storage| storage.get_item(&path.to_string_lossy()).ok().flatten())
+            .map(|text| Self::parse(&text))
+            .unwrap_or_default()
+    }
+
+    /// In a web page, keep the save under the key `path` in its
+    /// `localStorage`.
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn store(&self, path: &Path) -> std::io::Result<()> {
+        local_storage()
+            .and_then(|storage| storage.set_item(&path.to_string_lossy(), &self.text()).ok())
+            .ok_or_else(|| std::io::Error::other("the page keeps no local storage"))
+    }
+
     /// Keep the save at `path`, its folder made if need be: written beside
     /// it first and then moved into its place, so a save is never left half
     /// written.
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn store(&self, path: &Path) -> std::io::Result<()> {
         if let Some(folder) = path.parent() {
             std::fs::create_dir_all(folder)?;
@@ -65,9 +86,23 @@ impl Save {
     }
 }
 
+/// The web page's `localStorage`, if it keeps one.
+#[cfg(target_arch = "wasm32")]
+fn local_storage() -> Option<web_sys::Storage> {
+    web_sys::window()?.local_storage().ok().flatten()
+}
+
+/// In a web page, where the save is kept: under this key in its
+/// `localStorage`.
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn default_path() -> Option<PathBuf> {
+    Some(PathBuf::from("offramp.save"))
+}
+
 /// Where the save is kept: `Offramp/save.txt` in the user's application
 /// support folder (on an iPhone or an iPad, the app's own). `None` if there
 /// is no home folder to keep it in.
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn default_path() -> Option<PathBuf> {
     let home = std::env::var_os("HOME")?;
     Some(

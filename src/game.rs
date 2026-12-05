@@ -11,9 +11,9 @@
 //! places are loaded, [`crate::scenery`] for the procedural geometry it streams,
 //! and [`crate::render`] for how a frame built from this state is drawn.
 
+use crate::files::AssetCache;
 use std::collections::VecDeque;
 use std::time::Duration;
-use stickshift_assets::AssetCache;
 use stickshift_camera::ChaseController;
 use stickshift_core::input::{Key, MouseButton};
 use stickshift_core::{
@@ -7401,7 +7401,16 @@ impl Game for CarRunner {
         // `--smoke` these calls are silent no-ops that still hand back valid handles.
         let audio = ctx.audio();
         audio.set_master_volume(config::MASTER_VOLUME);
-        let mut load = |name: &str| audio.load(asset_path(name));
+        // Each from its file's bytes (a page has no files to read: they are
+        // fetched); headless, as nothing is played, not even read.
+        let mut load = |name: &str| {
+            let path = asset_path(name);
+            if audio.is_silent() {
+                audio.load(&path)
+            } else {
+                audio.load_bytes(&path, crate::files::read(&path).unwrap_or_default())
+            }
+        };
         let sounds = Sounds {
             music: load(config::MUSIC_ASSET),
             traffic: load(config::TRAFFIC_ASSET),
@@ -8374,7 +8383,7 @@ mod tests {
         // round its edge a piece is exactly the road texture, and laid on the
         // tile grid it shows no seam.
         let texture = |name: &str| {
-            let scene = stickshift_assets::import_gltf(asset_path(name)).expect(name);
+            let scene = crate::files::import(&asset_path(name)).expect(name);
             scene.meshes[0]
                 .base_color
                 .clone()
@@ -8505,7 +8514,7 @@ mod tests {
             // Its crown a leaf's green as it comes (the fall paints it), its
             // trunk a bark's brown.
             let path = asset_path(&format!("{}/{file}", kit.dir));
-            let scene = stickshift_assets::import_gltf(&path).expect("import");
+            let scene = crate::files::import(&path).expect("import");
             for mesh in &scene.meshes {
                 let [r, g, b, _] = mesh.base_color_factor;
                 match mesh.material_name.as_deref() {

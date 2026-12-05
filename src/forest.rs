@@ -100,7 +100,7 @@ impl Flora {
             .iter()
             .flat_map(|&(layer, names)| names.iter().map(move |name| (layer, name)))
             .map(|(layer, name)| {
-                let scene = stickshift_assets::import_gltf(path(name))
+                let scene = crate::files::import(&path(name))
                     .unwrap_or_else(|e| panic!("import forest model {name}: {e}"));
                 Species::from_scene(layer, &scene)
             })
