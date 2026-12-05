@@ -52,6 +52,7 @@ use crate::crash::{magnitude, touch, Spark, Struck, Touch, Who, Wreck, Wrecked};
 use crate::daytime::{DayClock, Look, TimeOfDay};
 use crate::lanes::{self, Ramp};
 use crate::menu::{Choice, MainChoice, OverChoice, PauseChoice, Pointer};
+use crate::pad::{Dir, Pad};
 use crate::pager;
 use crate::rival::{self, Began, Move, Rage, Sight};
 use crate::rng::{civilian_for_slot, hash_u64, paint_for_slot, Rng};
@@ -295,6 +296,10 @@ pub(crate) struct CarRunner {
     mouse_held: bool,
     /// Where the cursor was at the last step, to see it move.
     cursor_was: Option<(f64, f64)>,
+    /// The touch pad ([`crate::pad`]): the bottom half of the screen, while
+    /// driving, a d-pad of the fingers on it (or the mouse held on it), read
+    /// each step ([`Self::read_pad`]).
+    pub(crate) pad: Pad,
     /// Seconds of driving elapsed in the **current run**, accumulated on the fixed
     /// timestep. Drives the difficulty ramp ([`Self::current_speed`]) and resets
     /// to zero on replay, so every run starts at the base speed.
@@ -1408,6 +1413,7 @@ impl CarRunner {
             over_wheel: Wheel::list(OverChoice::ALL.len(), 0),
             mouse_held: false,
             cursor_was: None,
+            pad: Pad::default(),
             run_time: 0.0,
             ramp_lost: 0.0,
             head_start: 0.0,
@@ -1888,22 +1894,30 @@ impl CarRunner {
     /// The steering held this step: `-1` for `Left`, `1` for `Right`, `0` for
     /// neither or both. **Held**, not pressed: the car steers for as long as a
     /// key is down (via
-    /// [`InputState::is_key_down`](stickshift_core::InputState::is_key_down)).
-    fn steering(ctx: &EngineCtx) -> f32 {
+    /// [`InputState::is_key_down`](stickshift_core::InputState::is_key_down)),
+    /// or the touch pad's left or right ([`crate::pad`]).
+    fn steering(&self, ctx: &EngineCtx) -> f32 {
         let input = ctx.input();
-        let held = |key| if input.is_key_down(key) { 1.0 } else { 0.0 };
-        held(Key::Right) - held(Key::Left)
+        let held = |key, dir| {
+            if input.is_key_down(key) || self.pad.held(dir) {
+                1.0
+            } else {
+                0.0
+            }
+        };
+        held(Key::Right, Dir::Right) - held(Key::Left, Dir::Left)
     }
 
-    /// Whether the accelerator is held this step: `Up`, for as long as it is
-    /// down, unless the brake is too.
-    fn accelerating(ctx: &EngineCtx) -> bool {
-        ctx.input().is_key_down(Key::Up) && !Self::braking(ctx)
+    /// Whether the accelerator is held this step: `Up`, or the touch pad's
+    /// gas, for as long as it is down, unless the brake is too.
+    fn accelerating(&self, ctx: &EngineCtx) -> bool {
+        (ctx.input().is_key_down(Key::Up) || self.pad.held(Dir::Up)) && !self.braking(ctx)
     }
 
-    /// Whether the brake is held this step: `Down`, for as long as it is down.
-    fn braking(ctx: &EngineCtx) -> bool {
-        ctx.input().is_key_down(Key::Down)
+    /// Whether the brake is held this step: `Down`, or the touch pad's brake,
+    /// for as long as it is down.
+    fn braking(&self, ctx: &EngineCtx) -> bool {
+        ctx.input().is_key_down(Key::Down) || self.pad.held(Dir::Down)
     }
 
     /// Brake one step of `dt` seconds while `braking`, or let the brakes off:
@@ -2890,7 +2904,7 @@ impl CarRunner {
         let Some(engine) = self.engine else {
             return;
         };
-        let roaring = Self::accelerating(ctx);
+        let roaring = self.accelerating(ctx);
         if roaring != self.roaring {
             let (rise, fall) = config::ENGINE_ROAR_FADE;
             let (level, fade) = if roaring {
@@ -4635,6 +4649,27 @@ impl CarRunner {
         pointer
     }
 
+    /// Read the touch pad this step ([`crate::pad`]): while driving, every
+    /// finger on the screen, or the mouse while its left button is held (and
+    /// no finger is down: a browser makes the first finger the mouse as well),
+    /// pressing the direction it is in; out of a run, nothing.
+    fn read_pad(&mut self, ctx: &mut EngineCtx) {
+        let renderer = ctx.renderer();
+        let scale = renderer.surface_scale().max(1e-3);
+        let (width, height) = renderer.surface_size();
+        // In points, as the engine gives touches and the cursor.
+        let size = [width as f32 / scale, height as f32 / scale];
+        let input = ctx.input();
+        let mut presses: Vec<[f32; 2]> = Vec::new();
+        if self.state == GameState::Playing {
+            presses.extend(input.touches().iter().map(|t| [t.x as f32, t.y as f32]));
+            if presses.is_empty() && input.is_mouse_down(MouseButton::Left) {
+                presses.extend(input.cursor_position().map(|(x, y)| [x as f32, y as f32]));
+            }
+        }
+        self.pad = self.pad.step(presses, size);
+    }
+
     /// The menu keys just pressed this step: Up, Down, and Space.
     fn menu_keys(ctx: &EngineCtx) -> (bool, bool, bool) {
         let input = ctx.input();
@@ -5762,7 +5797,7 @@ impl CarRunner {
         // A wet road takes no marks: the water between tyre and road.
         let dry = 1.0 - self.weather.wet();
         let mark_rate = steer_rate.max(brake_rate) * dry;
-        let building = Self::accelerating(ctx) && self.boost < 1.0;
+        let building = self.accelerating(ctx) && self.boost < 1.0;
         let smoke_rate = if building {
             config::SMOKE_WISPS * (1.0 - self.boost)
         } else {
@@ -7749,6 +7784,8 @@ impl Game for CarRunner {
     fn update(&mut self, ctx: &mut EngineCtx, dt: f32) {
         // The mouse, every step, so a click is seen as it goes down.
         let pointer = self.pointer(ctx);
+        // And the touch pad, held only while driving.
+        self.read_pad(ctx);
         // In the showroom, or on the way there or back.
         if self.state == GameState::Showroom {
             self.showroom_step(ctx, dt, pointer);
@@ -7890,18 +7927,18 @@ impl Game for CarRunner {
         // `distance` rewinds on a crash.
         // Down brakes, and held on too long, the chase camera (which does not
         // brake) runs into the car: the run ends there.
-        let braking = Self::braking(ctx);
+        let braking = self.braking(ctx);
         let braked = self.brake;
         if self.brake(braking, dt) {
             self.ram_camera(ctx);
             return;
         }
         let was = self.boost;
-        self.accelerate(Self::accelerating(ctx), dt);
+        self.accelerate(self.accelerating(ctx), dt);
         self.squat(self.boost - was, braking, self.brake - braked, dt);
         self.brake_for_ramps(dt);
         let speed = self.current_speed();
-        let steer = Self::steering(ctx);
+        let steer = self.steering(ctx);
         let before = (self.s, self.car);
         let curvature = self.road.curvature(self.s) as f32;
         let aim = lanes::aim(&self.road, self.s, self.car.offset);
@@ -7936,7 +7973,7 @@ impl Game for CarRunner {
         self.keep_sparks_on_the_road(ctx);
         // The score counts the run's speed, double while Up is held: as fast as
         // the run has sped up, whatever the car's own speed is doing.
-        self.doubled = Self::accelerating(ctx);
+        self.doubled = self.accelerating(ctx);
         let rate = if self.doubled {
             config::SCORE_BOOST
         } else {
@@ -7955,7 +7992,8 @@ impl Game for CarRunner {
 
         // The rear tyres smoke as the car accelerates and mark the road as it
         // steers hard or brakes, from where they now are; the brakes screech.
-        let pressed = Self::accelerating(ctx) && ctx.input().is_key_just_pressed(Key::Up);
+        let pressed = self.accelerating(ctx)
+            && (ctx.input().is_key_just_pressed(Key::Up) || self.pad.pressed(Dir::Up));
         self.tyre_effects(ctx, steer, pressed, braking, speed, dt);
         self.rain_effects(ctx, speed);
         self.engine_sounds(ctx, pressed);
@@ -8036,7 +8074,7 @@ impl Game for CarRunner {
         {
             self.wake.pop_front();
         }
-        if self.police(ctx, Self::accelerating(ctx), side_rate, dt) {
+        if self.police(ctx, self.accelerating(ctx), side_rate, dt) {
             return;
         }
         // The rival: giving chase once the player is past it, and driving.
@@ -8142,6 +8180,66 @@ mod tests {
     /// mirroring what a player does.
     fn started() -> (CarRunner, Headless) {
         start(CarRunner::new())
+    }
+
+    /// Drive a fresh run `steps` steps, the traffic out of the way, with
+    /// `press` holding what it holds each step (given the screen's size in
+    /// points). How far across the road the car went, and how far it got into
+    /// accelerating and braking.
+    fn pad_drive(press: &dyn Fn(&mut Headless, [f32; 2]), steps: u32) -> (f32, f32, f32) {
+        let (mut game, mut h) = started();
+        let (width, height) = h.renderer().surface_size();
+        let scale = h.renderer().surface_scale();
+        let size = [width as f32 / scale, height as f32 / scale];
+        let from = game.car.offset;
+        let (mut boost, mut brake) = (0.0f32, 0.0f32);
+        for _ in 0..steps {
+            clear_traffic(&game, &h);
+            press(&mut h, size);
+            h.run(&mut game, 1);
+            boost = boost.max(game.boost);
+            brake = brake.max(game.brake);
+        }
+        assert_eq!(game.state, GameState::Playing, "still driving");
+        (game.car.offset - from, boost, brake)
+    }
+
+    #[test]
+    fn the_bottom_half_is_an_unseen_d_pad_for_fingers_and_the_mouse() {
+        let finger = |id: u64, at: [f32; 2]| {
+            move |h: &mut Headless, size: [f32; 2]| {
+                let [x, y] = [at[0] * size[0], at[1] * size[1]];
+                h.input_mut().touch_down(id, f64::from(x), f64::from(y));
+            }
+        };
+        // Held nothing: straight on, no gas, no brake.
+        let (across, boost, brake) = pad_drive(&|_, _| {}, 30);
+        assert!(across.abs() < 0.05 && boost == 0.0 && brake == 0.0);
+        // A thumb in the bottom left corner steers left, and only that.
+        let (across, boost, brake) = pad_drive(&finger(1, [0.08, 0.9]), 30);
+        assert!(across < -0.3, "steered left: {across}");
+        assert!(boost == 0.0 && brake == 0.0);
+        // And one on the gas with it, at once: left, and accelerating.
+        let both = |h: &mut Headless, size: [f32; 2]| {
+            finger(1, [0.08, 0.9])(h, size);
+            finger(2, [0.5, 0.58])(h, size);
+        };
+        let (across, boost, _) = pad_drive(&both, 30);
+        assert!(across < -0.3 && boost > 0.3, "{across} {boost}");
+        // A thumb on the brake brakes (held less than the camera allows).
+        let (_, _, brake) = pad_drive(&finger(1, [0.5, 0.97]), 10);
+        assert!(brake > 0.0, "braking");
+        // A finger on the top half presses nothing.
+        let (across, boost, brake) = pad_drive(&finger(1, [0.08, 0.2]), 30);
+        assert!(across.abs() < 0.05 && boost == 0.0 && brake == 0.0);
+        // The mouse held in the bottom right corner steers right.
+        let mouse = |h: &mut Headless, size: [f32; 2]| {
+            let input = h.input_mut();
+            input.set_cursor_position(f64::from(0.92 * size[0]), f64::from(0.9 * size[1]));
+            input.press_mouse(MouseButton::Left);
+        };
+        let (across, _, _) = pad_drive(&mouse, 30);
+        assert!(across > 0.3, "steered right: {across}");
     }
 
     /// Boot a session already through the curves' ramp, so the road curves

@@ -135,6 +135,11 @@
 //! - **Escape** — pause the run, and resume it (the pause button, top right,
 //!   does too). Quit with Cmd-Q or the window's close button, or from the
 //!   pause menu back to the main menu.
+//! - **Touch** — a tap does what a click does. On the road, the bottom half
+//!   of the screen is an unseen d-pad ([`pad`]), cut corner to corner into the
+//!   four arrow keys: the top triangle the gas, the left and right steering,
+//!   the bottom the brake. Each finger holds the one it is on, so a thumb can
+//!   steer while the other holds the gas; the mouse, held down there, does too.
 //! - **Graphics menu** (menu bar) — shadows, shadow distance, draw distance,
 //!   resolution, full screen. The engine's windowed entry provides it and saves
 //!   the choices for the next launch; the demo adds no code for it.
@@ -192,6 +197,8 @@
 //! - [`wheel`] — a menu as a wheel: its items round a drum turning through a
 //!   band, turned by the keys and dragged by the mouse (the main menu, and the
 //!   showroom's types of car).
+//! - [`pad`] — the touch pad: on the road, the bottom half of the screen as
+//!   the four arrow keys, split along its diagonals.
 //! - [`hud`] — the title screen, the live score and the game-over screen,
 //!   drawn as freeway signs through the engine's 2D overlay seam.
 //! - [`signs`] — the sign kit the HUD is built from: rounded plates, key caps
@@ -241,6 +248,7 @@ mod hud;
 mod lanes;
 mod lighting;
 mod menu;
+mod pad;
 mod pager;
 mod render;
 mod rival;
