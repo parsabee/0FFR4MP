@@ -5,7 +5,6 @@ An endless freeway runner on [Stick Shift Engine](https://github.com/parsabee/St
 <div align="center">
 
 [![CI](https://github.com/parsabee/0FFR4MP/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/parsabee/0FFR4MP/actions/workflows/ci.yml)
-[![Pages](https://github.com/parsabee/0FFR4MP/actions/workflows/pages.yml/badge.svg?branch=main)](https://github.com/parsabee/0FFR4MP/actions/workflows/pages.yml)
 [![Play](https://img.shields.io/badge/play-in%20your%20browser-0B6B3A)](https://parsabee.github.io/0FFR4MP/)
 [![Engine](https://img.shields.io/badge/engine-Stick%20Shift%20Engine-B7410E)](https://github.com/parsabee/StickShiftEngine)
 <br>
