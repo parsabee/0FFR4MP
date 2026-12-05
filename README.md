@@ -4,7 +4,14 @@
 
 An endless freeway runner on [Stick Shift Engine](https://github.com/parsabee/StickShiftEngine).
 
-![Offramp](docs/images/offramp.gif)
+<p align="center">
+  <img src="docs/images/traffic.gif" width="49%" alt="Weaving through the city's traffic at twice the speed, into a curve">
+  <img src="docs/images/rival.gif" width="49%" alt="The rival, black with a yellow stripe, comes past and cuts in to brake-check">
+</p>
+<p align="center">
+  <img src="docs/images/chase.gif" width="49%" alt="A police chase at night in the rain, the cop's roof bar flashing">
+  <img src="docs/images/crash.gif" width="49%" alt="A crash at top speed: the car thrown up in flames">
+</p>
 
 You drive a car forward down a three-lane elevated freeway through a city: downtown
 towers, blocks of shops and flats, suburbs and factories, in Pacific Northwest woods. The road
@@ -862,16 +869,24 @@ cargo run -p offramp --example gen_font
 
 One more example records the demo rather than baking an asset.
 [`record_demo`](examples/record_demo.rs) runs the game offscreen through the Metal backend, with
-an autopilot steering around traffic and round the curves, and writes PNG frames. It starts the
-session as far into the curves' ramp as they go and records as the car turns into a curve. Traffic
-and the road are seeded, so it records the same clip every time. A second argument records at one time of day
-(`cargo run --release -p offramp --example record_demo -- <out-dir> night`), and it reports any
-lights the renderer could not draw. [`scripts/record-gif.sh`](scripts/record-gif.sh) runs it and
-assembles the frames into the README's `docs/images/offramp.gif` with
-[`frames_to_gif`](examples/frames_to_gif.rs):
+an autopilot steering around traffic and round the curves, and writes PNG frames of one of four
+scenes (`cargo run --release -p offramp --example record_demo -- <out-dir> <scene> [seed]`):
+
+- `traffic`: weaving through the city's traffic with `Up` held, into a curve, on an afternoon;
+- `rival`: at noon, the rival comes past, cuts in and brake-checks, and the player taps the
+  brakes clear;
+- `chase`: a police chase at night in the rain, `Up` held to keep the cop off the PIT;
+- `crash`: a crash into the traffic at top speed, from just before it.
+
+Each drives its own seeded road (another `seed` drives another), so it records the same clip
+every time, and it says if a crash happened in the clip and reports any lights the renderer
+could not draw. [`scripts/record-gif.sh`](scripts/record-gif.sh) records them and assembles
+each into the README's `docs/images/<scene>.gif` with [`frames_to_gif`](examples/frames_to_gif.rs),
+440 pixels wide at 15 frames a second:
 
 ```sh
-./scripts/record-gif.sh   # macOS, needs a Metal device
+./scripts/record-gif.sh            # all four (macOS, needs a Metal device)
+./scripts/record-gif.sh crash      # or some of them
 ```
 
 [`gen_brand`](examples/gen_brand.rs) renders the brand images on the CPU from the same font and

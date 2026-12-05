@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Assembles PNG frames into a looping animated GIF, scaling each frame to a
-//! given width. Used by `scripts/record-demo-gif.sh`.
+//! given width. Used by `scripts/record-gif.sh`.
 //!
 //! ```sh
 //! cargo run --release -p offramp --example frames_to_gif -- \
