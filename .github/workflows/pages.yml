@@ -1,0 +1,71 @@
+# Copyright (c) 2026 Parsa Bagheri
+# SPDX-License-Identifier: GPL-3.0-or-later
+name: Pages
+
+# Every push to main builds the web version (scripts/web.sh: the game as
+# WebAssembly, its glue, the page and the files it loads) and publishes it to
+# the repository's GitHub Pages site, https://<owner>.github.io/<repo>/.
+#
+# GitHub serves Pages from a private repository only on a paid plan, so while
+# the repository is private the jobs skip. Once it is public, turn Pages on
+# with "GitHub Actions" as its source (Settings > Pages).
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+# One deployment at a time; a newer push waits rather than cancelling one
+# half published.
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: build the web version
+    if: ${{ !github.event.repository.private }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # The toolchain pinned in rust-toolchain.toml, with its wasm32 target.
+      - name: Install Rust toolchain (rust-toolchain.toml)
+        run: rustup toolchain install --no-self-update
+
+      - name: Cache cargo build
+        uses: Swatinem/rust-cache@v2
+
+      # The wasm-bindgen CLI must match the wasm-bindgen library Cargo.lock
+      # pins. Kept between runs by the cache above.
+      - name: Install wasm-bindgen CLI (Cargo.lock's version)
+        run: |
+          version=$(cargo metadata --locked --format-version 1 \
+              | jq -r '.packages[] | select(.name == "wasm-bindgen") | .version')
+          if [[ "$(wasm-bindgen --version 2>/dev/null)" != "wasm-bindgen $version" ]]; then
+              cargo install wasm-bindgen-cli --version "$version" --locked
+          fi
+
+      - name: Build the web version
+        run: ./scripts/web.sh
+
+      - uses: actions/configure-pages@v5
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: target/web
+
+  deploy:
+    name: publish it
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4

@@ -72,6 +72,13 @@ cargo install wasm-bindgen-cli --version 0.2.128 --locked  # once: Cargo.lock's 
 JavaScript glue, and puts it in `target/web` with the page ([`web/index.html`](web/index.html))
 and the files the game loads. Any static web server can serve that folder.
 
+**On GitHub Pages.** [`.github/workflows/pages.yml`](.github/workflows/pages.yml) runs
+`scripts/web.sh` on every push to `main` and publishes `target/web` as the repository's Pages
+site, `https://<owner>.github.io/<repo>/`. GitHub serves Pages from a private repository only
+on a paid plan, so the workflow skips while the repository is private; once it is public, turn
+Pages on with **GitHub Actions** as its source (Settings ▸ Pages), and the next push to `main`
+(or running the workflow by hand) publishes it.
+
 The page fetches every file the game loads before it starts (a page has no filesystem),
 counting them in on a green sign, then opens on the title as the window does. The keys go
 to the game from the start; the sound starts at your first key or click, the earliest a
