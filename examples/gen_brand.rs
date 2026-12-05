@@ -16,7 +16,7 @@
 //! ```text
 //! docs/brand/icon.png        1024x1024 RGBA master app icon
 //! docs/brand/AppIcon.icns    the macOS icon, every size resized from the master
-//! docs/images/banner.png     1280x640 README / social banner
+//! docs/images/banner.png     1280x640 social banner
 //! ```
 //!
 //! The icon is the badge squared up: a rounded square plate with the legend

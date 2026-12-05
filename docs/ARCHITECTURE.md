@@ -905,7 +905,7 @@ analytic, so [signs.rs](../src/signs.rs) computes their distance fields at start
 HUD](#the-hud)).
 
 One more baker writes brand images rather than game assets: `gen_brand` renders the app icon
-(`docs/brand/icon.png` and `AppIcon.icns`) and the README banner (`docs/images/banner.png`) on the
+(`docs/brand/icon.png` and `AppIcon.icns`) and the social banner (`docs/images/banner.png`) on the
 CPU, from the same font and the same arrow outline the HUD draws. The engine has no app-icon hook
 and the game ships no `.app` bundle yet, so the `.icns` waits in `docs/brand/` for one.
 

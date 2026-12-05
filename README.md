@@ -1,10 +1,29 @@
 # Offramp
 
-![OFF-RAMP: an endless freeway runner, built on Stick Shift Engine](docs/images/banner.png)
-
 An endless freeway runner on [Stick Shift Engine](https://github.com/parsabee/StickShiftEngine).
 
-![Offramp](docs/images/offramp.gif)
+<div align="center">
+
+[![CI](https://github.com/parsabee/0FFR4MP/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/parsabee/0FFR4MP/actions/workflows/ci.yml)
+[![Play](https://img.shields.io/badge/play-in%20your%20browser-0B6B3A)](https://parsabee.github.io/0FFR4MP/)
+[![Engine](https://img.shields.io/badge/engine-Stick%20Shift%20Engine-B7410E)](https://github.com/parsabee/StickShiftEngine)
+<br>
+[![License](https://img.shields.io/badge/license-GPL--3.0--or--later-blue.svg)](LICENSE)
+[![Rust](https://img.shields.io/badge/rust-1.91%2B-orange?logo=rust)](rust-toolchain.toml)
+[![Platforms](https://img.shields.io/badge/platforms-macOS%20%7C%20web-lightgrey)](#run-it)
+[![Graphics](https://img.shields.io/badge/graphics-Metal%20%7C%20WebGPU-8A2BE2)](docs/ARCHITECTURE.md)
+[![WebAssembly](https://img.shields.io/badge/WebAssembly-wasm32-654FF0?logo=webassembly&logoColor=white)](#in-a-web-browser)
+
+</div>
+
+<p align="center">
+  <img src="docs/images/traffic.gif" width="49%" alt="Weaving through the city's traffic at twice the speed, into a curve">
+  <img src="docs/images/rival.gif" width="49%" alt="The rival, black with a yellow stripe, comes past and cuts in to brake-check">
+</p>
+<p align="center">
+  <img src="docs/images/chase.gif" width="49%" alt="A police chase at night in the rain, the cop's roof bar flashing">
+  <img src="docs/images/crash.gif" width="49%" alt="A crash at top speed: the car thrown up in flames">
+</p>
 
 You drive a car forward down a three-lane elevated freeway through a city: downtown
 towers, blocks of shops and flats, suburbs and factories, in Pacific Northwest woods. The road
@@ -71,6 +90,13 @@ cargo install wasm-bindgen-cli --version 0.2.128 --locked  # once: Cargo.lock's 
 `scripts/web.sh` builds the game for `wasm32-unknown-unknown`, runs `wasm-bindgen` for its
 JavaScript glue, and puts it in `target/web` with the page ([`web/index.html`](web/index.html))
 and the files the game loads. Any static web server can serve that folder.
+
+**On GitHub Pages.** [`.github/workflows/pages.yml`](.github/workflows/pages.yml) runs
+`scripts/web.sh` on every push to `main` and publishes `target/web` as the repository's Pages
+site, `https://<owner>.github.io/<repo>/`. GitHub serves Pages from a private repository only
+on a paid plan, so the workflow skips while the repository is private; once it is public, turn
+Pages on with **GitHub Actions** as its source (Settings ▸ Pages), and the next push to `main`
+(or running the workflow by hand) publishes it.
 
 The page fetches every file the game loads before it starts (a page has no filesystem),
 counting them in on a green sign, then opens on the title as the window does. The keys go
@@ -855,22 +881,30 @@ cargo run -p offramp --example gen_font
 
 One more example records the demo rather than baking an asset.
 [`record_demo`](examples/record_demo.rs) runs the game offscreen through the Metal backend, with
-an autopilot steering around traffic and round the curves, and writes PNG frames. It starts the
-session as far into the curves' ramp as they go and records as the car turns into a curve. Traffic
-and the road are seeded, so it records the same clip every time. A second argument records at one time of day
-(`cargo run --release -p offramp --example record_demo -- <out-dir> night`), and it reports any
-lights the renderer could not draw. [`scripts/record-gif.sh`](scripts/record-gif.sh) runs it and
-assembles the frames into the README's `docs/images/offramp.gif` with
-[`frames_to_gif`](examples/frames_to_gif.rs):
+an autopilot steering around traffic and round the curves, and writes PNG frames of one of four
+scenes (`cargo run --release -p offramp --example record_demo -- <out-dir> <scene> [seed]`):
+
+- `traffic`: weaving through the city's traffic with `Up` held, into a curve, on an afternoon;
+- `rival`: at noon, the rival comes past, cuts in and brake-checks, and the player taps the
+  brakes clear;
+- `chase`: a police chase at night in the rain, `Up` held to keep the cop off the PIT;
+- `crash`: a crash into the traffic at top speed, from just before it.
+
+Each drives its own seeded road (another `seed` drives another), so it records the same clip
+every time, and it says if a crash happened in the clip and reports any lights the renderer
+could not draw. [`scripts/record-gif.sh`](scripts/record-gif.sh) records them and assembles
+each into the README's `docs/images/<scene>.gif` with [`frames_to_gif`](examples/frames_to_gif.rs),
+440 pixels wide at 15 frames a second:
 
 ```sh
-./scripts/record-gif.sh   # macOS, needs a Metal device
+./scripts/record-gif.sh            # all four (macOS, needs a Metal device)
+./scripts/record-gif.sh crash      # or some of them
 ```
 
 [`gen_brand`](examples/gen_brand.rs) renders the brand images on the CPU from the same font and
 arrow the HUD draws: the app icon (`docs/brand/icon.png` and `docs/brand/AppIcon.icns`, through
-macOS's `iconutil`) and this README's banner (`docs/images/banner.png`), over a night frame from
-`record_demo`. The engine has no app-icon hook and the game ships no `.app` bundle yet, so the
+macOS's `iconutil`) and the social banner (`docs/images/banner.png`, the repository's preview
+image when a link to it is shared), over a night frame from `record_demo`. The engine has no app-icon hook and the game ships no `.app` bundle yet, so the
 `.icns` is ready for one rather than used by the binary.
 
 ```sh
