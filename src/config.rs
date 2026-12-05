@@ -1473,6 +1473,18 @@ pub(crate) const HILL_CREST: f32 = 13.0;
 pub(crate) const TERRAIN_COLUMNS: u32 = 192;
 
 // ---------------------------------------------------------------------------
+// Touch pad
+// ---------------------------------------------------------------------------
+
+/// The touch pad's gas (`crate::pad`): the top share of the pad, the bottom
+/// half of the screen, all the way across it, so one thumb reaches it from
+/// either side while the other steers.
+pub(crate) const PAD_GAS_SHARE: f32 = 0.35;
+/// The touch pad's brake: the bottom share of the pad, all the way across.
+/// Kept narrow, since holding the brake over 0.3 s ends the run.
+pub(crate) const PAD_BRAKE_SHARE: f32 = 0.15;
+
+// ---------------------------------------------------------------------------
 // HUD
 // ---------------------------------------------------------------------------
 

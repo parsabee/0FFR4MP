@@ -8226,6 +8226,14 @@ mod tests {
         };
         let (across, boost, _) = pad_drive(&both, 30);
         assert!(across < -0.3 && boost > 0.3, "{across} {boost}");
+        // The gas thumb coming from the right side still only accelerates:
+        // the left held, not cancelled by a right.
+        let right_thumb = |h: &mut Headless, size: [f32; 2]| {
+            finger(1, [0.08, 0.9])(h, size);
+            finger(2, [0.88, 0.62])(h, size);
+        };
+        let (across, boost, _) = pad_drive(&right_thumb, 30);
+        assert!(across < -0.3 && boost > 0.3, "{across} {boost}");
         // A thumb on the brake brakes (held less than the camera allows).
         let (_, _, brake) = pad_drive(&finger(1, [0.5, 0.97]), 10);
         assert!(brake > 0.0, "braking");
