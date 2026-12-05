@@ -1,4 +1,5 @@
-// Copyright (c) 2026 NoSlopWorks. All rights reserved.
+// Copyright (c) 2026 Parsa Bagheri
+// SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Every tuning constant the demo uses, grouped by area.
 //!

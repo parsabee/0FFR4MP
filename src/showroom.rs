@@ -1,4 +1,5 @@
-// Copyright (c) 2026 NoSlopWorks. All rights reserved.
+// Copyright (c) 2026 Parsa Bagheri
+// SPDX-License-Identifier: GPL-3.0-or-later
 
 //! **The showroom**: where the main menu's CARS and
 //! HANDBOOK go ([`Room`]). The move there and back is the same for both, and

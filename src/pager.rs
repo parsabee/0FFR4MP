@@ -1,4 +1,5 @@
-// Copyright (c) 2026 NoSlopWorks. All rights reserved.
+// Copyright (c) 2026 Parsa Bagheri
+// SPDX-License-Identifier: GPL-3.0-or-later
 
 //! A **pager**: pages side by side, one shown at a time, swiped from one to
 //! the next (the driver's handbook's, [`crate::handbook`]).

@@ -1,4 +1,5 @@
-// Copyright (c) 2026 NoSlopWorks. All rights reserved.
+// Copyright (c) 2026 Parsa Bagheri
+// SPDX-License-Identifier: GPL-3.0-or-later
 
 //! The chase camera's cracked lens: braking too long runs the camera into the
 //! back of the car ([`config::BRAKE_LIMIT`]), and the glass cracks.

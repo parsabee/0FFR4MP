@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# Copyright (c) 2026 Parsa Bagheri
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
 # Record Offramp and write docs/images/offramp.gif, the README's GIF.
 #
 # Runs the real game offscreen through the Metal backend with a scripted autopilot

@@ -1,4 +1,5 @@
-// Copyright (c) 2026 NoSlopWorks. All rights reserved.
+// Copyright (c) 2026 Parsa Bagheri
+// SPDX-License-Identifier: GPL-3.0-or-later
 
 //! The player's car in motion: a kinematic bicycle model, kept in the road's
 //! frame, and the footprints the crash test compares.

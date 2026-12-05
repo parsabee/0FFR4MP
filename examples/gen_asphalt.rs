@@ -1,4 +1,5 @@
-// Copyright (c) 2026 NoSlopWorks. All rights reserved.
+// Copyright (c) 2026 Parsa Bagheri
+// SPDX-License-Identifier: GPL-3.0-or-later
 
 //! One-shot generator for the committed **asphalt road** assets the offramp
 //! imports: the road's asphalt texture and the wear atlas.

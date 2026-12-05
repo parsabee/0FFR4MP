@@ -1,4 +1,5 @@
-// Copyright (c) 2026 NoSlopWorks. All rights reserved.
+// Copyright (c) 2026 Parsa Bagheri
+// SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Lists the game's runtime files for the web build: every model (`.glb`,
 //! `.gltf`), sound (`.wav`) and the font atlas (`.bin`) under `assets/`, by

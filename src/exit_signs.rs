@@ -1,4 +1,5 @@
-// Copyright (c) 2026 NoSlopWorks. All rights reserved.
+// Copyright (c) 2026 Parsa Bagheri
+// SPDX-License-Identifier: GPL-3.0-or-later
 
 //! The **exit signs**: an overhead sign across the road where each exit's
 //! lane becomes exit-only, so a driver sees an exit coming, and on which side,

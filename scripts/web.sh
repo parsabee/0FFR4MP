@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# Copyright (c) 2026 Parsa Bagheri
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
 # Build Offramp for the web into target/web: the game as WebAssembly
 # (`wasm32-unknown-unknown`, run by the engine's browser host on WebGPU), its
 # JavaScript glue, the page (web/index.html) and the files the game loads.

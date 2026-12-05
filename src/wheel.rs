@@ -1,4 +1,5 @@
-// Copyright (c) 2026 NoSlopWorks. All rights reserved.
+// Copyright (c) 2026 Parsa Bagheri
+// SPDX-License-Identifier: GPL-3.0-or-later
 
 //! A **wheel**: a menu whose items stand round a drum, turning through a band
 //! in its middle (the main menu's, the showroom's paints, the pause menu's

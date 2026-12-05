@@ -1,4 +1,5 @@
-// Copyright (c) 2026 NoSlopWorks. All rights reserved.
+// Copyright (c) 2026 Parsa Bagheri
+// SPDX-License-Identifier: GPL-3.0-or-later
 
 //! The **forest**: a Pacific Northwest wood filling the open ground of every
 //! interchange, between the road, the road it crosses and their ramps, where

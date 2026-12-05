@@ -1,4 +1,5 @@
-// Copyright (c) 2026 NoSlopWorks. All rights reserved.
+// Copyright (c) 2026 Parsa Bagheri
+// SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Procedural geometry for the parts of the scene that aren't imported models:
 //! the road deck, the guardrails, the streetlights and the hill terrain.

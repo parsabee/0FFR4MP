@@ -4,8 +4,8 @@ description = "Offramp: an endless freeway runner on Stick Shift Engine."
 version = "0.1.0"
 edition = "2021"
 rust-version = "1.91"
-license-file = "LICENSE"
-authors = ["NoSlopWorks"]
+license = "GPL-3.0-or-later"
+authors = ["Parsa Bagheri"]
 publish = false
 
 [[bin]]
