@@ -1,7 +1,5 @@
 # Offramp
 
-![OFF-RAMP: an endless freeway runner, built on Stick Shift Engine](docs/images/banner.png)
-
 An endless freeway runner on [Stick Shift Engine](https://github.com/parsabee/StickShiftEngine).
 
 <div align="center">
@@ -906,8 +904,8 @@ each into the README's `docs/images/<scene>.gif` with [`frames_to_gif`](examples
 
 [`gen_brand`](examples/gen_brand.rs) renders the brand images on the CPU from the same font and
 arrow the HUD draws: the app icon (`docs/brand/icon.png` and `docs/brand/AppIcon.icns`, through
-macOS's `iconutil`) and this README's banner (`docs/images/banner.png`), over a night frame from
-`record_demo`. The engine has no app-icon hook and the game ships no `.app` bundle yet, so the
+macOS's `iconutil`) and the social banner (`docs/images/banner.png`, the repository's preview
+image when a link to it is shared), over a night frame from `record_demo`. The engine has no app-icon hook and the game ships no `.app` bundle yet, so the
 `.icns` is ready for one rather than used by the binary.
 
 ```sh
