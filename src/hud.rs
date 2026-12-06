@@ -37,7 +37,11 @@
 //!   corner and beside it, while
 //!   it rains, the slippery road sign (a yellow warning diamond, a car skidding
 //!   on it, its wavy tracks behind it), over the POLICE PURSUIT or ROAD RAGE
-//!   sign while a chase is on.
+//!   sign while a chase is on. At the foot of the screen, under the car, the
+//!   touch controls ([`crate::controls`]): the steering wheel in the
+//!   bottom-right corner, turning as the car's front wheels do or as a finger
+//!   turns it, and the brake and gas pedals in the bottom-left, each going
+//!   down while it is on; graphite, edged in sign white.
 //! - **Paused**: the driving HUD dimmed, and over it a green PAUSED sign over
 //!   two buttons, RESUME and QUIT. Over the car, each bonus on a sign with rounded
 //!   corners picturing what it was for, "+points" beside the picture, rising and
@@ -156,6 +160,10 @@ use crate::config::{
     LANE_WIDTH, PLAYER_Y, TITLE_ENGINE_MOST, TITLE_ENGINE_SIZE, TITLE_STACK_AT,
 };
 use crate::config::{
+    CAR_BOTTOM, CAR_LEN, HUD_CONTROL_BODY, HUD_CONTROL_SHADOW, HUD_CONTROL_TREAD, PEDAL_LIFT,
+    PEDAL_TRAVEL, WHEEL_LOCK_DEG,
+};
+use crate::config::{
     CAR_PAINTS, HIDDEN_PAINT, HUD_BUTTON_FRAME, HUD_BUTTON_MAIN_PT, HUD_BUTTON_PAD,
     HUD_BUTTON_SHADOW, HUD_BUTTON_WASH, HUD_MENU_BOTTOM, HUD_PAGE_DOT, HUD_PAGE_DOT_GAP,
     HUD_PAGE_FOOT_PT, HUD_PAGE_GAP, HUD_PAGE_GREY, HUD_PAGE_LEAST, HUD_PAGE_MOST, HUD_PAGE_PAD,
@@ -165,13 +173,14 @@ use crate::config::{
     HUD_SHOWROOM_PT, HUD_UNLOCK_FRAME, HUD_UNLOCK_GAP, HUD_UNLOCK_MANY, HUD_UNLOCK_ONE,
     HUD_UNLOCK_PAD, HUD_UNLOCK_PT, HUD_UNLOCK_RIBBON, HUD_U_TURN, HUD_WHEEL_GAP, WHEEL_SPREAD_DEG,
 };
+use crate::controls::{ControlsLayout, Shown};
 use crate::cops::Beacon;
 use crate::game::{Bonus, BonusKind, CarRunner, GameState};
 use crate::handbook::{Page, Sign, PAGES};
 use crate::menu::{Choice, MainChoice, OverChoice, PauseChoice};
 use crate::pager::Pager;
 use crate::showroom::{Room, Showroom, Unlocks};
-use crate::signs::{inset, Arrow, Picture, SignFrame, SignKit};
+use crate::signs::{inset, Arrow, Picture, SignFrame, SignKit, RIM_EDGE, RIM_STROKE};
 use crate::wheel::{place, Wheel, WheelRects};
 
 /// A tiny fixed-capacity string, so the HUD can format numbers each frame without
@@ -305,6 +314,31 @@ fn faded(alpha: f32, emit: &mut impl FnMut(OverlayQuad)) -> impl FnMut(OverlayQu
         quad.color[3] *= alpha;
         emit(quad);
     }
+}
+
+/// The colour `t` of the way from `a` to `b`.
+fn mix(a: [f32; 4], b: [f32; 4], t: f32) -> [f32; 4] {
+    let t = t.clamp(0.0, 1.0);
+    [0, 1, 2, 3].map(|i| a[i] + (b[i] - a[i]) * t)
+}
+
+/// The point a world position `p` stands at on a `size` (pixels) screen,
+/// `[x, y]` in pixels, while driving down a straight road with the chase
+/// camera at rest behind the car (at the origin, facing `-Z`): `None` if it
+/// is behind the camera.
+fn resting_project(size: [f32; 2], p: Vec3) -> Option<[f32; 2]> {
+    let mut camera = Camera::new(size[0] / size[1].max(1.0));
+    camera.set_clip_planes(CAMERA_NEAR, CAMERA_FAR);
+    let chase = ChaseController::new(CHASE_DISTANCE, CHASE_HEIGHT)
+        .with_look_at_height(CHASE_LOOK_AT_HEIGHT);
+    let car = Vec3::new(0.0, PLAYER_Y, 0.0);
+    camera.set_position(chase.desired_position(car, Vec3::NEG_Z));
+    camera.set_target(chase.desired_target(car));
+    let clip = camera.view_projection_matrix() * p.extend(1.0);
+    (clip.w > 1e-4).then(|| {
+        let ndc = clip.truncate() / clip.w;
+        [(ndc.x + 1.0) * 0.5 * size[0], (1.0 - ndc.y) * 0.5 * size[1]]
+    })
 }
 
 /// Where the road runs across the screen while driving, near the horizon:
@@ -2227,6 +2261,137 @@ impl HudAssets {
     /// stop sign, a red octagon filling the square, its white border inset
     /// from its edge, and on it STOP in white, glowing as the night has the
     /// signs' lettering glow.
+    /// The touch controls where they stand (`layout`), as they are drawn this
+    /// moment (`shown`): the brake pedal and the gas in the bottom-left, each
+    /// as far down as it is, and the steering wheel in the bottom-right,
+    /// turned as far as it is.
+    fn controls(&self, layout: &ControlsLayout, shown: Shown, emit: &mut impl FnMut(OverlayQuad)) {
+        if layout.size <= 0.0 {
+            return;
+        }
+        self.pedal(layout.brake, layout.size, shown.brake, false, emit);
+        self.pedal(layout.gas, layout.size, shown.gas, true, emit);
+        self.steering_wheel(layout.centre, layout.radius(), shown.wheel, emit);
+    }
+
+    /// A pedal standing on `rect` (the floor under it), the controls `size`
+    /// pixels, `down` of the way pressed (`0` up, `1` all the way down): its
+    /// shadow on the floor, and over it its face, lifted off the floor let
+    /// go and tipping away as it goes down (its top coming down, its foot
+    /// staying), graphite edged in white, the edging turning warning yellow
+    /// and the face darkening as it goes down. On the face, its treads:
+    /// running `along` it (the gas's) or across it (the brake's).
+    fn pedal(
+        &self,
+        rect: [f32; 4],
+        size: f32,
+        down: f32,
+        along: bool,
+        emit: &mut impl FnMut(OverlayQuad),
+    ) {
+        let down = down.clamp(0.0, 1.0);
+        let [x, y, w, h] = rect;
+        let radius = 0.22 * w.min(h);
+        self.signs
+            .rounded_rect(rect, radius, HUD_CONTROL_SHADOW, emit);
+        let lift = size * PEDAL_LIFT * (1.0 - down);
+        let drop = h * PEDAL_TRAVEL * down;
+        let pinch = w * 0.03 * down;
+        let face = [x + pinch, y + drop - lift, w - 2.0 * pinch, h - drop];
+        let edge = (size * 0.018).max(1.0);
+        self.signs
+            .rounded_rect(face, radius, mix(HUD_WHITE, HUD_YELLOW, down), emit);
+        let body = inset(face, edge);
+        let shade = 1.0 - 0.3 * down;
+        let [r, g, b, a] = HUD_CONTROL_BODY;
+        self.signs.rounded_rect(
+            body,
+            (radius - edge).max(0.0),
+            [r * shade, g * shade, b * shade, a],
+            emit,
+        );
+        // The treads, standing in from the face's edge.
+        let [bx, by, bw, bh] = inset(body, 0.16 * body[2].min(body[3]));
+        let (count, thick) = if along { (3, 0.16) } else { (4, 0.12) };
+        let span = if along { bw } else { bh };
+        let bar = span * thick;
+        let step = (span - bar) / (count - 1) as f32;
+        for i in 0..count {
+            let at = i as f32 * step;
+            let tread = if along {
+                [bx + at, by, bar, bh]
+            } else {
+                [bx, by + at, bw, bar]
+            };
+            self.signs
+                .rounded_rect(tread, bar * 0.5, HUD_CONTROL_TREAD, emit);
+        }
+    }
+
+    /// The steering wheel, its rim `radius` pixels round `centre`, turned
+    /// `turn` of full lock ([`WHEEL_LOCK_DEG`]), right positive: its rim,
+    /// its hub (a guide-green badge on it) and three spokes out to the rim,
+    /// left, right and down, and at the top of its rim a yellow mark, graphite
+    /// edged in white. Discs and a rim, the same at any turn: each spoke a row
+    /// of discs, tapering from the hub out, and the mark three, placed by the
+    /// turn.
+    fn steering_wheel(
+        &self,
+        centre: [f32; 2],
+        radius: f32,
+        turn: f32,
+        emit: &mut impl FnMut(OverlayQuad),
+    ) {
+        let edge = radius * RIM_EDGE;
+        let turned = (turn.clamp(-1.0, 1.0) * WHEEL_LOCK_DEG).to_radians();
+        // `r` out from the centre at `angle` clockwise from the top.
+        let at = |angle: f32, r: f32| {
+            let (sin, cos) = angle.sin_cos();
+            [centre[0] + r * sin, centre[1] - r * cos]
+        };
+        let spokes = [90.0f32, -90.0, 180.0].map(|deg| turned + deg.to_radians());
+        let (from, to) = (0.22 * radius, (1.0 - 0.5 * RIM_STROKE) * radius);
+        let (thick, thin) = (0.14 * radius, 0.085 * radius);
+        // Close enough together that a row of discs reads as one bar.
+        let gap = (1.8 * thin.max(1.0).sqrt()).max(1.0);
+        let discs = ((to - from) / gap).ceil().max(1.0) as usize;
+        let spoke = |angle: f32, grow: f32, color: [f32; 4], emit: &mut dyn FnMut(OverlayQuad)| {
+            for i in 0..=discs {
+                let t = i as f32 / discs as f32;
+                let r = thick + (thin - thick) * t;
+                self.signs.disc(
+                    at(angle, from + (to - from) * t),
+                    r + grow,
+                    color,
+                    &mut |q| emit(q),
+                );
+            }
+        };
+        let hub = 0.3 * radius;
+        // The white edging under everything, so it only shows round the
+        // whole wheel's outline...
+        for &angle in &spokes {
+            spoke(angle, edge, HUD_WHITE, &mut |q| emit(q));
+        }
+        self.signs.rim_edge(centre, radius, HUD_WHITE, emit);
+        self.signs.disc(centre, hub + edge, HUD_WHITE, emit);
+        // ...then the wheel over it...
+        for &angle in &spokes {
+            spoke(angle, 0.0, HUD_CONTROL_TREAD, &mut |q| emit(q));
+        }
+        self.signs.rim(centre, radius, HUD_CONTROL_BODY, emit);
+        self.signs.disc(centre, hub, HUD_CONTROL_BODY, emit);
+        // ...and on it the hub's badge and the mark at the rim's top.
+        self.signs.disc(centre, 0.6 * hub + edge, HUD_WHITE, emit);
+        self.signs.disc(centre, 0.6 * hub, HUD_GREEN, emit);
+        let mark = 0.5 * RIM_STROKE * radius * 0.9;
+        let mid = (1.0 - 0.5 * RIM_STROKE) * radius;
+        for deg in [-2.2f32, 0.0, 2.2] {
+            self.signs
+                .disc(at(turned + deg.to_radians(), mid), mark, HUD_YELLOW, emit);
+        }
+    }
+
     fn pause_button(&self, layout: TopLayout, screen: &Screen, emit: &mut impl FnMut(OverlayQuad)) {
         let rect = self.top_rects(HUD_SCORE_ROOM, layout, screen).pause;
         self.stop_sign(rect, screen.glow, emit);
@@ -2737,21 +2902,7 @@ impl CarRunner {
     /// swinging through a curve), so the signs laid out clear of it never
     /// move. `None` if they are not all in front of the camera.
     fn resting_road_view(&self, size: [f32; 2]) -> Option<RoadView> {
-        let mut camera = Camera::new(size[0] / size[1].max(1.0));
-        camera.set_clip_planes(CAMERA_NEAR, CAMERA_FAR);
-        let chase = ChaseController::new(CHASE_DISTANCE, CHASE_HEIGHT)
-            .with_look_at_height(CHASE_LOOK_AT_HEIGHT);
-        let car = Vec3::new(0.0, PLAYER_Y, 0.0);
-        camera.set_position(chase.desired_position(car, Vec3::NEG_Z));
-        camera.set_target(chase.desired_target(car));
-        let view_projection = camera.view_projection_matrix();
-        let project = |p: Vec3| {
-            let clip = view_projection * p.extend(1.0);
-            (clip.w > 1e-4).then(|| {
-                let ndc = clip.truncate() / clip.w;
-                [(ndc.x + 1.0) * 0.5 * size[0], (1.0 - ndc.y) * 0.5 * size[1]]
-            })
-        };
+        let project = |p: Vec3| resting_project(size, p);
         let [near, far] = HUD_ROAD_REACH;
         let edge = |x: f32| -> Option<[[f32; 2]; 2]> {
             Some([
@@ -2821,6 +2972,20 @@ impl CarRunner {
         Some(hud.top_rects(HUD_SCORE_ROOM, layout, &screen).pause)
     }
 
+    /// Where the touch controls stand on `renderer`'s screen
+    /// ([`ControlsLayout`]), in drawable pixels: in the room under the car's
+    /// foot as it stands driving down a straight road, the chase camera at
+    /// rest behind it (the bottom of its back end, on the road), so they
+    /// never move.
+    pub(crate) fn controls_layout(&self, renderer: &dyn Renderer) -> ControlsLayout {
+        let (screen, _) = self.hud_screen(renderer);
+        let (w, h) = renderer.surface_size();
+        let size = [w as f32, h as f32];
+        let back = Vec3::new(0.0, PLAYER_Y + CAR_BOTTOM, CAR_LEN * 0.5);
+        let foot = resting_project(size, back).map_or(size[1] * 0.75, |[_, y]| y);
+        ControlsLayout::fit(screen.safe, screen.ui, foot)
+    }
+
     /// Where the main menu's buttons stand on `renderer`'s screen, DRIVE,
     /// HANDBOOK and CARS, in drawable pixels.
     pub(crate) fn main_menu_rects(&self, renderer: &dyn Renderer) -> Option<WheelRects> {
@@ -2869,6 +3034,7 @@ impl CarRunner {
 
         let (screen, _) = self.hud_screen(renderer);
         let (_, layout) = self.top_layout_on(hud, renderer);
+        let controls = self.controls_layout(renderer);
         let (surface_w, surface_h) = renderer.surface_size();
         let (screen_w, screen_h) = (surface_w as f32, surface_h as f32);
         // As the run begins from the title, the signs fade up over the scene.
@@ -2973,6 +3139,9 @@ impl CarRunner {
             GameState::Ready => hud.title(&screen, &mut emit),
             GameState::Arriving => {}
             GameState::Playing | GameState::Crashing | GameState::Paused => {
+                // The touch controls at the foot of the screen, under the car,
+                // as they are drawn this moment.
+                hud.controls(&controls, self.controls.shown(), &mut emit);
                 // The signs along the top: as big as this screen allows them
                 // clear of the road and of each other, worked out once for it
                 // (`layout`).
@@ -3119,11 +3288,46 @@ mod tests {
     // -----------------------------------------------------------------------
 
     /// Drive exactly one frame and return the overlay quads *that frame* recorded,
-    /// in record order.
+    /// in record order, the touch controls' left out while they are drawn
+    /// (they are tested on their own: [`frame_quads`], [`is_control`]).
     fn hud_frame(game: &mut CarRunner, h: &mut Headless) -> Vec<OverlayQuad> {
+        let quads = frame_quads(game, h);
+        if !matches!(
+            game.state,
+            GameState::Playing | GameState::Crashing | GameState::Paused
+        ) {
+            return quads;
+        }
+        let layout = game.controls_layout(h.renderer());
+        quads
+            .into_iter()
+            .filter(|q| !is_control(&layout, q))
+            .collect()
+    }
+
+    /// Drive exactly one frame and return every overlay quad *that frame*
+    /// recorded, in record order.
+    fn frame_quads(game: &mut CarRunner, h: &mut Headless) -> Vec<OverlayQuad> {
         let before = h.renderer().overlay_quad_count();
         h.run(game, 1);
         h.renderer().overlay_quads()[before..].to_vec()
+    }
+
+    /// Whether `q` is one of the touch controls' (standing at `layout`):
+    /// centred on the wheel, or over a pedal's floor.
+    fn is_control(layout: &ControlsLayout, q: &OverlayQuad) -> bool {
+        let [x, y, w, h] = q.rect;
+        let c = [x + w * 0.5, y + h * 0.5];
+        let (dx, dy) = (c[0] - layout.centre[0], c[1] - layout.centre[1]);
+        let on_pedal = |[px, py, pw, ph]: [f32; 4]| {
+            c[0] >= px - 1.0
+                && c[0] <= px + pw + 1.0
+                && c[1] >= py - 0.1 * layout.size
+                && c[1] <= py + ph + 1.0
+        };
+        (dx * dx + dy * dy).sqrt() <= layout.radius() * 1.1
+            || on_pedal(layout.brake)
+            || on_pedal(layout.gas)
     }
 
     /// Boot `game` headlessly and leave it on its title screen.
@@ -4179,6 +4383,125 @@ mod tests {
                 assert_within_safe(&over[1..], safe, &format!("{what} game over"));
             }
         }
+    }
+
+    #[test]
+    fn on_every_device_either_way_up_the_touch_controls_stand_at_its_foot_under_the_car() {
+        use stickshift_core::Orientation;
+        for device in stickshift_core::DeviceScreen::all() {
+            for orientation in [Orientation::Portrait, Orientation::Landscape] {
+                let what = format!("{} {orientation:?}", device.id);
+                let (game, h) = as_device(device, orientation);
+                let (w, ht) = h.renderer().surface_size();
+                let [top, right, bottom, left] = h.renderer().safe_area_insets();
+                let safe = [left, top, w as f32 - left - right, ht as f32 - top - bottom];
+                // Driving, every sign along the top up.
+                let (mut game, mut h) = start((game, h));
+                game.lives = 1;
+                let _ = past_the_fade(&mut game, &mut h);
+                (game.chase_sign, game.wet_sign) = (1.0, 1.0);
+                game.bonuses.clear();
+                h.input_mut().press_key(Key::Up);
+                let all = frame_quads(&mut game, &mut h);
+                h.input_mut().release_key(Key::Up);
+                let layout = game.controls_layout(h.renderer());
+                let (controls, signs): (Vec<OverlayQuad>, Vec<OverlayQuad>) =
+                    all.into_iter().partition(|q| is_control(&layout, q));
+                assert!(
+                    controls.len() > 30,
+                    "{what}: the wheel and the pedals drawn"
+                );
+                assert_within_safe(&controls, safe, &format!("{what} controls"));
+                // Below every sign along the top.
+                let signs_foot = signs
+                    .iter()
+                    .filter(|q| q.fill != OverlayFill::Solid && q.rect[1] < 0.5 * ht as f32)
+                    .map(|q| q.rect[1] + q.rect[3])
+                    .fold(0.0, f32::max);
+                let controls_top = controls
+                    .iter()
+                    .map(|q| q.rect[1])
+                    .fold(f32::INFINITY, f32::min);
+                assert!(
+                    controls_top > signs_foot,
+                    "{what}: {controls_top} under {signs_foot}"
+                );
+                // A thumb's width at least, and under the car where there is
+                // room for them at their least.
+                let points = layout.size / 3.0;
+                assert!(points >= 88.0, "{what}: {points} points");
+                let back = Vec3::new(0.0, PLAYER_Y + CAR_BOTTOM, CAR_LEN * 0.5);
+                let foot = resting_project([w as f32, ht as f32], back).expect("in view")[1];
+                let wheel_top = layout.centre[1] - layout.radius();
+                let pedal_top = layout.brake[1].min(layout.gas[1]);
+                if safe[1] + safe[3] - foot >= crate::config::CONTROLS_SIZE[0] * 3.0 {
+                    assert!(
+                        wheel_top >= foot && pedal_top >= foot,
+                        "{what}: under the car"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_wheel_is_drawn_turned_as_it_turns_and_a_pedal_down_as_it_goes_down() {
+        let (mut game, mut h) = started();
+        let _ = past_the_fade(&mut game, &mut h);
+        let layout = game.controls_layout(h.renderer());
+        // The yellow mark at the top of the wheel's rim: where it stands
+        // across the wheel's centre, and the pedals' edging.
+        let frame = |game: &mut CarRunner, h: &mut Headless| {
+            let quads: Vec<OverlayQuad> = frame_quads(game, h)
+                .into_iter()
+                .filter(|q| is_control(&layout, q))
+                .collect();
+            let mark: Vec<&OverlayQuad> = quads
+                .iter()
+                .filter(|q| q.color[..3] == HUD_YELLOW[..3] && q.rect[2] < layout.radius() * 0.3)
+                .collect();
+            assert_eq!(mark.len(), 3, "the mark's three discs");
+            let [x, _, w, _] = bounds(mark);
+            let across = (x + w) * 0.5 - layout.centre[0];
+            // Each pedal's face: the widest quad drawn over its floor not in
+            // the shadow's colour, and its colour.
+            let face = |pedal: [f32; 4]| {
+                quads
+                    .iter()
+                    .filter(|q| {
+                        let c = q.rect[0] + q.rect[2] * 0.5;
+                        c >= pedal[0] && c <= pedal[0] + pedal[2]
+                    })
+                    .find(|q| q.color[3] == 1.0 && q.color[2] < 1.0 || q.color == HUD_WHITE)
+                    .map(|q| q.color)
+                    .expect("its face")
+            };
+            (across, face(layout.brake), face(layout.gas))
+        };
+        let (across, brake, gas) = frame(&mut game, &mut h);
+        assert!(across.abs() < 1.0, "straight: {across}");
+        assert_eq!((brake, gas), (HUD_WHITE, HUD_WHITE), "both up, edged white");
+        // Right held: the mark turns round to the right; Up: the gas goes
+        // down, its edging yellowing.
+        h.input_mut().press_key(Key::Right);
+        h.input_mut().press_key(Key::Up);
+        for _ in 0..20 {
+            h.run(&mut game, 1);
+        }
+        let (across, brake, gas) = frame(&mut game, &mut h);
+        assert!(across > 0.5 * layout.radius(), "turned right: {across}");
+        assert_eq!(brake, HUD_WHITE, "the brake still up");
+        assert!(gas[2] < 0.5, "the gas edged yellow: {gas:?}");
+        h.input_mut().release_key(Key::Right);
+        h.input_mut().release_key(Key::Up);
+        // Left: round to the left.
+        h.input_mut().press_key(Key::Left);
+        for _ in 0..40 {
+            h.run(&mut game, 1);
+        }
+        let (across, _, gas) = frame(&mut game, &mut h);
+        assert!(across < -0.5 * layout.radius(), "turned left: {across}");
+        assert!(gas[2] > 0.99, "the gas back up, edged white again: {gas:?}");
     }
 
     #[test]

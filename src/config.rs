@@ -1473,16 +1473,62 @@ pub(crate) const HILL_CREST: f32 = 13.0;
 pub(crate) const TERRAIN_COLUMNS: u32 = 192;
 
 // ---------------------------------------------------------------------------
-// Touch pad
+// Touch controls
 // ---------------------------------------------------------------------------
 
-/// The touch pad's gas (`crate::pad`): the top share of the pad, the bottom
-/// half of the screen, all the way across it, so one thumb reaches it from
-/// either side while the other steers.
-pub(crate) const PAD_GAS_SHARE: f32 = 0.35;
-/// The touch pad's brake: the bottom share of the pad, all the way across.
-/// Kept narrow, since holding the brake over 0.3 s ends the run.
-pub(crate) const PAD_BRAKE_SHARE: f32 = 0.15;
+/// The touch controls' size (`crate::controls`), the wheel's diameter and the
+/// tallest pedal's height, in HUD points: the room under the car at rest,
+/// within these bounds. At least the first, so a short screen (a phone on its
+/// side) still has a wheel a thumb can turn, standing beside the car rather
+/// than under it; at most the second.
+pub(crate) const CONTROLS_SIZE: [f32; 2] = [120.0, 220.0];
+/// How far, in HUD points, the controls keep in from the safe area's edges.
+pub(crate) const CONTROLS_MARGIN: f32 = 14.0;
+/// How far under the car's foot, at rest, the controls begin, in HUD points.
+pub(crate) const CONTROLS_CAR_GAP: f32 = 6.0;
+/// The least room, in HUD points, between the pedals and the wheel: on a
+/// narrow screen the controls shrink to keep it.
+pub(crate) const CONTROLS_MIDDLE_GAP: f32 = 20.0;
+/// The brake pedal's width and height, and the gas pedal's, and the gap
+/// between them, each a share of the controls' size. The brake is the wider,
+/// the gas the taller, as in a car, the brake on the left.
+pub(crate) const BRAKE_PEDAL: [f32; 2] = [0.44, 0.56];
+pub(crate) const GAS_PEDAL: [f32; 2] = [0.3, 0.86];
+pub(crate) const PEDAL_GAP: f32 = 0.1;
+/// How far round the steering wheel turns at full lock, in degrees.
+pub(crate) const WHEEL_LOCK_DEG: f32 = 120.0;
+/// How far across a finger drags the wheel to full lock, a share of its
+/// radius. Across, wherever on the wheel it is held: a swipe right turns it
+/// right.
+pub(crate) const WHEEL_FULL_DRAG: f32 = 1.0;
+/// A finger turning the wheel less than this share of full lock steers not
+/// at all, so the assist lines the car up as if it were let go.
+pub(crate) const WHEEL_DEAD: f32 = 0.06;
+/// How far out from the wheel's centre a touch takes hold of it, a share of
+/// its radius: a little past its rim.
+pub(crate) const WHEEL_REACH: f32 = 1.15;
+/// How quickly the wheel drawn catches up with where it is turned, a time
+/// constant in seconds: held by a finger, all but at once; otherwise, as it
+/// follows the car's front wheels round (the keys turning them, or the assist
+/// bringing them back).
+pub(crate) const WHEEL_FOLLOW_SECONDS: f32 = 0.03;
+pub(crate) const WHEEL_RETURN_SECONDS: f32 = 0.08;
+/// How quickly a pedal goes down when pressed and comes back up when let go,
+/// time constants in seconds.
+pub(crate) const PEDAL_DOWN_SECONDS: f32 = 0.04;
+pub(crate) const PEDAL_UP_SECONDS: f32 = 0.09;
+/// How much of its height a pedal pressed all the way loses as it tips away
+/// (its top coming down), and how far its shadow falls under it let go, a
+/// share of the controls' size.
+pub(crate) const PEDAL_TRAVEL: f32 = 0.14;
+pub(crate) const PEDAL_LIFT: f32 = 0.035;
+/// The controls' body, graphite (#22272A), and their pedals' treads and the
+/// wheel's spokes a shade lighter (#3C4347); their edging is sign white, a
+/// pedal's turning warning yellow as it goes down.
+pub(crate) const HUD_CONTROL_BODY: [f32; 4] = [34.0 / 255.0, 39.0 / 255.0, 42.0 / 255.0, 1.0];
+pub(crate) const HUD_CONTROL_TREAD: [f32; 4] = [60.0 / 255.0, 67.0 / 255.0, 71.0 / 255.0, 1.0];
+/// The shadow a pedal let go casts on the floor under it.
+pub(crate) const HUD_CONTROL_SHADOW: [f32; 4] = [0.0, 0.0, 0.0, 0.45];
 
 // ---------------------------------------------------------------------------
 // HUD

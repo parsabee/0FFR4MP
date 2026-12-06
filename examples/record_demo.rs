@@ -50,6 +50,8 @@ mod city;
 mod components;
 #[path = "../src/config.rs"]
 mod config;
+#[path = "../src/controls.rs"]
+mod controls;
 #[path = "../src/cops.rs"]
 mod cops;
 #[path = "../src/crack.rs"]
@@ -76,8 +78,6 @@ mod lanes;
 mod lighting;
 #[path = "../src/menu.rs"]
 mod menu;
-#[path = "../src/pad.rs"]
-mod pad;
 #[path = "../src/pager.rs"]
 mod pager;
 #[path = "../src/render.rs"]

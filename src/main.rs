@@ -135,12 +135,15 @@
 //! - **Escape** — pause the run, and resume it (the pause button, top right,
 //!   does too). Quit with Cmd-Q or the window's close button, or from the
 //!   pause menu back to the main menu.
-//! - **Touch** — a tap does what a click does. On the road, the bottom half
-//!   of the screen is an unseen d-pad ([`pad`]) in four parts, the four arrow
-//!   keys: a band across its top the gas, a narrow band across its bottom the
-//!   brake, and between them the left and right halves steering. Each finger
-//!   holds the part it is on, so a thumb can steer while the other, from
-//!   either side, holds the gas; the mouse, held down there, does too.
+//! - **Touch** — a tap does what a click does. On the road, the touch
+//!   controls ([`controls`]) at the foot of the screen, under the car: a
+//!   steering wheel in the bottom-right corner, turned by a finger dragged
+//!   across it (right turns it right, and a little turn steers a little), and
+//!   the brake and gas pedals in the bottom-left, the brake the wider, held by
+//!   a finger on them, never both at once. Each finger is its own, so one
+//!   thumb steers while the other works the pedals; the mouse, held down on
+//!   them, does too. They are drawn moving, the wheel turning and the pedals
+//!   going down with the arrow keys as well.
 //! - **Graphics menu** (menu bar) — shadows, shadow distance, draw distance,
 //!   resolution, full screen. The engine's windowed entry provides it and saves
 //!   the choices for the next launch; the demo adds no code for it.
@@ -198,9 +201,9 @@
 //! - [`wheel`] — a menu as a wheel: its items round a drum turning through a
 //!   band, turned by the keys and dragged by the mouse (the main menu, and the
 //!   showroom's types of car).
-//! - [`pad`] — the touch pad: on the road, the bottom half of the screen as
-//!   the four arrow keys: the gas across its top, the brake across its bottom,
-//!   the halves between them steering.
+//! - [`controls`] — the touch controls: on the road, a steering wheel and
+//!   the brake and gas pedals at the foot of the screen, under the car, the
+//!   fingers on them and how they are drawn moving.
 //! - [`hud`] — the title screen, the live score and the game-over screen,
 //!   drawn as freeway signs through the engine's 2D overlay seam.
 //! - [`signs`] — the sign kit the HUD is built from: rounded plates, key caps
@@ -237,6 +240,7 @@ mod assets;
 mod city;
 mod components;
 mod config;
+mod controls;
 mod cops;
 mod crack;
 mod crash;
@@ -250,7 +254,6 @@ mod hud;
 mod lanes;
 mod lighting;
 mod menu;
-mod pad;
 mod pager;
 mod render;
 mod rival;

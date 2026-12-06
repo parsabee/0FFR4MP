@@ -72,19 +72,19 @@ pub(crate) const PAGES: [Page; 3] = [
             Rule {
                 number: "1.1",
                 heading: "STEERING",
-                text: "Hold LEFT or RIGHT to turn the front wheels. Release, and the vehicle lines up with the road on its own. It drives itself forward, faster the longer you drive.",
+                text: "Hold LEFT or RIGHT, or drag the wheel at the foot of the screen, to turn the front wheels. Let go, and the vehicle lines up with the road on its own. It drives itself forward, faster the longer you drive.",
                 sign: None,
             },
             Rule {
                 number: "1.2",
                 heading: "ACCELERATING",
-                text: "Hold UP to reach twice your speed. While you hold it, every point you score counts double.",
+                text: "Hold UP, or the tall pedal, to reach twice your speed. While you hold it, every point you score counts double.",
                 sign: Some(Sign::Double),
             },
             Rule {
                 number: "1.3",
                 heading: "BRAKING",
-                text: "Tap DOWN to brake. Hold it longer than 0.3 seconds and the camera following you runs into your vehicle.",
+                text: "Tap DOWN, or the wide pedal, to brake. Hold it longer than 0.3 seconds and the camera following you runs into your vehicle.",
                 sign: None,
             },
             Rule {
