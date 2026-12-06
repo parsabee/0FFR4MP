@@ -50,9 +50,13 @@
 //!   past it; a cop crashed a yellow one, a police car in a crash's burst; the
 //!   rival crashed a black one lettered in yellow, its car in a burst.
 //! - **GameOver**: a yellow GAME OVER warning plaque over a green board listing
-//!   the run's score and the session's best, one to a row like the destinations
-//!   on a guide sign. When the run beat an earlier best, a yellow NEW BEST strip
-//!   runs along the board's foot, like a guide sign's EXIT ONLY panel. When the
+//!   the run's score and, under a white rule, the scoreboard (the four best
+//!   scores of any runs, 1ST to 4TH, a short bar in a row still empty), one to
+//!   a row like the destinations on a guide sign. The board is as tall however
+//!   many rows are filled. The run's own row, when it made the scoreboard, is
+//!   lit: lettered black on a yellow panel across the board. When the run beat
+//!   an earlier best, a yellow NEW BEST strip runs along the board's foot, like
+//!   a guide sign's EXIT ONLY panel. When the
 //!   run unlocked a paint for the car, a blue NEW COLOR UNLOCKED banner under
 //!   the board, and on it each paint's ribbon, as the showroom's wheel has it.
 //!   Under them a wheel of RESTART (in its band to begin with) and QUIT, as the
@@ -142,7 +146,7 @@ use crate::config::{
     HudTuning, CAMERA_FAR, CAMERA_NEAR, CHASE_DISTANCE, CHASE_HEIGHT, CHASE_LOOK_AT_HEIGHT,
     HUD_BADGE_ARROW_PT, HUD_BADGE_FRAME, HUD_BADGE_GAP, HUD_BADGE_PAD, HUD_BADGE_PT,
     HUD_BEACON_GLOW, HUD_BEACON_LIT, HUD_BEACON_UNLIT, HUD_BLACK_COLOR, HUD_BLUE, HUD_BOARD_FRAME,
-    HUD_BOARD_LABEL_PT, HUD_BOARD_PAD, HUD_BOARD_ROW_GAP, HUD_BOARD_VALUE_PT, HUD_BOARD_WIDTH,
+    HUD_BOARD_LABEL_PT, HUD_BOARD_PAD, HUD_BOARD_RULE, HUD_BOARD_VALUE_PT, HUD_BOARD_WIDTH,
     HUD_BONUS_ABOVE, HUD_BONUS_FADE, HUD_BONUS_FRAME, HUD_BONUS_ICON, HUD_BONUS_ICON_GAP,
     HUD_BONUS_PAD, HUD_BONUS_PT, HUD_BONUS_RISE, HUD_BONUS_SECONDS, HUD_BURST, HUD_CHASE_BEACON,
     HUD_CHASE_BEACON_RIM, HUD_CHASE_DROP, HUD_CHASE_FRAME, HUD_CHASE_LABEL, HUD_CHASE_LEGEND,
@@ -173,12 +177,17 @@ use crate::config::{
     HUD_SHOWROOM_PT, HUD_UNLOCK_FRAME, HUD_UNLOCK_GAP, HUD_UNLOCK_MANY, HUD_UNLOCK_ONE,
     HUD_UNLOCK_PAD, HUD_UNLOCK_PT, HUD_UNLOCK_RIBBON, HUD_U_TURN, HUD_WHEEL_GAP, WHEEL_SPREAD_DEG,
 };
+use crate::config::{
+    HUD_RANK_EMPTY, HUD_RANK_GAP, HUD_RANK_LABEL_PT, HUD_RANK_VALUE_PT, SCOREBOARD_RANKS,
+    SCOREBOARD_ROWS,
+};
 use crate::controls::{ControlsLayout, Shown};
 use crate::cops::Beacon;
 use crate::game::{Bonus, BonusKind, CarRunner, GameState};
 use crate::handbook::{Page, Sign, PAGES};
 use crate::menu::{Choice, MainChoice, OverChoice, PauseChoice};
 use crate::pager::Pager;
+use crate::save::Scoreboard;
 use crate::showroom::{Room, Showroom, Unlocks};
 use crate::signs::{inset, Arrow, Picture, SignFrame, SignKit, RIM_EDGE, RIM_STROKE};
 use crate::wheel::{place, Wheel, WheelRects};
@@ -529,6 +538,70 @@ struct PauseMenu {
     sign: [f32; 4],
     /// The wheel of RESUME and QUIT.
     wheel: WheelRects,
+}
+
+/// The game-over board's rows at a screen's scale ([`HudAssets::board_rows`]):
+/// the SCORE row, the rule under it and the scoreboard's rows.
+struct BoardRows {
+    /// Space inside the border across, above the rows and below them.
+    pad: [f32; 3],
+    /// The SCORE row.
+    score: RowStyle,
+    /// The rule's thickness and the space above and below it.
+    rule: [f32; 3],
+    /// A scoreboard row, and the gap between one and the next.
+    rank: RowStyle,
+    rank_gap: f32,
+}
+
+impl BoardRows {
+    /// How tall the rows stand, with the space above and below them.
+    fn height(&self) -> f32 {
+        let [_, above, below] = self.pad;
+        let [rule, over, under] = self.rule;
+        let ranks = SCOREBOARD_ROWS as f32;
+        above
+            + self.score.cap
+            + over
+            + rule
+            + under
+            + ranks * self.rank.cap
+            + (ranks - 1.0) * self.rank_gap
+            + below
+    }
+}
+
+/// How one of the game-over board's rows is lettered: its label, its number,
+/// and the number's cap height.
+#[derive(Clone, Copy)]
+struct RowStyle {
+    label: Style,
+    value: Style,
+    cap: f32,
+}
+
+impl RowStyle {
+    /// The same in black, not glowing: on the run's own row's yellow panel.
+    fn lit(self) -> Self {
+        let ink = |style: Style| Style::new(style.px, HUD_INK).tracked(style.tracking);
+        Self {
+            label: ink(self.label),
+            value: ink(self.value),
+            ..self
+        }
+    }
+}
+
+/// What the game-over board lists ([`HudAssets::game_over_board`]).
+struct Board<'b> {
+    /// The run's score.
+    score: u64,
+    /// The best scores of any runs.
+    scoreboard: &'b Scoreboard,
+    /// The row of the scoreboard the run took, if it made it.
+    placed: Option<usize>,
+    /// Whether the run beat the best before it: the NEW BEST strip.
+    new_best: bool,
 }
 
 /// Where the game-over screen's parts stand ([`HudAssets::game_over_layout`]).
@@ -2666,13 +2739,15 @@ impl HudAssets {
     }
 
     /// The game-over screen ([`Self::game_over_layout`]): the plaque, the
-    /// board, the banner of the paints the run `unlocked` (if any), and under
-    /// them the wheel of RESTART and QUIT, turned as `wheel` is.
+    /// board (the run's `score`, and the `scoreboard` with the row the run
+    /// `placed` in lit), the banner of the paints the run `unlocked` (if any),
+    /// and under them the wheel of RESTART and QUIT, turned as `wheel` is.
     #[allow(clippy::too_many_arguments)]
     fn game_over(
         &self,
         score: u64,
-        best: u64,
+        scoreboard: &Scoreboard,
+        placed: Option<usize>,
         new_best: bool,
         unlocked: &[usize],
         wheel: &Wheel,
@@ -2680,7 +2755,13 @@ impl HudAssets {
         emit: &mut impl FnMut(OverlayQuad),
     ) {
         let layout = self.game_over_layout(new_best, unlocked.len(), screen);
-        self.game_over_board(score, best, new_best, &layout.board, layout.top, emit);
+        let board = Board {
+            score,
+            scoreboard,
+            placed,
+            new_best,
+        };
+        self.game_over_board(&board, &layout.board, layout.top, emit);
         let below = layout.top + self.board_height(new_best, &layout.board);
         self.unlock_banner(unlocked, below, &layout.board, emit);
         self.wheel(
@@ -2693,16 +2774,42 @@ impl HudAssets {
         );
     }
 
+    /// The game-over board's rows at `screen`'s scale ([`BoardRows`]).
+    fn board_rows(&self, screen: &Screen) -> BoardRows {
+        let label = Style::new(screen.pt(HUD_BOARD_LABEL_PT), HUD_WHITE)
+            .tracked(HUD_TRACK_ROW)
+            .glowing(screen.glow);
+        let value = Style::new(screen.pt(HUD_BOARD_VALUE_PT), HUD_WHITE).glowing(screen.glow);
+        let rank_label = Style::new(screen.pt(HUD_RANK_LABEL_PT), HUD_WHITE)
+            .tracked(HUD_TRACK_ROW)
+            .glowing(screen.glow);
+        let rank_value = Style::new(screen.pt(HUD_RANK_VALUE_PT), HUD_WHITE).glowing(screen.glow);
+        BoardRows {
+            pad: HUD_BOARD_PAD.map(|p| screen.pt(p)),
+            score: RowStyle {
+                label,
+                value,
+                cap: self.cap_px(value.px),
+            },
+            rule: HUD_BOARD_RULE.map(|p| screen.pt(p)),
+            rank: RowStyle {
+                label: rank_label,
+                value: rank_value,
+                cap: self.cap_px(rank_value.px),
+            },
+            rank_gap: screen.pt(HUD_RANK_GAP),
+        }
+    }
+
     /// The height of the game-over plaque and the board under it (with the
-    /// NEW BEST strip when `new_best`) at `screen`'s scale.
+    /// NEW BEST strip when `new_best`) at `screen`'s scale: as tall however
+    /// many of the scoreboard's rows are filled.
     fn board_height(&self, new_best: bool, screen: &Screen) -> f32 {
         let plaque_frame = HUD_PLAQUE_FRAME.scaled(screen.ui);
         let plaque_cap = self.cap_px(screen.pt(HUD_PLAQUE_PT));
         let plaque_h = plaque_cap + 2.0 * (screen.pt(HUD_PLAQUE_PAD) + plaque_frame.edge());
         let board_frame = HUD_BOARD_FRAME.scaled(screen.ui);
-        let [_, pad_top, pad_bottom] = HUD_BOARD_PAD.map(|p| screen.pt(p));
-        let value_cap = self.cap_px(screen.pt(HUD_BOARD_VALUE_PT));
-        let rows_h = pad_top + value_cap + screen.pt(HUD_BOARD_ROW_GAP) + value_cap + pad_bottom;
+        let rows_h = self.board_rows(screen).height();
         let strip_h = if new_best {
             self.cap_px(screen.pt(HUD_STRIP_PT)) + 2.0 * screen.pt(HUD_STRIP_PAD)
         } else {
@@ -2794,13 +2901,11 @@ impl HudAssets {
         }
     }
 
-    /// The game-over plaque and the board under it at `screen`'s scale, the
+    /// The game-over plaque and the `board` under it at `screen`'s scale, the
     /// plaque's top at `top`, centred across the safe area.
     fn game_over_board(
         &self,
-        score: u64,
-        best: u64,
-        new_best: bool,
+        board: &Board,
         screen: &Screen,
         top: f32,
         emit: &mut impl FnMut(OverlayQuad),
@@ -2813,17 +2918,11 @@ impl HudAssets {
         let plaque_h = plaque_cap + 2.0 * (screen.pt(HUD_PLAQUE_PAD) + plaque_frame.edge());
 
         let board_frame = HUD_BOARD_FRAME.scaled(screen.ui);
-        let [pad_x, pad_top, pad_bottom] = HUD_BOARD_PAD.map(|p| screen.pt(p));
-        let label = Style::new(screen.pt(HUD_BOARD_LABEL_PT), HUD_WHITE)
-            .tracked(HUD_TRACK_ROW)
-            .glowing(screen.glow);
-        let value = Style::new(screen.pt(HUD_BOARD_VALUE_PT), HUD_WHITE).glowing(screen.glow);
-        let value_cap = self.cap_px(value.px);
-        let row_gap = screen.pt(HUD_BOARD_ROW_GAP);
-        let rows_h = pad_top + value_cap + row_gap + value_cap + pad_bottom;
+        let rows = self.board_rows(screen);
+        let rows_h = rows.height();
         let strip_legend = Style::new(screen.pt(HUD_STRIP_PT), HUD_INK).tracked(HUD_TRACK_STRIP);
         let strip_cap = self.cap_px(strip_legend.px);
-        let strip_h = if new_best {
+        let strip_h = if board.new_best {
             strip_cap + 2.0 * screen.pt(HUD_STRIP_PAD)
         } else {
             0.0
@@ -2843,21 +2942,53 @@ impl HudAssets {
         self.centred("GAME OVER", cx, baseline, plaque_legend, emit);
         top += plaque_h + stack_gap;
 
-        // The board: one row each for the score and the best, label on the left
-        // and number on the right, on a shared baseline.
-        let board = [left, top, width, board_h];
+        // The board: the run's score, a rule, and the scoreboard's rows, each
+        // a label on the left and a number on the right, on a shared baseline.
+        let sign = [left, top, width, board_h];
         self.signs
-            .plate(board, board_frame, HUD_GREEN, HUD_WHITE, screen.glow, emit);
-        let inner = inset(board, board_frame.edge());
-        let mut baseline = inner[1] + pad_top + value_cap;
-        for (name, amount) in [("SCORE", score), ("BEST", best)] {
-            self.text(name, [inner[0] + pad_x, baseline], label, emit);
-            let digits = number(amount);
-            let x = inner[0] + inner[2] - pad_x - self.width(digits.as_str(), value);
-            self.text(digits.as_str(), [x, baseline], value, emit);
-            baseline += row_gap + value_cap;
+            .plate(sign, board_frame, HUD_GREEN, HUD_WHITE, screen.glow, emit);
+        let inner = inset(sign, board_frame.edge());
+        let [pad_x, pad_top, _] = rows.pad;
+        let [row_left, row_right] = [inner[0] + pad_x, inner[0] + inner[2] - pad_x];
+        let across = [row_left, row_right];
+        let mut baseline = inner[1] + pad_top + rows.score.cap;
+        self.board_row(
+            "SCORE",
+            Some(board.score),
+            baseline,
+            rows.score,
+            across,
+            emit,
+        );
+
+        let [rule, over, under] = rows.rule;
+        let rule_top = baseline + over;
+        self.signs.fill(
+            [row_left, rule_top, row_right - row_left, rule],
+            HUD_WHITE,
+            emit,
+        );
+        baseline = rule_top + rule + under + rows.rank.cap;
+        for (row, (rank, score)) in SCOREBOARD_RANKS
+            .iter()
+            .zip(board.scoreboard.rows())
+            .enumerate()
+        {
+            let mut style = rows.rank;
+            if board.placed == Some(row) {
+                // The run's own row, lit like the NEW BEST strip: a yellow
+                // panel from one side of the border to the other.
+                let half_gap = rows.rank_gap * 0.5;
+                let panel_top = baseline - style.cap - half_gap;
+                let panel = [inner[0], panel_top, inner[2], style.cap + 2.0 * half_gap];
+                self.signs.fill(panel, HUD_YELLOW, emit);
+                style = style.lit();
+            }
+            self.board_row(rank, score, baseline, style, across, emit);
+            baseline += rows.rank_gap + style.cap;
         }
-        if new_best {
+
+        if board.new_best {
             // The strip hangs from the rows, square along its top and rounded
             // only at the foot, where it follows the border's inside corners.
             let strip = [inner[0], inner[1] + rows_h, inner[2], strip_h];
@@ -2867,6 +2998,40 @@ impl HudAssets {
             self.signs.fill(squared, HUD_YELLOW, emit);
             let baseline = strip[1] + (strip_h + strip_cap) * 0.5;
             self.centred("NEW BEST", cx, baseline, strip_legend, emit);
+        }
+    }
+
+    /// One of the board's rows on `baseline`, lettered in `style`, between
+    /// `across`'s left and right: its `label` on the left and its `score` on
+    /// the right, or a short bar there for a scoreboard row still empty.
+    fn board_row(
+        &self,
+        label: &str,
+        score: Option<u64>,
+        baseline: f32,
+        style: RowStyle,
+        across: [f32; 2],
+        emit: &mut impl FnMut(OverlayQuad),
+    ) {
+        let [left, right] = across;
+        self.text(label, [left, baseline], style.label, emit);
+        match score {
+            Some(score) => {
+                let digits = number(score);
+                let x = right - self.width(digits.as_str(), style.value);
+                self.text(digits.as_str(), [x, baseline], style.value, emit);
+            }
+            None => {
+                let [long, thick] = HUD_RANK_EMPTY.map(|em| em * style.value.px);
+                let bar = [
+                    right - long,
+                    baseline - (style.cap + thick) * 0.5,
+                    long,
+                    thick,
+                ];
+                self.signs
+                    .rounded_rect(bar, thick * 0.5, style.value.color, emit);
+            }
         }
     }
 }
@@ -3216,7 +3381,8 @@ impl CarRunner {
             }
             GameState::GameOver => hud.game_over(
                 self.score(),
-                self.best_score(),
+                &self.scoreboard,
+                self.placed,
                 self.new_best,
                 &self.unlocked_now,
                 &self.over_wheel,
@@ -3873,19 +4039,24 @@ mod tests {
         // The first run of a session has no earlier best to beat.
         assert!(!game.new_best, "the session's first run is not a new best");
 
-        // Exactly: the plaque, the board's two rows and the wheel of RESTART
-        // and QUIT. The score plate is gone (the board reports the score now),
-        // so nothing is left in its corner.
+        // Exactly: the plaque, the board's SCORE row and the scoreboard's
+        // rows (the run on the first, the only one filled), and the wheel of
+        // RESTART and QUIT. The score plate is gone (the board reports the
+        // score now), so nothing is left in its corner.
+        assert!(game.score() > 0);
+        assert_eq!(game.placed, Some(0), "the session's first run tops it");
         let score = game.score().to_string();
-        let best = game.best_score().to_string();
         let expected = glyphs_in(
             &game,
             &[
                 "GAME OVER",
                 "SCORE",
                 &score,
-                "BEST",
-                &best,
+                "1ST",
+                &score,
+                "2ND",
+                "3RD",
+                "4TH",
                 "RESTART",
                 "QUIT",
             ],
@@ -3919,6 +4090,101 @@ mod tests {
             "the board is green",
         );
         assert_centred(&quads, surface, "GameOver");
+    }
+
+    #[test]
+    fn the_board_lists_the_scoreboard_lights_the_runs_row_and_is_as_tall_however_full() {
+        let (mut game, mut h, _, first) = drive_to_game_over();
+        let surface = h.renderer().surface_size();
+        let score = game.score().to_string();
+        // The board's rect, `[x, y, w, h]`.
+        let board_of = |game: &CarRunner, quads: &[OverlayQuad]| {
+            let [l, t, r, b] = sign_bounds(game, quads, HUD_GREEN).expect("the board");
+            [l, t, r - l, b - t]
+        };
+        // The black lettering inside the board: the run's own row's.
+        let ink_on_board = |game: &CarRunner, quads: &[OverlayQuad]| {
+            let board = board_of(game, quads);
+            text_quads(game, quads)
+                .into_iter()
+                .filter(|q| q.color == HUD_INK && middle_in(q.rect, board))
+                .map(|q| q.rect)
+                .collect::<Vec<_>>()
+        };
+
+        // A full scoreboard, the run third on it.
+        game.scoreboard = Scoreboard::of([90_000, 60_000, 40_000, 20_000]);
+        game.placed = Some(2);
+        let full = hud_frame(&mut game, &mut h);
+        assert_within_surface(&full, surface, "GameOver, a full scoreboard");
+        let rows = [
+            "GAME OVER",
+            "SCORE",
+            &score,
+            "1ST",
+            "90000",
+            "2ND",
+            "60000",
+            "3RD",
+            "40000",
+            "4TH",
+            "20000",
+            "RESTART",
+            "QUIT",
+        ];
+        assert_eq!(text_quads(&game, &full).len(), glyphs_in(&game, &rows));
+        let lit = ink_on_board(&game, &full);
+        assert_eq!(
+            lit.len(),
+            glyphs_in(&game, &["3RD", "40000"]),
+            "its row lit"
+        );
+        let board = board_of(&game, &full);
+        let panel = sign_quads(&game, &full, HUD_YELLOW)
+            .into_iter()
+            .find(|q| middle_in(q.rect, board))
+            .expect("a yellow panel on the board")
+            .rect;
+        assert!(
+            lit.iter().all(|&glyph| middle_in(glyph, panel)),
+            "its lettering on the panel"
+        );
+        // From the border's inside on one side to the other's.
+        assert!(
+            panel[2] > board[2] * 0.9
+                && ((panel[0] + panel[2] * 0.5) - (board[0] + board[2] * 0.5)).abs() < 1.0,
+            "across the board ({panel:?} on {board:?})"
+        );
+
+        // A run that didn't make it lights none.
+        game.placed = None;
+        let unplaced = hud_frame(&mut game, &mut h);
+        assert!(ink_on_board(&game, &unplaced).is_empty());
+
+        // An empty scoreboard: its ranks with a bar each, and the board as
+        // tall as with one row filled or all of them, so it never jumps.
+        game.scoreboard = Scoreboard::default();
+        let empty = hud_frame(&mut game, &mut h);
+        let rows = [
+            "GAME OVER",
+            "SCORE",
+            &score,
+            "1ST",
+            "2ND",
+            "3RD",
+            "4TH",
+            "RESTART",
+            "QUIT",
+        ];
+        assert_eq!(text_quads(&game, &empty).len(), glyphs_in(&game, &rows));
+        let tall = |quads: &[OverlayQuad]| board_of(&game, quads)[3];
+        for (what, quads) in [("one row", &first), ("all four", &full)] {
+            assert!(
+                (tall(quads) - tall(&empty)).abs() < 0.5,
+                "as tall with {what} filled as with none"
+            );
+        }
+        assert_centred(&empty, surface, "GameOver, an empty scoreboard");
     }
 
     #[test]

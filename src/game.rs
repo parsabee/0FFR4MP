@@ -57,7 +57,7 @@ use crate::pager;
 use crate::rival::{self, Began, Move, Rage, Sight};
 use crate::rng::{civilian_for_slot, hash_u64, paint_for_slot, Rng};
 use crate::road::{ramp_progress, Crossing, Road};
-use crate::save::Save;
+use crate::save::{Save, Scoreboard};
 use crate::scenery::{
     crossing_geometry, deck_geometry, exit_sign_legend, ground_geometry, rail_geometry,
     ramp_geometry, streetlight_geometry, terrain_geometry, wear_geometry, Geometry, Lot,
@@ -134,8 +134,13 @@ pub(crate) struct CarRunner {
     /// double while Up is held ([`config::SCORE_BOOST`]), plus near-miss
     /// bonuses ([`Self::near_misses`]); resets on a replay.
     points: f64,
-    /// The best run's score this session, for the game-over board.
-    best: f64,
+    /// The best scores of any runs, of this launch or any before it, best
+    /// first: the game-over board's scoreboard. Kept ([`Self::save`]).
+    pub(crate) scoreboard: Scoreboard,
+    /// The row of [`Self::scoreboard`] the run that ended took, if it made
+    /// it, for the game-over board to light. Set on the crash edge
+    /// ([`Self::game_over`]).
+    pub(crate) placed: Option<usize>,
     /// Whether the score is counting double: Up held while driving. The HUD
     /// shows the "×2" sign while it is.
     pub(crate) doubled: bool,
@@ -145,10 +150,10 @@ pub(crate) struct CarRunner {
     /// between, kept while either car is still beside the player's: each pair
     /// pays once.
     threaded: Vec<(Beside, Beside)>,
-    /// Whether the run that just ended beat an earlier run's best, for the
-    /// game-over screen's NEW BEST strip. Set on the crash edge
-    /// ([`Self::game_over`]); see [`beats_best`] for why the session's first run
-    /// never counts.
+    /// Whether the run that just ended beat an earlier run's best (the top of
+    /// [`Self::scoreboard`]), for the game-over screen's NEW BEST strip. Set
+    /// on the crash edge ([`Self::game_over`]); see [`beats_best`] for why the
+    /// very first run never counts.
     pub(crate) new_best: bool,
     /// Deterministic obstacle-placement PRNG (seeded once; the same seed always
     /// streams the same obstacle world).
@@ -1260,12 +1265,13 @@ fn upload(
     })
 }
 
-/// Whether a run that scored `score` is a **new best** against the session's
-/// best before it, `previous_best`.
+/// Whether a run that scored `score` is a **new best** against the best on
+/// the scoreboard before it, `previous_best`.
 ///
-/// Only a run that beats an earlier run counts: the session's first run sets
-/// the best trivially (there is nothing to beat), and a strip saying so after
-/// every first crash would be noise. A tie is not a new best either.
+/// Only a run that beats an earlier run counts: the very first run (or the
+/// first of a launch that keeps no save) sets the best trivially, as there is
+/// nothing to beat, and a strip saying so would be noise. A tie is not a new
+/// best either.
 pub(crate) fn beats_best(score: u64, previous_best: u64) -> bool {
     previous_best > 0 && score > previous_best
 }
@@ -1362,7 +1368,8 @@ impl CarRunner {
             session_time: 0.0,
             distance: 0.0,
             points: 0.0,
-            best: 0.0,
+            scoreboard: Scoreboard::default(),
+            placed: None,
             doubled: false,
             bonuses: Vec::new(),
             threaded: Vec::new(),
@@ -1502,13 +1509,14 @@ impl CarRunner {
     }
 
     /// The same game keeping its save at `path` ([`crate::save`]), if there is
-    /// one: the best score of any run read from it now, and the paint driven
-    /// (if it is still unlocked); and written to it as the best is beaten and
-    /// as the showroom is left.
+    /// one: the best score of any run, the scoreboard and the paint driven
+    /// (if it is still unlocked) read from it now; and written to it as a run
+    /// makes the scoreboard and as the showroom is left.
     pub(crate) fn with_save(mut self, path: Option<std::path::PathBuf>) -> Self {
         if let Some(path) = &path {
             let save = Save::load(path);
             self.best_ever = save.best;
+            self.scoreboard = save.top.with_best(save.best);
             if self.unlocks.unlocked(save.paint, save.best) {
                 self.driven = save.paint;
             }
@@ -1534,8 +1542,8 @@ impl CarRunner {
     }
 
     /// Keep the save ([`Self::with_save`]), if it is kept: the best score of
-    /// any run and the paint driven. A save that can't be written is said,
-    /// and the game goes on.
+    /// any run, the scoreboard and the paint driven. A save that can't be
+    /// written is said, and the game goes on.
     fn keep_save(&self) {
         let Some(path) = &self.save else {
             return;
@@ -1543,29 +1551,35 @@ impl CarRunner {
         let save = Save {
             best: self.best_ever,
             paint: self.driven,
+            top: self.scoreboard,
         };
         if let Err(error) = save.store(path) {
             eprintln!("could not save to {}: {error}", path.display());
         }
     }
 
-    /// A run has ended with `score`: if it beats the best of any run, it is
-    /// the best now, kept, and any paint it unlocks is said, and shown on the
-    /// game-over screen ([`Self::unlocked_now`]).
-    fn beat_best_ever(&mut self, score: u64) {
+    /// A run has ended with `score`: entered on the scoreboard, the row it
+    /// took (if any) shown on the game-over screen ([`Self::placed`]); and
+    /// if it beats the best of any run, the best now, and any paint it
+    /// unlocks said, and shown there too ([`Self::unlocked_now`]). Kept, if
+    /// either changed.
+    fn record_run(&mut self, score: u64) {
+        self.placed = self.scoreboard.enter(score);
         self.unlocked_now = (0..config::CAR_PAINTS.len())
             .filter(|&paint| {
                 !self.unlocks.unlocked(paint, self.best_ever) && self.unlocks.unlocked(paint, score)
             })
             .collect();
-        if score <= self.best_ever {
-            return;
+        let beaten = score > self.best_ever;
+        if beaten {
+            for &paint in &self.unlocked_now {
+                println!("unlocked: {}", config::CAR_PAINTS[paint].name);
+            }
+            self.best_ever = score;
         }
-        for &paint in &self.unlocked_now {
-            println!("unlocked: {}", config::CAR_PAINTS[paint].name);
+        if beaten || self.placed.is_some() {
+            self.keep_save();
         }
-        self.best_ever = score;
-        self.keep_save();
     }
 
     /// The same game with every run begun in `weather`, already set in,
@@ -1882,9 +1896,9 @@ impl CarRunner {
         (self.fade_remaining / config::HUD_FADE_SECONDS).clamp(0.0, 1.0)
     }
 
-    /// The best score of the session so far, for the game-over banner.
+    /// The best score on the scoreboard ([`Self::scoreboard`]).
     pub(crate) fn best_score(&self) -> u64 {
-        self.best.max(0.0) as u64
+        self.scoreboard.best()
     }
 
     /// The current run's score, in whole points.
@@ -3168,15 +3182,18 @@ impl CarRunner {
     }
 
     fn game_over(&mut self) {
-        self.new_best = beats_best(self.score(), self.best_score());
-        self.best = self.best.max(self.points);
+        let score = self.score();
+        self.new_best = beats_best(score, self.best_score());
         self.state = GameState::GameOver;
         self.over_wheel = Wheel::list(OverChoice::ALL.len(), 0);
-        self.beat_best_ever(self.score());
+        self.record_run(score);
+        let placed = self
+            .placed
+            .map(|row| format!(" — {} on the scoreboard", config::SCOREBOARD_RANKS[row]))
+            .unwrap_or_default();
         println!(
-            "GAME OVER — score {} — best {}. RESTART or QUIT.",
-            self.score(),
-            self.best as u64
+            "GAME OVER — score {score}{placed} — best {}. RESTART or QUIT.",
+            self.best_score()
         );
     }
 
@@ -3616,7 +3633,7 @@ impl CarRunner {
         // first run started and keeps going across the crash and this replay, so
         // there is nothing to restart (and nothing to accidentally double). See
         // `start_music` for the policy.
-        println!("replay — best {}. go!", self.best as u64);
+        println!("replay — best {}. go!", self.best_score());
     }
 
     /// Tie off the run that is ending, before the next begins or the main
@@ -17359,12 +17376,13 @@ mod tests {
         assert_eq!((game.best_ever, game.driven), (0, 0), "a fresh save");
         // A run of 15,000: the best, kept, blue unlocked, and the game-over
         // screen says so.
-        game.beat_best_ever(15_000);
+        game.record_run(15_000);
         assert_eq!(
             Save::load(&path),
             Save {
                 best: 15_000,
-                paint: 0
+                paint: 0,
+                top: Scoreboard::of([15_000]),
             }
         );
         assert!(
@@ -17372,20 +17390,21 @@ mod tests {
         );
         assert_eq!(game.unlocked_now, [2]);
         // A lower one leaves it, and unlocks nothing.
-        game.beat_best_ever(5_000);
+        game.record_run(5_000);
         assert_eq!(Save::load(&path).best, 15_000);
         assert!(game.unlocked_now.is_empty());
         // One past the rest: all of them at once, the rival's too.
         let mut far = CarRunner::new();
-        far.beat_best_ever(50_000);
+        far.record_run(50_000);
         assert_eq!(far.unlocked_now, [2, 3, 4, 5]);
-        far.beat_best_ever(120_000);
+        far.record_run(120_000);
         assert!(far.unlocked_now.is_empty(), "already unlocked");
         // The next launch reads it, and drives the paint picked, if it is
         // still unlocked.
         Save {
             best: 15_000,
             paint: 1,
+            ..Save::default()
         }
         .store(&path)
         .expect("kept");
@@ -17394,6 +17413,7 @@ mod tests {
         Save {
             best: 15_000,
             paint: 4,
+            ..Save::default()
         }
         .store(&path)
         .expect("kept");
@@ -17403,13 +17423,62 @@ mod tests {
             .with_save(Some(path.clone()))
             .with_best(100_000);
         assert_eq!(preview.best_ever, 100_000);
-        preview.beat_best_ever(150_000);
+        preview.record_run(150_000);
         assert_eq!(Save::load(&path).best, 15_000);
         std::fs::remove_dir_all(&folder).expect("cleaned up");
         // A run's end makes its score the best of any, when it beats it.
         let (mut game, mut h) = started();
         assert!(drive_until_over(&mut game, &mut h, 3000), "a crash");
         assert_eq!(game.best_ever, game.score());
+    }
+
+    #[test]
+    fn the_four_best_runs_are_kept_on_the_scoreboard_from_one_launch_to_the_next() {
+        let folder = std::env::temp_dir().join(format!("offramp-top-{}", std::process::id()));
+        let path = folder.join("save.txt");
+        // A save from before the scoreboard: its best is on it.
+        Save {
+            best: 15_000,
+            ..Save::default()
+        }
+        .store(&path)
+        .expect("kept");
+        let mut game = CarRunner::new().with_save(Some(path.clone()));
+        assert_eq!(game.scoreboard.rows(), [Some(15_000), None, None, None]);
+        for (score, row) in [
+            (9_000, Some(1)),
+            (20_000, Some(0)),
+            (400, Some(3)),
+            (12_000, Some(2)),
+            (100, None),
+        ] {
+            game.record_run(score);
+            assert_eq!(game.placed, row, "a run of {score}");
+            assert_eq!(
+                Save::load(&path).top,
+                game.scoreboard,
+                "kept after the run of {score}"
+            );
+        }
+        assert_eq!(
+            game.scoreboard.rows(),
+            [Some(20_000), Some(15_000), Some(12_000), Some(9_000)],
+            "the run of 400 fallen off"
+        );
+        // The next launch reads it.
+        let next = CarRunner::new().with_save(Some(path.clone()));
+        assert_eq!((next.scoreboard, next.best_ever), (game.scoreboard, 20_000));
+        std::fs::remove_dir_all(&folder).expect("cleaned up");
+
+        // A run's end enters it; and with a kept best to beat, the first run
+        // of a launch can be a new best.
+        let (mut game, mut h) = started();
+        game.scoreboard = Scoreboard::of([1]);
+        assert!(drive_until_over(&mut game, &mut h, 3000), "a crash");
+        assert!(game.score() > 1);
+        assert!(game.new_best, "the kept best beaten");
+        assert_eq!(game.placed, Some(0));
+        assert_eq!(game.scoreboard.rows()[..2], [Some(game.score()), Some(1)]);
     }
 
     #[test]
@@ -17423,14 +17492,14 @@ mod tests {
         assert!(!game.unlocks.unlocked(2, 0));
         // A run of 600 unlocks blue, and says so; not red, at 20,000, nor
         // the rival's, given already.
-        game.beat_best_ever(600);
+        game.record_run(600);
         assert_eq!(game.unlocked_now, [2]);
         // A saved paint given by the flag is driven; without it, not.
         let folder = std::env::temp_dir().join(format!("offramp-given-{}", std::process::id()));
         let path = folder.join("save.txt");
         Save {
-            best: 0,
             paint: config::RIVAL_PAINT,
+            ..Save::default()
         }
         .store(&path)
         .expect("kept");

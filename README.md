@@ -105,7 +105,7 @@ counting them in on a green sign, then opens on the title as the window does. Th
 to the game from the start; the sound starts at your first key, click or tap, the earliest a
 page may play it (on an iPhone, even with the ring switch on silent). On a phone the page
 fills the screen above the browser's toolbars, and it plays by touch: a tap on the menus,
-and on the road a steering wheel and two pedals at the foot of the screen (see [Controls](#controls)). Your best and the paint you drive are kept in the page's `localStorage`.
+and on the road a steering wheel and two pedals at the foot of the screen (see [Controls](#controls)). Your four best scores and the paint you drive are kept in the page's `localStorage`.
 The address carries the flags the command line does: `?road-rage&seed=42&unlock=blue,rival`
 runs as `--road-rage --seed 42 --unlock blue,rival` would (the window's own, `--record`,
 `--device` and `--diagnostics`, do nothing there).
@@ -453,10 +453,10 @@ turning on the road, and the word hinting how to unlock it on a yellow sign unde
 CARS sign, where the spare life's sign stands while driving; the car you drive stays
 as it was. The last is hidden: no ribbon but `...` on the wheel, and no hint, until it is
 unlocked. It is the rival's, black with a yellow stripe; drive it, and the rival comes
-yellow with black stripes, your car's own way out. Your best and the paint
-you drive are kept from one launch to the next, in `~/Library/Application
-Support/Offramp/save.txt` (`--best SCORE` previews the paints as if SCORE were your best,
-and keeps nothing). In the top-right corner, where the pause button stands while driving, a
+yellow with black stripes, your car's own way out. Your four best scores (the
+game-over board's scoreboard) and the paint you drive are kept from one launch to the
+next, in `~/Library/Application Support/Offramp/save.txt` (`--best SCORE` previews the
+paints as if SCORE were your best, and keeps nothing). In the top-right corner, where the pause button stands while driving, a
 white U-turn sign: click it, or press `Escape`, and the same move plays the other way, up
 into the sky and down to the main menu on a freeway further on with its traffic and its
 sound back, CARS still highlighted.
@@ -512,8 +512,11 @@ beacons on its top edge flashing red and blue with the cop's roof bar, and it fa
 once you have lost them. While the rival chases you, a ROAD RAGE
 plaque stands there instead: the same plaque turned inside out, black with a yellow
 border and yellow lettering, like the rival's car. After a crash, a yellow GAME OVER plaque
-hangs over a green board listing the score and the session best, with a yellow NEW BEST
-strip when the run beat an earlier one, a blue NEW COLOR UNLOCKED banner under it when the
+hangs over a green board listing the run's score and, under a white rule, the scoreboard:
+your four best scores of any run, 1ST to 4TH, kept from one launch to the next, with a bar
+in each row still empty. The run's own row is lit yellow when it makes the scoreboard (it
+must beat a score to take its place), and a yellow NEW BEST strip runs along the board's
+foot when it beat your best, a blue NEW COLOR UNLOCKED banner under it when the
 run unlocked a paint for your car ([Cars](#cars)), and under them a wheel of RESTART (in its band) and
 QUIT, worked like the pause menu's: RESTART begins another run, QUIT goes back to the main
 menu. At night the green signs' borders and lettering
@@ -858,10 +861,10 @@ One line per module in [`src/`](src), and what it owns:
 | [`handbook.rs`](src/handbook.rs) | The driver's handbook's words: three sections, each a page, its numbered rules and the road sign pictured beside each. Pure; `hud.rs` sets them on the page. |
 | [`pager.rs`](src/pager.rs) | Pages side by side, one shown at a time (the handbook's): turned a page at a time by the keys, swiped across by the mouse and settling on the nearest or, swiped far enough, the next; stopping at the first and the last, giving a little past them; easing from page to page. Pure; `hud.rs` draws it, `game.rs` feeds it the input. |
 | [`showroom.rs`](src/showroom.rs) | CARS' showroom (and the driver's handbook's, the same place, its `Room`): the move there and back (looking up from the drone, rising into the sky, the world moving on at the top, coming down still looking up and looking down at the car; the turn between the two ways it looks, made up in the sky), how opaque the main menu and the showroom's signs are, and how the car floats and turns; which paints a best score unlocks, their names and hints. Pure; `game.rs` moves the world and points the camera, `hud.rs` draws the signs. |
-| [`save.rs`](src/save.rs) | The save: the best score of any run and the paint driven, kept from one launch to the next in a small text file in the user's application support folder (in a web page, in its `localStorage`); a missing or unreadable one is a fresh save. |
+| [`save.rs`](src/save.rs) | The save: the best score of any run, the scoreboard (the four best scores of any runs, best first; a tie goes under the earlier run) and the paint driven, kept from one launch to the next in a small text file in the user's application support folder (in a web page, in its `localStorage`); a missing or unreadable one is a fresh save, and one from before the scoreboard puts its best on it. |
 | [`controls.rs`](src/controls.rs) | The touch controls: on the road, a steering wheel in the bottom-right corner and the brake and gas pedals in the bottom-left, in the room under the car at rest, so they never move. A finger touching down on the wheel takes hold of it and turns it by how far it is dragged across, to full lock at the wheel's radius; any other finger holds the pedal it is on, the brake winning over the gas; the mouse, held down, is one more finger. How they are drawn moving: the wheel eased toward the finger's turn or the car's front wheels, each pedal toward down or up. Pure; `game.rs` feeds it the touches and drives on it and the keys alike, and `hud.rs` draws it. |
 | [`menu.rs`](src/menu.rs) | The menus' choices (the main menu's DRIVE, HANDBOOK, CARS and QUIT, no QUIT in a web page, the pause menu's RESUME and QUIT, the game-over screen's RESTART and QUIT), each menu a wheel of them (`wheel.rs`), and the mouse as a step sees it. Pure; `game.rs` reads the input and does what was pressed, `hud.rs` draws them. |
-| [`hud.rs`](src/hud.rs) | The on-screen HUD, laid out as freeway signs: loads the SDF font atlas and the engine's logo and draws the title (the engine's logo, the game's sign and the main menu's buttons, each fading as the title has it), the main menu's and the showroom's wheels, the showroom's signs (CARS, the hint to a locked paint and the U-turn sign), the pause button and the pause menu, the score plate and the spare life's and "×2" signs beside it, the POLICE PURSUIT and ROAD RAGE signs, the touch controls (the steering wheel and the pedals, as they are drawn moving), the game-over plaque and board, their night glow, and the screen washes through the engine's 2D overlay seam. Allocation-free, letter-spaced text via `StackStr` + `FontAtlas::layout`. |
+| [`hud.rs`](src/hud.rs) | The on-screen HUD, laid out as freeway signs: loads the SDF font atlas and the engine's logo and draws the title (the engine's logo, the game's sign and the main menu's buttons, each fading as the title has it), the main menu's and the showroom's wheels, the showroom's signs (CARS, the hint to a locked paint and the U-turn sign), the pause button and the pause menu, the score plate and the spare life's and "×2" signs beside it, the POLICE PURSUIT and ROAD RAGE signs, the touch controls (the steering wheel and the pedals, as they are drawn moving), the game-over plaque and board (the run's score and the scoreboard, the run's own row lit), their night glow, and the screen washes through the engine's 2D overlay seam. Allocation-free, letter-spaced text via `StackStr` + `FontAtlas::layout`. |
 | [`signs.rs`](src/signs.rs) | The sign kit the HUD is built from: rounded plates (nine-sliced), key-cap outlines, arrows, the multiplication sign, the spare life's cross, the pictures (a warning diamond, a stop sign's octagon and more), and the discs and rim the steering wheel is built from (the same at any turn, so it turns by where they go) as signed-distance fields generated at startup, and the glow atlas for their night glow. |
 
 ## Asset bakers (`examples/`)

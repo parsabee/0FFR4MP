@@ -3,16 +3,20 @@
 
 //! **The save**: what the game keeps from one launch to the next. The best
 //! score of any run, which unlocks the car's paints
-//! ([`crate::config::CAR_PAINTS`]), and the paint driven.
+//! ([`crate::config::CAR_PAINTS`]); the scoreboard, the best few scores of
+//! any runs ([`Scoreboard`]); and the paint driven.
 //!
-//! A small text file, a `key value` line each (`best 23410`, `paint 1`), in
-//! the user's application support folder ([`default_path`]). Read once as
-//! the game is built; written when a run beats the best of any before it, and
-//! when the showroom is left. A file that is missing or can't be read is a
-//! fresh save; a line that can't be read is passed over. The tests and the
-//! smoke run keep no save at all.
+//! A small text file, a `key value` line each (`best 23410`, `paint 1`,
+//! `top 23410 18200 9050`), in the user's application support folder
+//! ([`default_path`]). Read once as the game is built; written when a run
+//! makes the scoreboard (or beats the best of any before it), and when the
+//! showroom is left. A file that is missing or can't be read is a fresh save;
+//! a line that can't be read is passed over. The tests and the smoke run keep
+//! no save at all.
 
 use std::path::{Path, PathBuf};
+
+use crate::config::SCOREBOARD_ROWS;
 
 /// What is kept from one launch to the next.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -21,6 +25,65 @@ pub(crate) struct Save {
     pub(crate) best: u64,
     /// The paint driven, by its row of [`crate::config::CAR_PAINTS`].
     pub(crate) paint: usize,
+    /// The best scores of any runs. A save from before there was a
+    /// scoreboard has none, but its best ([`Scoreboard::with_best`]).
+    pub(crate) top: Scoreboard,
+}
+
+/// The scoreboard: the [`SCOREBOARD_ROWS`] best scores of any runs, best
+/// first. A row with no score yet is empty, and the empty rows are all at the
+/// foot. Only a run that scored makes it, and a run must beat a score to take
+/// its row: one that ties it goes under it, the earlier run keeping its place.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) struct Scoreboard {
+    /// The rows, best first; `0` for an empty one.
+    rows: [u64; SCOREBOARD_ROWS],
+}
+
+impl Scoreboard {
+    /// The scoreboard of `scores`, in any order: the best of them, as many as
+    /// it keeps.
+    pub(crate) fn of(scores: impl IntoIterator<Item = u64>) -> Self {
+        let mut board = Self::default();
+        for score in scores {
+            board.enter(score);
+        }
+        board
+    }
+
+    /// Enter a run's `score`: the row it takes, best first, the rows under it
+    /// moving down one and the last falling off; or `None` if it doesn't make
+    /// the scoreboard (and leaves it as it was).
+    pub(crate) fn enter(&mut self, score: u64) -> Option<usize> {
+        let row = self.rows.iter().position(|&kept| score > kept)?;
+        self.rows.copy_within(row..SCOREBOARD_ROWS - 1, row + 1);
+        self.rows[row] = score;
+        Some(row)
+    }
+
+    /// The scoreboard with `best` on it too, if it isn't already: for a save
+    /// from before there was a scoreboard, which kept only the best.
+    pub(crate) fn with_best(mut self, best: u64) -> Self {
+        if best > self.best() {
+            self.enter(best);
+        }
+        self
+    }
+
+    /// The best score on it (`0` with none).
+    pub(crate) fn best(&self) -> u64 {
+        self.rows[0]
+    }
+
+    /// Its rows, best first: each one's score, or `None` while it is empty.
+    pub(crate) fn rows(&self) -> [Option<u64>; SCOREBOARD_ROWS] {
+        self.rows.map(|score| (score > 0).then_some(score))
+    }
+
+    /// The scores on it, best first.
+    fn scores(&self) -> impl Iterator<Item = u64> + '_ {
+        self.rows.iter().copied().take_while(|&score| score > 0)
+    }
 }
 
 impl Save {
@@ -34,15 +97,25 @@ impl Save {
                 (Some("paint"), Some(Ok(paint))) => {
                     save.paint = usize::try_from(paint).unwrap_or(0);
                 }
+                (Some("top"), Some(Ok(first))) => {
+                    let rest = words.map_while(|word| word.parse::<u64>().ok());
+                    save.top = Scoreboard::of(std::iter::once(first).chain(rest));
+                }
                 _ => {}
             }
         }
         save
     }
 
-    /// The save as its file keeps it.
+    /// The save as its file keeps it: the scoreboard's line only once a run
+    /// has made it.
     pub(crate) fn text(&self) -> String {
-        format!("best {}\npaint {}\n", self.best, self.paint)
+        let mut text = format!("best {}\npaint {}\n", self.best, self.paint);
+        let top: Vec<String> = self.top.scores().map(|score| score.to_string()).collect();
+        if !top.is_empty() {
+            text += &format!("top {}\n", top.join(" "));
+        }
+        text
     }
 
     /// The save kept at `path`, or a fresh one if there is none (or it can't
@@ -124,17 +197,57 @@ mod tests {
         let save = Save {
             best: 64_210,
             paint: 3,
+            top: Scoreboard::default(),
         };
         assert_eq!(Save::parse(&save.text()), save);
-        assert_eq!(save.text(), "best 64210\npaint 3\n");
+        assert_eq!(save.text(), "best 64210\npaint 3\n", "no scoreboard yet");
+        let save = Save {
+            top: Scoreboard::of([64_210, 980, 12_500]),
+            ..save
+        };
+        assert_eq!(Save::parse(&save.text()), save);
+        assert_eq!(save.text(), "best 64210\npaint 3\ntop 64210 12500 980\n");
         assert_eq!(Save::parse(""), Save::default());
         assert_eq!(
-            Save::parse("best lots\npaint 2\nspeed 9\n\nbest 120"),
+            Save::parse("best lots\npaint 2\nspeed 9\n\nbest 120\ntop 90 x 120\ntop"),
             Save {
                 best: 120,
-                paint: 2
-            }
+                paint: 2,
+                top: Scoreboard::of([90]),
+            },
+            "a scoreboard read as far as it can be",
         );
+    }
+
+    #[test]
+    fn the_scoreboard_keeps_the_best_scores_best_first_a_tie_under_the_earlier_run() {
+        let mut board = Scoreboard::default();
+        assert_eq!(board.rows(), [None; SCOREBOARD_ROWS]);
+        assert_eq!(board.enter(0), None, "a run that scored nothing");
+        assert_eq!(board.enter(500), Some(0));
+        assert_eq!(board.enter(900), Some(0), "the best now");
+        assert_eq!(board.enter(500), Some(2), "a tie goes under");
+        assert_eq!(board.rows(), [Some(900), Some(500), Some(500), None]);
+        assert_eq!(board.enter(700), Some(1));
+        assert_eq!(board.rows(), [Some(900), Some(700), Some(500), Some(500)]);
+        assert_eq!(
+            board.enter(500),
+            None,
+            "a tie with the last doesn't make it"
+        );
+        assert_eq!(board.enter(100), None, "nor less");
+        assert_eq!(board.enter(600), Some(2), "the last falls off");
+        assert_eq!(board.rows(), [Some(900), Some(700), Some(600), Some(500)]);
+        assert_eq!(board.best(), 900);
+        assert_eq!(
+            Scoreboard::of([3, 9, 1, 7, 5]).rows().map(Option::unwrap),
+            [9, 7, 5, 3]
+        );
+        // A save from before the scoreboard: its best on it.
+        assert_eq!(Scoreboard::default().with_best(400).rows()[0], Some(400));
+        let kept = Scoreboard::of([900, 700]);
+        assert_eq!(kept.with_best(700), kept, "already on it");
+        assert_eq!(kept.with_best(0), kept);
     }
 
     #[test]
@@ -145,6 +258,7 @@ mod tests {
         let save = Save {
             best: 20_000,
             paint: 1,
+            top: Scoreboard::of([20_000, 4_100]),
         };
         save.store(&path).expect("kept");
         assert_eq!(Save::load(&path), save);

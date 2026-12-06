@@ -1847,8 +1847,9 @@ pub(crate) const HUD_PLAQUE_FRAME: SignFrame = SignFrame {
 pub(crate) const HUD_PLAQUE_PT: f32 = 64.0;
 /// Space inside the plaque's border above and below the capitals.
 pub(crate) const HUD_PLAQUE_PAD: f32 = 26.0;
-/// The score board: a green guide sign listing the run's score and the best,
-/// one to a row, like the destinations and distances on a real one.
+/// The score board: a green guide sign listing the run's score, and under a
+/// rule the scoreboard ([`SCOREBOARD_ROWS`] best scores of any run), one to a
+/// row, like the destinations and distances on a real one.
 pub(crate) const HUD_BOARD_FRAME: SignFrame = SignFrame {
     radius: 14.0,
     inset: 6.0,
@@ -1856,12 +1857,27 @@ pub(crate) const HUD_BOARD_FRAME: SignFrame = SignFrame {
 };
 /// Space inside the board's border: `[across, above the rows, below them]`.
 pub(crate) const HUD_BOARD_PAD: [f32; 3] = [30.0, 20.0, 18.0];
-/// Gap between the board's rows (baseline to the next row's capitals).
-pub(crate) const HUD_BOARD_ROW_GAP: f32 = 16.0;
-/// Em size of the board's row labels ("SCORE", "BEST").
+/// Em size of the SCORE row's label.
 pub(crate) const HUD_BOARD_LABEL_PT: f32 = 28.0;
-/// Em size of the board's numbers.
+/// Em size of the SCORE row's number.
 pub(crate) const HUD_BOARD_VALUE_PT: f32 = 36.0;
+/// The white rule across the board between the SCORE row and the
+/// scoreboard: `[its thickness, the space above it, the space below it]`.
+pub(crate) const HUD_BOARD_RULE: [f32; 3] = [3.0, 16.0, 14.0];
+/// Em size of the scoreboard's row labels ("1ST" to "4TH").
+pub(crate) const HUD_RANK_LABEL_PT: f32 = 22.0;
+/// Em size of the scoreboard's numbers.
+pub(crate) const HUD_RANK_VALUE_PT: f32 = 28.0;
+/// Gap between the scoreboard's rows (baseline to the next row's capitals).
+pub(crate) const HUD_RANK_GAP: f32 = 14.0;
+/// An empty row of the scoreboard: a short white bar where its number would
+/// end, `[long, thick]`, in ems of the number's size.
+pub(crate) const HUD_RANK_EMPTY: [f32; 2] = [1.1, 0.12];
+/// How many of the best scores of any run the scoreboard keeps, and the
+/// game-over board lists ([`crate::save::Scoreboard`]).
+pub(crate) const SCOREBOARD_ROWS: usize = 4;
+/// The scoreboard's rows' labels, best first.
+pub(crate) const SCOREBOARD_RANKS: [&str; SCOREBOARD_ROWS] = ["1ST", "2ND", "3RD", "4TH"];
 /// Em size of the NEW BEST strip's legend: a yellow strip along the board's
 /// foot, like the EXIT ONLY panel on a real guide sign.
 pub(crate) const HUD_STRIP_PT: f32 = 18.0;
