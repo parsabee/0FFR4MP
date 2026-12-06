@@ -12,7 +12,10 @@
 //! over the others in a colour of its own; the slippery road sign's: a
 //! warning diamond and its border, a car from behind skidding, and its tracks;
 //! and the stop sign's octagon and its border. The spare life's sign is round,
-//! a plate whose corners' radius is half its side, its cross a cell of its own. The overlay only draws axis-aligned
+//! a plate whose corners' radius is half its side, its cross a cell of its own.
+//! The touch controls' steering wheel is discs and its rim ([`SignKit::rim`]),
+//! the same at any turn, so the wheel turns by where its discs go: its spokes
+//! a row of discs each, from its hub to its rim. The overlay only draws axis-aligned
 //! quads, so every one of those shapes comes from a small **signed-distance
 //! atlas** sampled in the overlay's SDF mode: the same mode, and the same crisp
 //! edge at any size, as the font.
@@ -127,10 +130,23 @@ const FIRST_ARROW: usize = 2;
 const TIMES: usize = FIRST_ARROW + Arrow::ALL.len();
 /// ...and the cross, the spare life's, follows it...
 const CROSS: usize = TIMES + 1;
-/// ...and then the bonus signs' pictures, in [`Picture::ALL`] order.
+/// ...and then the bonus signs' pictures, in [`Picture::ALL`] order...
 const FIRST_PICTURE: usize = CROSS + 1;
+/// ...and the steering wheel's rim, and its edging, last.
+const RIM: usize = FIRST_PICTURE + Picture::ALL.len();
+const RIM_BORDER: usize = RIM + 1;
 /// Number of cells in the field atlas.
-const FIELD_CELLS: usize = FIRST_PICTURE + Picture::ALL.len();
+const FIELD_CELLS: usize = RIM_BORDER + 1;
+/// The steering wheel's rim ([`SignKit::rim`]): how thick it is, a share of
+/// its outer radius...
+pub(crate) const RIM_STROKE: f32 = 0.17;
+/// ...and how far its edging ([`SignKit::rim_edge`]) reaches past it on
+/// either side, a share of its outer radius.
+pub(crate) const RIM_EDGE: f32 = 0.035;
+/// The edging's cell: a ring whose outer radius is the disc's and whose inner
+/// one is where the rim's inner edge less its edging falls, drawn
+/// `1 + RIM_EDGE` times the rim's size.
+const RIM_BORDER_INNER: f32 = DISC_RADIUS * (1.0 - RIM_STROKE - RIM_EDGE) / (1.0 + RIM_EDGE);
 /// How thick the spare life's cross's bars are, against its side.
 const CROSS_BAR: f32 = 0.36;
 
@@ -698,6 +714,8 @@ pub(crate) fn field_pixels() -> (u32, u32, Vec<u8>) {
             }
             TIMES => polygon_distance([p[0] / ARROW_INK, p[1] / ARROW_INK], &times) * ARROW_INK,
             CROSS => polygon_distance([p[0] / ARROW_INK, p[1] / ARROW_INK], &cross) * ARROW_INK,
+            RIM => ring_distance(from_centre, DISC_RADIUS, DISC_RADIUS * (1.0 - RIM_STROKE)),
+            RIM_BORDER => ring_distance(from_centre, DISC_RADIUS, RIM_BORDER_INNER),
             c if c >= FIRST_PICTURE => {
                 let picture = Picture::ALL[c - FIRST_PICTURE];
                 picture.distance([p[0] / ARROW_INK, p[1] / ARROW_INK]) * ARROW_INK
@@ -711,6 +729,12 @@ pub(crate) fn field_pixels() -> (u32, u32, Vec<u8>) {
         rgba[at..at + 4].copy_from_slice(&[v, v, v, 255]);
     });
     ((FIELD_CELLS * CELL) as u32, CELL as u32, rgba)
+}
+
+/// The signed distance, positive inside, `from_centre` out from the centre of
+/// a ring between radii `outer` and `inner`.
+fn ring_distance(from_centre: f32, outer: f32, inner: f32) -> f32 {
+    (outer - inner) * 0.5 - (from_centre - (outer + inner) * 0.5).abs()
 }
 
 /// The glow atlas's RGBA pixels and size: white, with the alpha of a soft glow
@@ -913,6 +937,53 @@ impl SignKit {
         emit_cell(fill, FIELD_CELLS, index, centre, size, color, emit);
     }
 
+    /// A disc `radius` pixels round, centred on `centre`: one quad over the
+    /// disc's cell, the same at any turn.
+    pub(crate) fn disc(
+        &self,
+        centre: [f32; 2],
+        radius: f32,
+        color: [f32; 4],
+        emit: &mut impl FnMut(OverlayQuad),
+    ) {
+        let fill = OverlayFill::Sdf(self.field);
+        emit_round(fill, DISC.index, centre, radius, color, emit);
+    }
+
+    /// The steering wheel's rim: a ring, its outer edge `radius` pixels from
+    /// `centre`, [`RIM_STROKE`] of that thick.
+    pub(crate) fn rim(
+        &self,
+        centre: [f32; 2],
+        radius: f32,
+        color: [f32; 4],
+        emit: &mut impl FnMut(OverlayQuad),
+    ) {
+        let fill = OverlayFill::Sdf(self.field);
+        emit_round(fill, RIM, centre, radius, color, emit);
+    }
+
+    /// The edging round the rim [`rim`](Self::rim) draws with the same
+    /// `centre` and `radius`: a ring reaching [`RIM_EDGE`] of `radius` past
+    /// the rim on either side, drawn under it.
+    pub(crate) fn rim_edge(
+        &self,
+        centre: [f32; 2],
+        radius: f32,
+        color: [f32; 4],
+        emit: &mut impl FnMut(OverlayQuad),
+    ) {
+        let fill = OverlayFill::Sdf(self.field);
+        emit_round(
+            fill,
+            RIM_BORDER,
+            centre,
+            radius * (1.0 + RIM_EDGE),
+            color,
+            emit,
+        );
+    }
+
     /// The glow around the exit arrow drawn by [`arrow`](Self::arrow) with the
     /// same `centre` and `size`. `color`'s alpha is the glow's strength.
     pub(crate) fn arrow_glow(
@@ -976,6 +1047,40 @@ fn emit_cell(
     emit(OverlayQuad {
         rect: [centre[0] - side * 0.5, centre[1] - side * 0.5, side, side],
         uv: [index as f32 * cw, 0.0, (index + 1) as f32 * cw, 1.0],
+        color,
+        fill,
+    });
+}
+
+/// How far past a round shape's outer edge, in texels, its quad reaches
+/// ([`emit_round`]): enough of the field's falloff for its edge to be
+/// smoothed, not all of it, so a wheel in a corner reaches no further past
+/// its rim than it must.
+const ROUND_REACH: f32 = 3.0;
+
+/// One quad over the field cell `index`, a round shape whose outer edge is
+/// [`DISC_RADIUS`] texels from the cell's centre, scaled so that edge is
+/// `radius` pixels from `centre`: the shape and [`ROUND_REACH`] texels round
+/// it.
+fn emit_round(
+    fill: OverlayFill,
+    index: usize,
+    centre: [f32; 2],
+    radius: f32,
+    color: [f32; 4],
+    emit: &mut impl FnMut(OverlayQuad),
+) {
+    if radius <= 0.0 {
+        return;
+    }
+    let reach = DISC_RADIUS + ROUND_REACH;
+    let half = radius * reach / DISC_RADIUS;
+    let cw = 1.0 / FIELD_CELLS as f32;
+    let (u, v) = ((index as f32 + 0.5) * cw, 0.5);
+    let (du, dv) = (reach / CELL as f32 * cw, reach / CELL as f32);
+    emit(OverlayQuad {
+        rect: [centre[0] - half, centre[1] - half, 2.0 * half, 2.0 * half],
+        uv: [u - du, v - dv, u + du, v + dv],
         color,
         fill,
     });
@@ -1053,6 +1158,32 @@ mod tests {
         let edge = mid - DISC_RADIUS as usize;
         assert!(field_at(DISC.index, edge - 1, mid) < 128);
         assert!(field_at(DISC.index, edge + 1, mid) > 128);
+    }
+
+    #[test]
+    fn the_rim_is_a_hollow_ring_its_edging_reaching_past_it_on_both_sides() {
+        let mid = CELL / 2;
+        assert_eq!(field_at(RIM, mid, mid), 0, "hollow");
+        assert_eq!(field_at(RIM_BORDER, mid, mid), 0, "hollow");
+        // Along the centre row, in texels out from the centre, at the rim's
+        // size: the edging is drawn 1 + RIM_EDGE times the rim's size.
+        let at = |cell: usize, r: f32, scale: f32| {
+            field_at(cell, (mid as f32 + r / scale).round() as usize, mid)
+        };
+        let edged = 1.0 + RIM_EDGE;
+        let middle = DISC_RADIUS * (1.0 - RIM_STROKE * 0.5);
+        assert!(at(RIM, middle, 1.0) > 128 && at(RIM_BORDER, middle, edged) > 128);
+        // Just past the rim on either side: off it, on its edging.
+        let outside = DISC_RADIUS * (1.0 + RIM_EDGE * 0.5);
+        let inside = DISC_RADIUS * (1.0 - RIM_STROKE - RIM_EDGE * 0.5);
+        for r in [outside, inside] {
+            assert!(at(RIM, r, 1.0) < 128, "{r}: off the rim");
+            assert!(at(RIM_BORDER, r, edged) > 128, "{r}: on its edging");
+        }
+        // Further out and in: off both.
+        for r in [DISC_RADIUS * (1.0 + 2.5 * RIM_EDGE), DISC_RADIUS * 0.55] {
+            assert!(at(RIM_BORDER, r, edged) < 128, "{r}");
+        }
     }
 
     #[test]
