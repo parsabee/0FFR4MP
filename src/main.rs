@@ -451,14 +451,14 @@ struct Cli {
     diagnostics: bool,
 
     /// Preview the showroom's paints as if SCORE were your best: the paints
-    /// it unlocks are unlocked, for this launch only. Nothing is saved, not
-    /// your best nor the paint you pick.
+    /// it unlocks are unlocked, for this launch only. Nothing is saved: not
+    /// your scores nor the paint you pick.
     #[arg(long, value_name = "SCORE")]
     best: Option<u64>,
 
     /// Have these of the car's paints unlocked in CARS whatever your best,
     /// for this launch: their names on its wheel, comma separated (blue,
-    /// red, green, rival), or `all`. Your best and the paint you pick
+    /// red, green, rival), or `all`. Your scores and the paint you pick
     /// are still saved, but a paint given this way is yours to drive only
     /// while it is given.
     #[arg(long, value_name = "PAINTS", value_delimiter = ',', value_parser = paints_given)]
@@ -799,7 +799,8 @@ fn main() {
     // the car driving in (`title.rs`). The smoke run and the tests start at
     // once.
     // Its save kept (the best score of any run, which unlocks the showroom's
-    // paints, and the paint driven), but for a preview of the paints.
+    // paints, the scoreboard and the paint driven), but for a preview of the
+    // paints.
     let game = cli.game().with_intro();
     let mut game = match cli.best {
         Some(best) => game.with_best(best),
