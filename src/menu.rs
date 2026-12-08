@@ -1,8 +1,9 @@
 // Copyright (c) 2026 Parsa Bagheri
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The menus' choices: the main menu's (DRIVE, HANDBOOK, CARS and QUIT) on
-//! the title, the pause menu's (RESUME and QUIT), and the
+//! The menus' choices: the main menu's (DRIVE, HANDBOOK, CARS, SETTINGS and
+//! QUIT, no QUIT in a web page) on the title, the settings' (FULL SCREEN in a
+//! web page, FPS COUNT and BACK), the pause menu's (RESUME and QUIT), and the
 //! game-over screen's (RESTART and QUIT); and the mouse, as a step sees it.
 //!
 //! Each menu is a wheel of its choices ([`crate::wheel`]), the one in its
@@ -21,8 +22,59 @@ pub(crate) enum MainChoice {
     Handbook,
     /// The showroom of the car's paints ([`crate::showroom`]).
     Unlockables,
+    /// The settings, in the main menu's place ([`SettingsChoice`]).
+    Settings,
     /// The game closes, back to the desktop.
     Quit,
+}
+
+/// The settings' choices, top to bottom: each setting's toggle, and BACK.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum SettingsChoice {
+    /// The page full screen, or not ([`crate::web::toggle_full_screen`]). A
+    /// web page's only: a window has its own.
+    #[cfg(target_arch = "wasm32")]
+    FullScreen,
+    /// The frame rate at the top of the screen, or not.
+    #[default]
+    FpsCount,
+    /// Back to the main menu.
+    Back,
+}
+
+impl SettingsChoice {
+    /// Every choice, top to bottom.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) const ALL: &'static [Self] = &[Self::FpsCount, Self::Back];
+    /// In a web page, full screen first.
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) const ALL: &'static [Self] = &[Self::FullScreen, Self::FpsCount, Self::Back];
+    /// The most choices there are.
+    pub(crate) const MOST: usize = 3;
+
+    /// The settings' choices as they are shown: all of them, but FULL SCREEN
+    /// in a browser with no full screen for a page (an iPhone's).
+    pub(crate) fn shown() -> &'static [Self] {
+        #[cfg(target_arch = "wasm32")]
+        if !crate::web::full_screen_available() {
+            return &Self::ALL[1..];
+        }
+        Self::ALL
+    }
+
+    /// Its button's legend: a setting's name and whether it is on, the frame
+    /// rate's as `fps` says.
+    pub(crate) fn legend(self, fps: bool) -> &'static str {
+        match self {
+            #[cfg(target_arch = "wasm32")]
+            Self::FullScreen if crate::web::is_full_screen() => "FULL SCREEN: ON",
+            #[cfg(target_arch = "wasm32")]
+            Self::FullScreen => "FULL SCREEN: OFF",
+            Self::FpsCount if fps => "FPS COUNT: ON",
+            Self::FpsCount => "FPS COUNT: OFF",
+            Self::Back => "BACK",
+        }
+    }
 }
 
 /// The pause menu's choices, top to bottom.
@@ -55,16 +107,28 @@ pub(crate) trait Choice: Copy + PartialEq + Sized + 'static {
 
 impl Choice for MainChoice {
     #[cfg(not(target_arch = "wasm32"))]
-    const ALL: &'static [Self] = &[Self::Drive, Self::Handbook, Self::Unlockables, Self::Quit];
+    const ALL: &'static [Self] = &[
+        Self::Drive,
+        Self::Handbook,
+        Self::Unlockables,
+        Self::Settings,
+        Self::Quit,
+    ];
     /// In a web page there is nothing to quit to: the page is the game.
     #[cfg(target_arch = "wasm32")]
-    const ALL: &'static [Self] = &[Self::Drive, Self::Handbook, Self::Unlockables];
+    const ALL: &'static [Self] = &[
+        Self::Drive,
+        Self::Handbook,
+        Self::Unlockables,
+        Self::Settings,
+    ];
 
     fn legend(self) -> &'static str {
         match self {
             Self::Drive => "DRIVE",
             Self::Handbook => "HANDBOOK",
             Self::Unlockables => "CARS",
+            Self::Settings => "SETTINGS",
             Self::Quit => "QUIT",
         }
     }
@@ -129,8 +193,17 @@ mod tests {
                     .map(|c| c.legend())
                     .collect::<Vec<_>>()
             ),
-            ["DRIVE", "HANDBOOK", "CARS", "QUIT"]
+            ["DRIVE", "HANDBOOK", "CARS", "SETTINGS", "QUIT"]
         );
+        assert_eq!(SettingsChoice::shown(), SettingsChoice::ALL);
+        assert_eq!(
+            SettingsChoice::ALL
+                .iter()
+                .map(|c| c.legend(false))
+                .collect::<Vec<_>>(),
+            ["FPS COUNT: OFF", "BACK"]
+        );
+        assert_eq!(SettingsChoice::FpsCount.legend(true), "FPS COUNT: ON");
         assert_eq!(
             legends(
                 &PauseChoice::ALL
@@ -150,6 +223,7 @@ mod tests {
             ["RESTART", "QUIT"]
         );
         assert_eq!(MainChoice::default(), MainChoice::Drive);
+        assert_eq!(SettingsChoice::default(), SettingsChoice::FpsCount);
         assert_eq!(PauseChoice::default(), PauseChoice::Resume);
         assert_eq!(OverChoice::default(), OverChoice::Restart);
     }

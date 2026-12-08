@@ -20,17 +20,26 @@
 //!
 //! The canvas draws at no more than [`MAX_PIXEL_RATIO`] device pixels to a CSS
 //! pixel: a phone's 3× display draws at 2× and the browser scales it up.
+//!
+//! The page goes **full screen** from the settings' FULL SCREEN toggle (the
+//! main menu's SETTINGS), or with the F key, as a video player's does
+//! ([`toggle_full_screen`]). Leaving it mid-run pauses the run: a browser takes
+//! Escape, the pause key, to leave full screen, and the page never hears it
+//! ([`left_full_screen`]). An iPhone's Safari has no full screen for a page, so
+//! there the toggle is not shown ([`full_screen_available`]). A window has no
+//! such toggle: macOS gives it its own.
 
 use std::cell::Cell;
 use std::collections::HashMap;
 use std::rc::Rc;
+use std::sync::OnceLock;
 
 use clap::Parser;
-use js_sys::{Array, Promise, Uint8Array};
+use js_sys::{Array, Function, Object, Promise, Reflect, Uint8Array};
 use wasm_bindgen::prelude::*;
 use wasm_bindgen::JsCast;
 use wasm_bindgen_futures::JsFuture;
-use web_sys::{HtmlCanvasElement, Response, Window};
+use web_sys::{Document, HtmlCanvasElement, KeyboardEvent, Response, Window};
 
 use stickshift_core::{DiagnosticsInfo, DiagnosticsSample, EngineCtx, Game, GraphicsSettings};
 
@@ -110,6 +119,20 @@ async fn start() -> Result<(), String> {
     .map_err(|error| error.to_string())?;
     // The keys go to the canvas from the first: no click needed to steer.
     let _ = canvas.focus();
+    // F toggles full screen, asked in the key's own event.
+    if full_screen_available() {
+        let on_key = Closure::<dyn FnMut(KeyboardEvent)>::new(|event: KeyboardEvent| {
+            let plain =
+                !(event.repeat() || event.ctrl_key() || event.meta_key() || event.alt_key());
+            if plain && event.key().eq_ignore_ascii_case("f") {
+                event.prevent_default();
+                toggle_full_screen();
+            }
+        });
+        let _ = window.add_event_listener_with_callback("keydown", on_key.as_ref().unchecked_ref());
+        // Heard for as long as the page is open.
+        on_key.forget();
+    }
     // The game runs for as long as the page is open.
     std::mem::forget(running);
     Ok(())
@@ -257,6 +280,94 @@ impl<G: Game> Game for Metered<G> {
     fn diagnostics_info(&self, info: &mut DiagnosticsInfo) {
         self.game.diagnostics_info(info);
     }
+}
+
+/// Whether the page can go full screen. Not on an iPhone: its Safari has full
+/// screen only for a video. Asked once, so the settings' choices stay put.
+pub(crate) fn full_screen_available() -> bool {
+    static AVAILABLE: OnceLock<bool> = OnceLock::new();
+    *AVAILABLE.get_or_init(|| {
+        document().is_some_and(|document| {
+            Reflect::get(&document, &JsValue::from_str("fullscreenEnabled"))
+                .is_ok_and(|enabled| enabled.as_bool() == Some(true))
+        })
+    })
+}
+
+/// Whether the page is full screen.
+pub(crate) fn is_full_screen() -> bool {
+    document().is_some_and(|document| document.fullscreen_element().is_some())
+}
+
+/// Ask the browser for full screen, the whole page (so the `?perf` readout
+/// stays), or out of it if it is. Only in an input's event, or the step just
+/// after: a browser grants it only just after the player pressed something.
+/// If it refuses, the console says why.
+pub(crate) fn toggle_full_screen() {
+    let Some(document) = document() else {
+        return;
+    };
+    let asked = if is_full_screen() {
+        call(&document, "exitFullscreen", None)
+    } else {
+        let Some(page) = document.document_element() else {
+            return;
+        };
+        // No browser bar over the road on a phone that would keep one.
+        let options = Object::new();
+        let _ = Reflect::set(
+            &options,
+            &JsValue::from_str("navigationUI"),
+            &JsValue::from_str("hide"),
+        );
+        call(&page, "requestFullscreen", Some(&options))
+    };
+    match asked {
+        Ok(promise) => wasm_bindgen_futures::spawn_local(async move {
+            if let Err(error) = JsFuture::from(promise).await {
+                warn_full_screen(error);
+            }
+        }),
+        Err(error) => warn_full_screen(error),
+    }
+}
+
+/// Whether the page has left full screen since the last time this was asked.
+/// Asked every step, so each time it leaves is told once, whatever the game
+/// is doing then.
+pub(crate) fn left_full_screen() -> bool {
+    thread_local! {
+        static WAS_FULL: Cell<bool> = const { Cell::new(false) };
+    }
+    let now = is_full_screen();
+    WAS_FULL.with(|was| was.replace(now)) && !now
+}
+
+/// Call `target`'s method `name`, with `argument` if any, for the promise it
+/// returns.
+fn call(target: &JsValue, name: &str, argument: Option<&JsValue>) -> Result<Promise, JsValue> {
+    let method: Function = Reflect::get(target, &JsValue::from_str(name))?.dyn_into()?;
+    let returned = match argument {
+        Some(argument) => method.call1(target, argument)?,
+        None => method.call0(target)?,
+    };
+    // A browser from before the method returned a promise: done already.
+    Ok(returned
+        .dyn_into()
+        .unwrap_or_else(|_| Promise::resolve(&JsValue::UNDEFINED)))
+}
+
+/// Say on the console that full screen was refused, and why.
+fn warn_full_screen(error: JsValue) {
+    web_sys::console::warn_1(&JsValue::from_str(&format!(
+        "full screen refused: {}",
+        describe(error)
+    )));
+}
+
+/// The page's document.
+fn document() -> Option<Document> {
+    web_sys::window()?.document()
 }
 
 /// A seed of the visit's own: a different road each time.

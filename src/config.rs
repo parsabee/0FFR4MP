@@ -1958,6 +1958,17 @@ pub(crate) const HUD_BUTTON_WASH: [f32; 4] = [1.0, 1.0, 1.0, 0.14];
 pub(crate) const HUD_BUTTON_SHADOW: [f32; 4] = [0.0, 0.0, 0.0, 0.55];
 /// The main menu's buttons stand this far up from the foot of the safe area.
 pub(crate) const HUD_MENU_BOTTOM: f32 = 36.0;
+/// The FPS count's lettering (the settings' FPS COUNT), in points: small.
+pub(crate) const HUD_FPS_PT: f32 = 16.0;
+/// How far down from the top of the safe area the FPS count's pill stands,
+/// in points.
+pub(crate) const HUD_FPS_TOP: f32 = 8.0;
+/// Space inside the FPS count's pill around its lettering, in points:
+/// `[across, down]`.
+pub(crate) const HUD_FPS_PAD: [f32; 2] = [10.0, 6.0];
+/// The FPS count's pill: dark, see-through, so it reads over the sky and the
+/// road alike.
+pub(crate) const HUD_FPS_PILL: [f32; 4] = [0.0, 0.0, 0.0, 0.5];
 /// A wheel ([`crate::wheel`]: the main menu, and the showroom's types of car):
 /// the gap between its band and the lettering of the items either side of
 /// it, in points...
@@ -2095,6 +2106,10 @@ pub(crate) const TITLE_PROMPT: [f32; 2] = [0.2, 0.5];
 pub(crate) const TITLE_DRIVE_IN: f32 = 1.0;
 /// The sign and the main menu fading away as the car comes in.
 pub(crate) const TITLE_OUT: f32 = 0.3;
+/// The main menu fading over to the settings, and back.
+pub(crate) const TITLE_SETTINGS_FADE: f32 = 0.2;
+/// How often the FPS count changes, in seconds: slow enough to read.
+pub(crate) const FPS_EVERY: f32 = 0.5;
 /// The engine's logo, as wide as this share of the safe area's shorter side
 /// (about two fifths of a desktop window's width, three quarters of an
 /// upright phone's)...
