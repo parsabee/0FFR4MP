@@ -2555,8 +2555,8 @@ checksum = "a2eb9349b6444b326872e140eb1cf5e7c522154d69e7a0ffb0fb81c06b37543f"
 
 [[package]]
 name = "stickshift-assets"
-version = "0.3.0"
-source = "git+https://github.com/parsabee/StickShiftEngine?branch=main#7ee9ad4344e404a58b68a71526f0a8b0ce1a09e0"
+version = "0.4.1"
+source = "git+https://github.com/parsabee/StickShiftEngine?branch=main#02288d96be20fcf73f560d1b985187f0dc910602"
 dependencies = [
  "gltf",
  "image",
@@ -2567,8 +2567,8 @@ dependencies = [
 
 [[package]]
 name = "stickshift-audio"
-version = "0.3.0"
-source = "git+https://github.com/parsabee/StickShiftEngine?branch=main#7ee9ad4344e404a58b68a71526f0a8b0ce1a09e0"
+version = "0.4.1"
+source = "git+https://github.com/parsabee/StickShiftEngine?branch=main#02288d96be20fcf73f560d1b985187f0dc910602"
 dependencies = [
  "js-sys",
  "kira",
@@ -2576,16 +2576,16 @@ dependencies = [
 
 [[package]]
 name = "stickshift-camera"
-version = "0.3.0"
-source = "git+https://github.com/parsabee/StickShiftEngine?branch=main#7ee9ad4344e404a58b68a71526f0a8b0ce1a09e0"
+version = "0.4.1"
+source = "git+https://github.com/parsabee/StickShiftEngine?branch=main#02288d96be20fcf73f560d1b985187f0dc910602"
 dependencies = [
  "stickshift-math",
 ]
 
 [[package]]
 name = "stickshift-core"
-version = "0.3.0"
-source = "git+https://github.com/parsabee/StickShiftEngine?branch=main#7ee9ad4344e404a58b68a71526f0a8b0ce1a09e0"
+version = "0.4.1"
+source = "git+https://github.com/parsabee/StickShiftEngine?branch=main#02288d96be20fcf73f560d1b985187f0dc910602"
 dependencies = [
  "libc",
  "objc2 0.5.2",
@@ -2606,8 +2606,8 @@ dependencies = [
 
 [[package]]
 name = "stickshift-ecs"
-version = "0.3.0"
-source = "git+https://github.com/parsabee/StickShiftEngine?branch=main#7ee9ad4344e404a58b68a71526f0a8b0ce1a09e0"
+version = "0.4.1"
+source = "git+https://github.com/parsabee/StickShiftEngine?branch=main#02288d96be20fcf73f560d1b985187f0dc910602"
 dependencies = [
  "hecs",
  "rapier3d",
@@ -2616,24 +2616,24 @@ dependencies = [
 
 [[package]]
 name = "stickshift-math"
-version = "0.3.0"
-source = "git+https://github.com/parsabee/StickShiftEngine?branch=main#7ee9ad4344e404a58b68a71526f0a8b0ce1a09e0"
+version = "0.4.1"
+source = "git+https://github.com/parsabee/StickShiftEngine?branch=main#02288d96be20fcf73f560d1b985187f0dc910602"
 dependencies = [
  "glam 0.29.3",
 ]
 
 [[package]]
 name = "stickshift-perf"
-version = "0.3.0"
-source = "git+https://github.com/parsabee/StickShiftEngine?branch=main#7ee9ad4344e404a58b68a71526f0a8b0ce1a09e0"
+version = "0.4.1"
+source = "git+https://github.com/parsabee/StickShiftEngine?branch=main#02288d96be20fcf73f560d1b985187f0dc910602"
 dependencies = [
  "web-time",
 ]
 
 [[package]]
 name = "stickshift-physics"
-version = "0.3.0"
-source = "git+https://github.com/parsabee/StickShiftEngine?branch=main#7ee9ad4344e404a58b68a71526f0a8b0ce1a09e0"
+version = "0.4.1"
+source = "git+https://github.com/parsabee/StickShiftEngine?branch=main#02288d96be20fcf73f560d1b985187f0dc910602"
 dependencies = [
  "rapier3d",
  "stickshift-math",
@@ -2641,8 +2641,8 @@ dependencies = [
 
 [[package]]
 name = "stickshift-render"
-version = "0.3.0"
-source = "git+https://github.com/parsabee/StickShiftEngine?branch=main#7ee9ad4344e404a58b68a71526f0a8b0ce1a09e0"
+version = "0.4.1"
+source = "git+https://github.com/parsabee/StickShiftEngine?branch=main#02288d96be20fcf73f560d1b985187f0dc910602"
 dependencies = [
  "block",
  "cocoa",
@@ -2657,16 +2657,16 @@ dependencies = [
 
 [[package]]
 name = "stickshift-render-api"
-version = "0.3.0"
-source = "git+https://github.com/parsabee/StickShiftEngine?branch=main#7ee9ad4344e404a58b68a71526f0a8b0ce1a09e0"
+version = "0.4.1"
+source = "git+https://github.com/parsabee/StickShiftEngine?branch=main#02288d96be20fcf73f560d1b985187f0dc910602"
 dependencies = [
  "stickshift-math",
 ]
 
 [[package]]
 name = "stickshift-render-shared"
-version = "0.3.0"
-source = "git+https://github.com/parsabee/StickShiftEngine?branch=main#7ee9ad4344e404a58b68a71526f0a8b0ce1a09e0"
+version = "0.4.1"
+source = "git+https://github.com/parsabee/StickShiftEngine?branch=main#02288d96be20fcf73f560d1b985187f0dc910602"
 dependencies = [
  "stickshift-math",
  "stickshift-render-api",
@@ -2674,8 +2674,8 @@ dependencies = [
 
 [[package]]
 name = "stickshift-render-web"
-version = "0.3.0"
-source = "git+https://github.com/parsabee/StickShiftEngine?branch=main#7ee9ad4344e404a58b68a71526f0a8b0ce1a09e0"
+version = "0.4.1"
+source = "git+https://github.com/parsabee/StickShiftEngine?branch=main#02288d96be20fcf73f560d1b985187f0dc910602"
 dependencies = [
  "stickshift-math",
  "stickshift-render-api",
@@ -2686,8 +2686,8 @@ dependencies = [
 
 [[package]]
 name = "stickshift-scene"
-version = "0.3.0"
-source = "git+https://github.com/parsabee/StickShiftEngine?branch=main#7ee9ad4344e404a58b68a71526f0a8b0ce1a09e0"
+version = "0.4.1"
+source = "git+https://github.com/parsabee/StickShiftEngine?branch=main#02288d96be20fcf73f560d1b985187f0dc910602"
 dependencies = [
  "stickshift-ecs",
  "stickshift-math",
@@ -2696,8 +2696,8 @@ dependencies = [
 
 [[package]]
 name = "stickshift-video"
-version = "0.3.0"
-source = "git+https://github.com/parsabee/StickShiftEngine?branch=main#7ee9ad4344e404a58b68a71526f0a8b0ce1a09e0"
+version = "0.4.1"
+source = "git+https://github.com/parsabee/StickShiftEngine?branch=main#02288d96be20fcf73f560d1b985187f0dc910602"
 dependencies = [
  "block2 0.6.2",
  "objc2 0.6.4",
@@ -2710,8 +2710,8 @@ dependencies = [
 
 [[package]]
 name = "stickshift-web"
-version = "0.3.0"
-source = "git+https://github.com/parsabee/StickShiftEngine?branch=main#7ee9ad4344e404a58b68a71526f0a8b0ce1a09e0"
+version = "0.4.1"
+source = "git+https://github.com/parsabee/StickShiftEngine?branch=main#02288d96be20fcf73f560d1b985187f0dc910602"
 dependencies = [
  "js-sys",
  "stickshift-core",

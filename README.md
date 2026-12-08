@@ -108,7 +108,11 @@ fills the screen above the browser's toolbars, and it plays by touch: a tap on t
 and on the road a steering wheel and two pedals at the foot of the screen (see [Controls](#controls)). Your four best scores and the paint you drive are kept in the page's `localStorage`.
 The address carries the flags the command line does: `?road-rage&seed=42&unlock=blue,rival`
 runs as `--road-rage --seed 42 --unlock blue,rival` would (the window's own, `--record`,
-`--device` and `--diagnostics`, do nothing there).
+`--device` and `--diagnostics`, do nothing there). One is the page's own: `?perf` shows, at
+the top of the page, the frame rate, the frame times and the main thread's share of them, the
+size the canvas draws at, and what each frame drew. A phone's 3× display draws at 2×, which
+the browser scales up the rest of the way: every pixel costs a phone's GPU, and an iPhone 13
+couldn't keep up with them all.
 
 The main menu has no QUIT, since the page is the game; QUIT on the pause menu and the
 game-over screen still goes back to the main menu. Everything draws as it does in the window,
@@ -831,7 +835,7 @@ One line per module in [`src/`](src), and what it owns:
 | Module | Owns |
 | --- | --- |
 | [`main.rs`](src/main.rs) | The binary: CLI parsing, the windowed entry (builds the Metal backend and injects it via a factory), and the `--smoke` oracle; in a web page, the web entry (`web.rs`). |
-| [`web.rs`](src/web.rs) | The web build's entry (wasm32 only): fetches every file the game loads (listed by `build.rs`), counting them in on the page, reads the flags from the page's address, and starts the game in the page's canvas through the engine's browser host. |
+| [`web.rs`](src/web.rs) | The web build's entry (wasm32 only): fetches every file the game loads (listed by `build.rs`), counting them in on the page, reads the flags from the page's address, and starts the game in the page's canvas through the engine's browser host, at no more than 2 device pixels to a CSS pixel; `?perf` wraps the game in a readout of how it runs. |
 | [`asset_root.rs`](src/asset_root.rs) | Finds the `assets/` directory once at startup (`$OFFRAMP_ASSETS`, an installed `share/offramp/assets`, or the checkout; in a web page, `assets/` beside it) and joins asset names onto it. |
 | [`files.rs`](src/files.rs) | The game's files, read by path: from disk natively, from the files the page fetched in a web page; a glTF imported from its bytes, and the load-once cache of imported, uploaded scenes every model goes through. |
 | [`config.rs`](src/config.rs) | Every tuning constant, grouped by area — lanes/speed/camera, the road's curves, car physics, car fit, asset file names, the city's kits, models and districts, guardrail, terrain, the far city band, HUD, the six times of day, night lights, audio mix. No logic. |

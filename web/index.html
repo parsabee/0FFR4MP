@@ -28,11 +28,21 @@
     letter-spacing: 0.04em;
   }
   #status:empty { display: none; }
+  /* ?perf: the frame rate and what each frame drew (src/web.rs). */
+  #perf {
+    position: fixed; left: 50%; transform: translateX(-50%);
+    top: calc(env(safe-area-inset-top) + 6px); margin: 0;
+    padding: 4px 8px; border-radius: 6px; pointer-events: none;
+    background: rgba(0, 0, 0, 0.6); color: #fff;
+    font: 600 11px/1.35 ui-monospace, Menlo, monospace; white-space: pre;
+  }
+  #perf:empty { display: none; }
 </style>
 </head>
 <body>
 <canvas id="offramp" tabindex="0"></canvas>
 <div id="status">Loading…</div>
+<pre id="perf"></pre>
 <script type="module">
   const status = document.getElementById('status');
   // On an iPhone the ring/silent switch mutes a page's sound unless the page

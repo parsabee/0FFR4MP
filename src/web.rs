@@ -14,7 +14,12 @@
 //!
 //! The page's address can carry the native flags: `?road-rage&seed=7` runs as
 //! `--road-rage --seed 7` would ([`args`]). Those only a window has (`record`,
-//! `device`, `diagnostics`) do nothing here.
+//! `device`, `diagnostics`) do nothing here. One is the page's own: `?perf`
+//! shows the frame rate and what each frame drew, at the top of the page
+//! ([`Metered`]).
+//!
+//! The canvas draws at no more than [`MAX_PIXEL_RATIO`] device pixels to a CSS
+//! pixel: a phone's 3× display draws at 2× and the browser scales it up.
 
 use std::cell::Cell;
 use std::collections::HashMap;
@@ -27,10 +32,24 @@ use wasm_bindgen::JsCast;
 use wasm_bindgen_futures::JsFuture;
 use web_sys::{HtmlCanvasElement, Response, Window};
 
+use stickshift_core::{DiagnosticsInfo, DiagnosticsSample, EngineCtx, Game, GraphicsSettings};
+
 use crate::{rng, save, Cli};
 
 /// Every file the game loads, by its path under `assets/`.
 const FILES: &[&str] = &include!(concat!(env!("OUT_DIR"), "/web_files.rs"));
+
+/// The most device pixels to a CSS pixel the canvas draws at. A phone's 3×
+/// display has more than twice the pixels of 2×, and drawing them all cost an
+/// iPhone 13 its frame rate; at 2× the road looks as sharp from arm's length.
+const MAX_PIXEL_RATIO: f64 = 2.0;
+
+/// The address's option that shows the [`Metered`] readout: the page's own,
+/// not a flag of the game's.
+const PERF: &str = "perf";
+
+/// How often the readout changes, in milliseconds.
+const PERF_EVERY_MS: f64 = 500.0;
 
 /// Fetch the game's files and start it in the page's canvas, saying on the
 /// status line what went wrong if it can't.
@@ -52,7 +71,8 @@ async fn start() -> Result<(), String> {
 
     crate::files::provide(fetch_all(&window).await?);
 
-    let mut cli = Cli::try_parse_from(args(&window)).unwrap_or_else(|error| {
+    let search = window.location().search().unwrap_or_default();
+    let mut cli = Cli::try_parse_from(query_args(&search)).unwrap_or_else(|error| {
         web_sys::console::warn_1(&JsValue::from_str(&error.to_string()));
         Cli::parse_from(["offramp"])
     });
@@ -69,9 +89,25 @@ async fn start() -> Result<(), String> {
     };
 
     say("");
-    let running = stickshift_web::start(canvas.clone(), game, stickshift_web::WebConfig::default())
-        .await
-        .map_err(|error| error.to_string())?;
+    let config = stickshift_web::WebConfig {
+        max_pixel_ratio: Some(MAX_PIXEL_RATIO),
+        ..stickshift_web::WebConfig::default()
+    };
+    let readout = has_option(&search, PERF)
+        .then(|| window.document()?.get_element_by_id("perf"))
+        .flatten();
+    let running = match readout {
+        Some(readout) => {
+            let metered = Metered {
+                game,
+                readout,
+                next: 0.0,
+            };
+            stickshift_web::start(canvas.clone(), metered, config).await
+        }
+        None => stickshift_web::start(canvas.clone(), game, config).await,
+    }
+    .map_err(|error| error.to_string())?;
     // The keys go to the canvas from the first: no click needed to steer.
     let _ = canvas.focus();
     // The game runs for as long as the page is open.
@@ -129,13 +165,8 @@ async fn fetch_all(window: &Window) -> Result<HashMap<String, Vec<u8>>, String> 
 
 /// The flags the page's address carries, as the native command line would
 /// have them: `?road-rage&seed=7&unlock=blue,rival` is `offramp --road-rage
-/// --seed 7 --unlock blue,rival`.
-fn args(window: &Window) -> Vec<String> {
-    let search = window.location().search().unwrap_or_default();
-    query_args(&search)
-}
-
-/// [`args`] from the address's query, `search` (with or without its `?`).
+/// --seed 7 --unlock blue,rival`. `search` is the address's query, with or
+/// without its `?`. The page's own option, [`PERF`], is left out.
 fn query_args(search: &str) -> Vec<String> {
     let mut args = vec!["offramp".to_owned()];
     for pair in search.trim_start_matches('?').split('&') {
@@ -143,6 +174,9 @@ fn query_args(search: &str) -> Vec<String> {
             continue;
         }
         let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
+        if key == PERF {
+            continue;
+        }
         let decode = |text: &str| {
             js_sys::decode_uri_component(&text.replace('+', " "))
                 .map(String::from)
@@ -154,6 +188,75 @@ fn query_args(search: &str) -> Vec<String> {
         }
     }
     args
+}
+
+/// Whether the address's query, `search`, names `option` (with a value or
+/// without).
+fn has_option(search: &str, option: &str) -> bool {
+    search
+        .trim_start_matches('?')
+        .split('&')
+        .any(|pair| pair.split_once('=').map_or(pair, |(key, _)| key) == option)
+}
+
+/// The game, with a readout of how it runs (`?perf`): every
+/// [`PERF_EVERY_MS`], `readout`'s text becomes the frame rate, the frame
+/// times and the main thread's share of them over the last 60 frames, the
+/// drawing buffer's size, and what the last frame drew.
+struct Metered<G> {
+    game: G,
+    readout: web_sys::Element,
+    /// When the readout next changes, on the page's clock (milliseconds).
+    next: f64,
+}
+
+impl<G: Game> Game for Metered<G> {
+    fn init(&mut self, ctx: &mut EngineCtx) {
+        self.game.init(ctx);
+    }
+
+    fn update(&mut self, ctx: &mut EngineCtx, dt: f32) {
+        self.game.update(ctx, dt);
+    }
+
+    fn render(&mut self, ctx: &mut EngineCtx) {
+        let now = js_sys::Date::now();
+        if now >= self.next {
+            self.next = now + PERF_EVERY_MS;
+            let perf = ctx.perf();
+            // Read before the game opens this frame: the last frame's counts.
+            let renderer = ctx.renderer();
+            let stats = renderer.frame_stats().unwrap_or_default();
+            let (width, height) = renderer.surface_size();
+            let ms = |d: std::time::Duration| d.as_secs_f64() * 1000.0;
+            let text = format!(
+                "{:.0} fps  {:.1} ms (max {:.0})  cpu {:.1} ms\n\
+                 {width}×{height}  draws {}  lights {}  meshes {}  textures {}",
+                perf.avg_fps,
+                ms(perf.avg_frame_time),
+                ms(perf.max_frame_time),
+                ms(perf.avg_cpu_time),
+                stats.draws,
+                stats.lights,
+                stats.meshes,
+                stats.textures,
+            );
+            self.readout.set_text_content(Some(&text));
+        }
+        self.game.render(ctx);
+    }
+
+    fn graphics_settings_changed(&mut self, ctx: &mut EngineCtx, settings: &GraphicsSettings) {
+        self.game.graphics_settings_changed(ctx, settings);
+    }
+
+    fn diagnostics(&self, sample: &mut DiagnosticsSample) {
+        self.game.diagnostics(sample);
+    }
+
+    fn diagnostics_info(&self, info: &mut DiagnosticsInfo) {
+        self.game.diagnostics_info(info);
+    }
 }
 
 /// A seed of the visit's own: a different road each time.
