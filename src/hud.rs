@@ -42,6 +42,12 @@
 //!   bottom-right corner, turning as the car's front wheels do or as a finger
 //!   turns it, and the brake and gas pedals in the bottom-left, each going
 //!   down while it is on; graphite, edged in sign white.
+//! - **Settings** (on the title, SETTINGS): the OFF-RAMP sign and the main
+//!   menu fade over to a green SETTINGS sign, as the PAUSED sign is, over a
+//!   wheel of the settings' toggles, each reading its setting and ON or OFF
+//!   (FULL SCREEN in a web page that can, FPS COUNT), and BACK. The FPS
+//!   count, while it is on, stands small at the top of the screen, in its
+//!   middle, over everything: "60 FPS", white on a dark see-through pill.
 //! - **Paused**: the driving HUD dimmed, and over it a green PAUSED sign over
 //!   two buttons, RESUME and QUIT. Over the car, each bonus on a sign with rounded
 //!   corners picturing what it was for, "+points" beside the picture, rising and
@@ -169,13 +175,14 @@ use crate::config::{
 };
 use crate::config::{
     CAR_PAINTS, HIDDEN_PAINT, HUD_BUTTON_FRAME, HUD_BUTTON_MAIN_PT, HUD_BUTTON_PAD,
-    HUD_BUTTON_SHADOW, HUD_BUTTON_WASH, HUD_MENU_BOTTOM, HUD_PAGE_DOT, HUD_PAGE_DOT_GAP,
-    HUD_PAGE_FOOT_PT, HUD_PAGE_GAP, HUD_PAGE_GREY, HUD_PAGE_LEAST, HUD_PAGE_MOST, HUD_PAGE_PAD,
-    HUD_PAGE_SECTION_PT, HUD_PAGE_TITLE_PT, HUD_PAGE_WIDE, HUD_PAINT_HINT_PAD, HUD_PAINT_HINT_PT,
-    HUD_PAINT_PT, HUD_PAPER, HUD_RIBBON_HIGH, HUD_RIBBON_LONG, HUD_RIBBON_STRIPE, HUD_RULE_GAP,
-    HUD_RULE_HEAD_PT, HUD_RULE_LEADING, HUD_RULE_PT, HUD_RULE_SIGN, HUD_RULE_SIGN_GAP,
-    HUD_SHOWROOM_PT, HUD_UNLOCK_FRAME, HUD_UNLOCK_GAP, HUD_UNLOCK_MANY, HUD_UNLOCK_ONE,
-    HUD_UNLOCK_PAD, HUD_UNLOCK_PT, HUD_UNLOCK_RIBBON, HUD_U_TURN, HUD_WHEEL_GAP, WHEEL_SPREAD_DEG,
+    HUD_BUTTON_SHADOW, HUD_BUTTON_WASH, HUD_FPS_PAD, HUD_FPS_PILL, HUD_FPS_PT, HUD_FPS_TOP,
+    HUD_MENU_BOTTOM, HUD_PAGE_DOT, HUD_PAGE_DOT_GAP, HUD_PAGE_FOOT_PT, HUD_PAGE_GAP, HUD_PAGE_GREY,
+    HUD_PAGE_LEAST, HUD_PAGE_MOST, HUD_PAGE_PAD, HUD_PAGE_SECTION_PT, HUD_PAGE_TITLE_PT,
+    HUD_PAGE_WIDE, HUD_PAINT_HINT_PAD, HUD_PAINT_HINT_PT, HUD_PAINT_PT, HUD_PAPER, HUD_RIBBON_HIGH,
+    HUD_RIBBON_LONG, HUD_RIBBON_STRIPE, HUD_RULE_GAP, HUD_RULE_HEAD_PT, HUD_RULE_LEADING,
+    HUD_RULE_PT, HUD_RULE_SIGN, HUD_RULE_SIGN_GAP, HUD_SHOWROOM_PT, HUD_UNLOCK_FRAME,
+    HUD_UNLOCK_GAP, HUD_UNLOCK_MANY, HUD_UNLOCK_ONE, HUD_UNLOCK_PAD, HUD_UNLOCK_PT,
+    HUD_UNLOCK_RIBBON, HUD_U_TURN, HUD_WHEEL_GAP, WHEEL_SPREAD_DEG,
 };
 use crate::config::{
     HUD_RANK_EMPTY, HUD_RANK_GAP, HUD_RANK_LABEL_PT, HUD_RANK_VALUE_PT, SCOREBOARD_RANKS,
@@ -185,7 +192,7 @@ use crate::controls::{ControlsLayout, Shown};
 use crate::cops::Beacon;
 use crate::game::{Bonus, BonusKind, CarRunner, GameState};
 use crate::handbook::{Page, Sign, PAGES};
-use crate::menu::{Choice, MainChoice, OverChoice, PauseChoice};
+use crate::menu::{Choice, MainChoice, OverChoice, PauseChoice, SettingsChoice};
 use crate::pager::Pager;
 use crate::save::Scoreboard;
 use crate::showroom::{Room, Showroom, Unlocks};
@@ -435,6 +442,18 @@ fn main_legends() -> Vec<&'static str> {
         .collect()
 }
 
+/// The settings' choices' legends, in order down their wheel, the FPS
+/// count's as `fps` says, in the first of the slots: as many as are shown.
+fn settings_legends(fps: bool) -> ([&'static str; SettingsChoice::MOST], usize) {
+    let mut legends = [""; SettingsChoice::MOST];
+    let shown = SettingsChoice::shown();
+    for (slot, choice) in legends.iter_mut().zip(shown) {
+        *slot = choice.legend(fps);
+    }
+    (legends, shown.len())
+}
+const _: () = assert!(SettingsChoice::ALL.len() <= SettingsChoice::MOST);
+
 /// The pause menu's choices' legends, in order down its wheel.
 fn pause_legends() -> [&'static str; 2] {
     [PauseChoice::Resume.legend(), PauseChoice::Quit.legend()]
@@ -530,13 +549,14 @@ struct ShowroomLayout {
     rects: ShowroomRects,
 }
 
-/// Where the pause menu's parts stand ([`HudAssets::pause_menu_layout`]).
-struct PauseMenu {
+/// Where a sign over a wheel stands ([`HudAssets::sign_menu_layout`]): the
+/// pause menu's, the settings'.
+struct SignMenu {
     /// Its scale.
     screen: Screen,
-    /// The PAUSED sign.
+    /// The sign: PAUSED, SETTINGS.
     sign: [f32; 4],
-    /// The wheel of RESUME and QUIT.
+    /// The wheel of its choices.
     wheel: WheelRects,
 }
 
@@ -1227,11 +1247,25 @@ impl HudAssets {
             + 2.0 * (screen.pt(HUD_BUTTON_PAD[0]) + frame.edge())
     }
 
-    /// Where the pause menu's parts stand on `screen` ([`PauseMenu`]),
-    /// centred on the safe area: a green sign reading PAUSED, as wide as the
-    /// game-over board, and under it the wheel of RESUME and QUIT; at their
-    /// tuned size, or smaller, if they must be, to fit the safe area.
-    fn pause_menu_layout(&self, screen: &Screen) -> PauseMenu {
+    /// Where the pause menu's parts stand on `screen`
+    /// ([`Self::sign_menu_layout`]): the PAUSED sign over RESUME and QUIT.
+    fn pause_menu_layout(&self, screen: &Screen) -> SignMenu {
+        self.sign_menu_layout(screen, &pause_legends())
+    }
+
+    /// Where the settings' parts stand on `screen`, their FPS count's toggle
+    /// as `fps` says ([`Self::sign_menu_layout`]): the SETTINGS sign over
+    /// their toggles and BACK.
+    fn settings_menu_layout(&self, screen: &Screen, fps: bool) -> SignMenu {
+        let (legends, shown) = settings_legends(fps);
+        self.sign_menu_layout(screen, &legends[..shown])
+    }
+
+    /// Where a sign over a wheel of `legends` stands on `screen`
+    /// ([`SignMenu`]), centred on the safe area: a green sign, as wide as the
+    /// game-over board, and under it the wheel; at their tuned size, or
+    /// smaller, if they must be, to fit the safe area.
+    fn sign_menu_layout(&self, screen: &Screen, legends: &[&str]) -> SignMenu {
         let tuned = screen.scaled(screen.tuning.board);
         let margin = screen.pt(HUD_MARGIN);
         let [_, _, safe_w, safe_h] = screen.safe;
@@ -1245,8 +1279,8 @@ impl HudAssets {
         let top = cy - tall(&s) * 0.5;
         let sign = [cx - width * 0.5, top, width, self.paused_height(&s)];
         let below = top + sign[3] + s.pt(HUD_STACK_GAP);
-        let wheel = self.wheel_rects(&pause_legends(), HUD_BUTTON_MAIN_PT, cx, below, &s);
-        PauseMenu {
+        let wheel = self.wheel_rects(legends, HUD_BUTTON_MAIN_PT, cx, below, &s);
+        SignMenu {
             screen: s,
             sign,
             wheel,
@@ -1263,6 +1297,33 @@ impl HudAssets {
     /// `wheel` is.
     fn pause_menu(&self, screen: &Screen, wheel: &Wheel, emit: &mut impl FnMut(OverlayQuad)) {
         let layout = self.pause_menu_layout(screen);
+        self.sign_menu(&layout, "PAUSED", &pause_legends(), wheel, emit);
+    }
+
+    /// The settings ([`Self::settings_menu_layout`]), their FPS count's
+    /// toggle as `fps` says, their wheel turned as `wheel` is.
+    fn settings_menu(
+        &self,
+        screen: &Screen,
+        fps: bool,
+        wheel: &Wheel,
+        emit: &mut impl FnMut(OverlayQuad),
+    ) {
+        let layout = self.settings_menu_layout(screen, fps);
+        let (legends, shown) = settings_legends(fps);
+        self.sign_menu(&layout, "SETTINGS", &legends[..shown], wheel, emit);
+    }
+
+    /// A sign reading `word` over a wheel of `legends` turned as `wheel` is,
+    /// where `layout` has them.
+    fn sign_menu(
+        &self,
+        layout: &SignMenu,
+        word: &str,
+        legends: &[&str],
+        wheel: &Wheel,
+        emit: &mut impl FnMut(OverlayQuad),
+    ) {
         let s = &layout.screen;
         let frame = HUD_PLAQUE_FRAME.scaled(s.ui);
         self.signs
@@ -1272,15 +1333,28 @@ impl HudAssets {
             .glowing(s.glow);
         let cap = self.cap_px(legend.px);
         let [x, y, w, h] = layout.sign;
-        self.centred("PAUSED", x + w * 0.5, y + (h + cap) * 0.5, legend, emit);
-        self.wheel(
-            layout.wheel,
-            &pause_legends(),
-            wheel,
-            HUD_BUTTON_MAIN_PT,
-            s,
-            emit,
+        self.centred(word, x + w * 0.5, y + (h + cap) * 0.5, legend, emit);
+        self.wheel(layout.wheel, legends, wheel, HUD_BUTTON_MAIN_PT, s, emit);
+    }
+
+    /// The FPS count, `fps`, small at the top of the safe area, in its
+    /// middle: white on a dark see-through pill.
+    fn fps_count(&self, screen: &Screen, fps: u32, emit: &mut impl FnMut(OverlayQuad)) {
+        let mut text = StackStr::<16>::new();
+        let _ = write!(text, "{fps} FPS");
+        let style = Style::new(screen.pt(HUD_FPS_PT), HUD_WHITE).tracked(HUD_TRACK_BUTTON);
+        let [left, top, width, _] = screen.safe;
+        let [pad_x, pad_y] = HUD_FPS_PAD.map(|pad| screen.pt(pad));
+        let cap = self.cap_px(style.px);
+        let (wide, high) = (
+            self.width(text.as_str(), style) + 2.0 * pad_x,
+            cap + 2.0 * pad_y,
         );
+        let cx = left + width * 0.5;
+        let pill = [cx - wide * 0.5, top + screen.pt(HUD_FPS_TOP), wide, high];
+        self.signs
+            .rounded_rect(pill, high * 0.5, HUD_FPS_PILL, emit);
+        self.centred(text.as_str(), cx, pill[1] + pad_y + cap, style, emit);
     }
 
     /// The paints' wheel's band at `screen`'s scale: as tall as a menu's
@@ -3181,6 +3255,14 @@ impl CarRunner {
         Some(hud.pause_menu_layout(&screen).wheel)
     }
 
+    /// Where the settings' wheel (their toggles and BACK) stands on
+    /// `renderer`'s screen, in drawable pixels.
+    pub(crate) fn settings_menu_rects(&self, renderer: &dyn Renderer) -> Option<WheelRects> {
+        let hud = self.hud.as_ref()?;
+        let (screen, _) = self.hud_screen(renderer);
+        Some(hud.settings_menu_layout(&screen, self.show_fps).wheel)
+    }
+
     /// Where the game-over screen's wheel (RESTART, QUIT) stands on
     /// `renderer`'s screen, in drawable pixels.
     pub(crate) fn game_over_rects(&self, renderer: &dyn Renderer) -> Option<WheelRects> {
@@ -3273,8 +3355,16 @@ impl CarRunner {
                     if engine > 0.0 {
                         hud.engine_logo(&screen, engine, &mut emit);
                     }
+                    // SETTINGS fades the sign and the main menu over to the
+                    // settings, and BACK fades them back.
                     let (sign, menu) = (title.sign(), title.prompt());
-                    hud.main_menu(&screen, sign, menu, &title.wheel, &mut emit);
+                    let settings = title.settings_shown();
+                    let main = 1.0 - settings;
+                    hud.main_menu(&screen, sign * main, menu * main, &title.wheel, &mut emit);
+                    if settings > 0.0 {
+                        let mut emit = faded(menu * settings, &mut emit);
+                        hud.settings_menu(&screen, self.show_fps, &title.settings, &mut emit);
+                    }
                 }
             }
             // The showroom: the main menu fading away as the camera looks up
@@ -3398,6 +3488,11 @@ impl CarRunner {
                 HUD_DIM_COLOR,
             ));
             hud.pause_menu(&screen, &self.pause_wheel, &mut emit);
+        }
+        // The FPS count, while it is on: over everything, and not faded with
+        // the signs.
+        if let Some(fps) = self.fps.filter(|_| self.show_fps) {
+            hud.fps_count(&screen, fps, &mut |quad| renderer.draw_overlay_quad(&quad));
         }
     }
 }
@@ -5450,6 +5545,91 @@ mod tests {
         let frames = (seconds / stickshift_core::FIXED_DT).round() as u32;
         h.run(&mut game, frames.saturating_sub(1));
         (game, h)
+    }
+
+    #[test]
+    fn the_settings_are_a_green_sign_over_their_toggles_and_the_fps_count_stands_at_the_top() {
+        let (mut game, mut h) = opening_at(Title::prompt_at() + 1.0);
+        game.title.as_mut().expect("on the title").open_settings();
+        h.run(&mut game, 30);
+        let quads = hud_frame(&mut game, &mut h);
+        let surface = h.renderer().surface_size();
+        assert_within_surface(&quads, surface, "Settings");
+        assert_eq!(
+            text_quads(&game, &quads).len(),
+            glyphs_in(&game, &["SETTINGS", "FPS COUNT: OFF", "BACK"]),
+            "the sign and its wheel: the OFF-RAMP sign and the main menu faded away",
+        );
+        // A list: FPS COUNT in its band, BACK under it, nothing over it; and
+        // the SETTINGS sign green over the wheel.
+        let wheel = game.settings_menu_rects(h.renderer()).expect("their wheel");
+        assert_highlights(&game, &quads, wheel.band);
+        assert_wheel(&game, &quads, wheel, ["", "FPS COUNT: OFF", "BACK"]);
+        let green = sign_bounds(&game, &quads, HUD_GREEN).expect("the SETTINGS sign");
+        assert!(green[3] <= wheel.area[1] + 1.0, "{green:?} over the wheel");
+
+        // The FPS count on: its toggle says so, and the count stands small at
+        // the top of the screen, in its middle, drawn last, over everything.
+        game.show_fps = true;
+        game.fps = Some(60);
+        let quads = hud_frame(&mut game, &mut h);
+        assert_within_surface(&quads, surface, "Settings, the FPS count on");
+        let label = format!("{} FPS", game.fps.expect("a count"));
+        let count = glyphs_in(&game, &[&label]);
+        let text = text_quads(&game, &quads);
+        assert_eq!(
+            text.len(),
+            glyphs_in(&game, &["SETTINGS", "FPS COUNT: ON", "BACK"]) + count,
+        );
+        let wheel = game.settings_menu_rects(h.renderer()).expect("their wheel");
+        assert_wheel(&game, &quads, wheel, ["", "FPS COUNT: ON", "BACK"]);
+        let last = &text[text.len() - count..];
+        let left = last.iter().map(|q| q.rect[0]).fold(f32::MAX, f32::min);
+        let right = last
+            .iter()
+            .map(|q| q.rect[0] + q.rect[2])
+            .fold(0.0, f32::max);
+        let bottom = last
+            .iter()
+            .map(|q| q.rect[1] + q.rect[3])
+            .fold(0.0, f32::max);
+        let (w, ht) = (surface.0 as f32, surface.1 as f32);
+        assert!(
+            ((left + right) * 0.5 - w * 0.5).abs() < 0.02 * w,
+            "in the middle"
+        );
+        assert!(right - left < 0.2 * w, "small: {left}..{right} of {w}");
+        assert!(
+            bottom < 0.08 * ht && bottom < green[1],
+            "at the top: {bottom} of {ht}"
+        );
+        assert!(quads
+            .last()
+            .is_some_and(|q| std::ptr::eq(q, *last.last().unwrap())));
+
+        // It stands there through a run too, and nowhere while it is off.
+        let (mut game, mut h) = started();
+        let _ = past_the_fade(&mut game, &mut h);
+        game.show_fps = true;
+        game.fps = Some(60);
+        let quads = hud_frame(&mut game, &mut h);
+        let label = format!("{} FPS", game.fps.expect("a count"));
+        let count = glyphs_in(&game, &[&label]);
+        let text = text_quads(&game, &quads);
+        let last = &text[text.len() - count..];
+        assert!(
+            last.iter().all(|q| q.rect[1] + q.rect[3] < 0.08 * ht),
+            "on the road too"
+        );
+        game.show_fps = false;
+        let quads = hud_frame(&mut game, &mut h);
+        let text = text_quads(&game, &quads);
+        let top = text.iter().filter(|q| q.rect[1] + q.rect[3] < 0.08 * ht);
+        assert!(
+            top.clone()
+                .all(|q| q.rect[0] < 0.3 * w || q.rect[0] > 0.7 * w),
+            "off"
+        );
     }
 
     /// The frame's quads drawing the engine's logo.

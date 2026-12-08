@@ -7,8 +7,10 @@
 //! sign fades up. The black then lifts on the freeway seen from a drone
 //! hovering beside it, swaying a little, looking back down the road at the
 //! traffic coming up it toward it and past. Low on the screen the main menu
-//! comes up (DRIVE, HANDBOOK, CARS), and from then on its keys are taken.
-//! Nothing skips any of it.
+//! comes up (DRIVE, HANDBOOK, CARS, SETTINGS), and from then on its keys are
+//! taken. Nothing skips any of it. SETTINGS fades the sign and the main menu
+//! over to the settings, a green SETTINGS sign over a list of their toggles,
+//! and BACK (or Escape) fades back.
 //!
 //! DRIVE sends the car in. It comes up its lane from far back down the
 //! road, fast, passes the drone and slows to the run's speed, while the drone
@@ -27,12 +29,13 @@
 //! straight away, as it always has; and the tests and the smoke run, which
 //! want a run at once, are built without it.
 
-use crate::menu::{Choice, MainChoice};
+use crate::menu::{Choice, MainChoice, SettingsChoice};
 use crate::wheel::Wheel;
 
 use crate::config::{
     DRONE_ENTRY, DRONE_FOLLOW_FROM, DRONE_PASS, DRONE_SWAY, DRONE_VIEW, TITLE_BETWEEN,
     TITLE_DRIVE_IN, TITLE_ENGINE, TITLE_LEAD, TITLE_LOGO_IN, TITLE_OUT, TITLE_PROMPT, TITLE_REVEAL,
+    TITLE_SETTINGS_FADE,
 };
 
 /// When the engine's logo begins to fade up.
@@ -75,6 +78,14 @@ pub(crate) struct Title {
     pub(crate) whooshed: bool,
     /// The main menu: a wheel of its choices ([`crate::wheel`]).
     pub(crate) wheel: Wheel,
+    /// The settings: a list of their choices, kept as it was turned while
+    /// they fade away.
+    pub(crate) settings: Wheel,
+    /// Whether the settings are open, in the main menu's place.
+    pub(crate) settings_open: bool,
+    /// How far over to the settings the main menu has faded, `0` to `1`,
+    /// evenly.
+    pub(crate) settings_fade: f32,
 }
 
 impl Title {
@@ -88,7 +99,43 @@ impl Title {
             loops: 0,
             whooshed: false,
             wheel: Wheel::new(MainChoice::ALL.len(), 0),
+            settings: Wheel::list(SettingsChoice::shown().len(), 0),
+            settings_open: false,
+            settings_fade: 0.0,
         }
+    }
+
+    /// Open the settings in the main menu's place, their first choice in the
+    /// band.
+    pub(crate) fn open_settings(&mut self) {
+        self.settings = Wheel::list(SettingsChoice::shown().len(), 0);
+        self.settings_open = true;
+    }
+
+    /// Close the settings, back to the main menu.
+    pub(crate) fn close_settings(&mut self) {
+        self.settings_open = false;
+    }
+
+    /// Fade `dt` seconds on toward whichever is open, the settings or the
+    /// main menu, and turn the settings' wheel.
+    pub(crate) fn step_settings(&mut self, dt: f32) {
+        let toward = if self.settings_open { 1.0 } else { 0.0 };
+        let step = dt / TITLE_SETTINGS_FADE;
+        self.settings_fade += (toward - self.settings_fade).clamp(-step, step);
+        self.settings.advance(dt);
+    }
+
+    /// How far over to the settings the main menu has faded: `0` the main
+    /// menu, `1` the settings, easing in and out between.
+    pub(crate) fn settings_shown(&self) -> f32 {
+        rise(self.settings_fade, 0.0, 1.0)
+    }
+
+    /// The settings' choice picked: the one in their wheel's band.
+    #[cfg(test)]
+    pub(crate) fn setting(&self) -> SettingsChoice {
+        SettingsChoice::shown()[self.settings.picked()]
     }
 
     /// The main menu's choice picked: the one in its wheel's band.

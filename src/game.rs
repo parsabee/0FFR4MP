@@ -52,7 +52,7 @@ use crate::cops::{self, CopSettings, Follow, Outcome, Pursuit};
 use crate::crash::{magnitude, touch, Spark, Struck, Touch, Who, Wreck, Wrecked};
 use crate::daytime::{DayClock, Look, TimeOfDay};
 use crate::lanes::{self, Ramp};
-use crate::menu::{Choice, MainChoice, OverChoice, PauseChoice, Pointer};
+use crate::menu::{Choice, MainChoice, OverChoice, PauseChoice, Pointer, SettingsChoice};
 use crate::pager;
 use crate::rival::{self, Began, Move, Rage, Sight};
 use crate::rng::{civilian_for_slot, hash_u64, paint_for_slot, Rng};
@@ -275,6 +275,14 @@ pub(crate) struct CarRunner {
     /// The best score of any run, of this session or any before it: what
     /// unlocks the paints ([`Self::unlocks`]). Kept ([`Self::save`]).
     pub(crate) best_ever: u64,
+    /// Whether the FPS count is shown at the top of the screen: the settings'
+    /// FPS COUNT. Kept ([`Self::save`]).
+    pub(crate) show_fps: bool,
+    /// The FPS count: the frame rate over the last frames, as last read, once
+    /// it has been.
+    pub(crate) fps: Option<u32>,
+    /// Seconds since the FPS count was last read ([`config::FPS_EVERY`]).
+    fps_clock: f32,
     /// How the paints unlock this launch: at their usual best scores, unless
     /// `--unlock-at` or `--unlock` say otherwise.
     pub(crate) unlocks: Unlocks,
@@ -1413,6 +1421,9 @@ impl CarRunner {
             showroom_visits: 0,
             driven: 0,
             best_ever: 0,
+            show_fps: false,
+            fps: None,
+            fps_clock: 0.0,
             unlocks: Unlocks::default(),
             unlocked_now: Vec::new(),
             save: None,
@@ -1509,14 +1520,16 @@ impl CarRunner {
     }
 
     /// The same game keeping its save at `path` ([`crate::save`]), if there is
-    /// one: the best score of any run, the scoreboard and the paint driven
-    /// (if it is still unlocked) read from it now; and written to it as a run
-    /// makes the scoreboard and as the showroom is left.
+    /// one: the best score of any run, the scoreboard, the paint driven (if it
+    /// is still unlocked) and whether the FPS count is shown read from it now;
+    /// and written to it as a run makes the scoreboard, as the showroom is
+    /// left and as the FPS count is turned on or off.
     pub(crate) fn with_save(mut self, path: Option<std::path::PathBuf>) -> Self {
         if let Some(path) = &path {
             let save = Save::load(path);
             self.best_ever = save.best;
             self.scoreboard = save.top.with_best(save.best);
+            self.show_fps = save.fps;
             if self.unlocks.unlocked(save.paint, save.best) {
                 self.driven = save.paint;
             }
@@ -1542,8 +1555,8 @@ impl CarRunner {
     }
 
     /// Keep the save ([`Self::with_save`]), if it is kept: the best score of
-    /// any run, the scoreboard and the paint driven. A save that can't be
-    /// written is said, and the game goes on.
+    /// any run, the scoreboard, the paint driven and whether the FPS count is
+    /// shown. A save that can't be written is said, and the game goes on.
     fn keep_save(&self) {
         let Some(path) = &self.save else {
             return;
@@ -1552,6 +1565,7 @@ impl CarRunner {
             best: self.best_ever,
             paint: self.driven,
             top: self.scoreboard,
+            fps: self.show_fps,
         };
         if let Err(error) = save.store(path) {
             eprintln!("could not save to {}: {error}", path.display());
@@ -4482,17 +4496,40 @@ impl CarRunner {
     /// and DRIVE sends the car in.
     fn title_step(&mut self, ctx: &mut EngineCtx, dt: f32, pointer: Pointer) {
         let rects = self.main_menu_rects(&*ctx.renderer()).unwrap_or_default();
+        let settings = self
+            .settings_menu_rects(&*ctx.renderer())
+            .unwrap_or_default();
         let keys = Self::menu_keys(ctx);
+        let escape = ctx.input().is_key_just_pressed(Key::Escape);
         let Some(title) = self.title.as_mut() else {
             return;
         };
         title.clock += dt;
         title.wheel.advance(dt);
+        title.step_settings(dt);
         let clock = title.clock;
+        // The settings, while they are open: a toggle pressed turns its
+        // setting on or off (full screen asked for in the step just after
+        // the press, while the browser still grants it), and BACK or Escape
+        // goes back to the main menu.
+        if title.ready() && title.settings_open {
+            let pressed = wheel::step(&mut title.settings, settings, pointer, keys);
+            match pressed.map(|i| SettingsChoice::shown()[i]) {
+                #[cfg(target_arch = "wasm32")]
+                Some(SettingsChoice::FullScreen) => crate::web::toggle_full_screen(),
+                Some(SettingsChoice::FpsCount) => {
+                    self.show_fps = !self.show_fps;
+                    self.keep_save();
+                }
+                Some(SettingsChoice::Back) => title.close_settings(),
+                None if escape => title.close_settings(),
+                None => {}
+            }
+        }
         // The main menu, once it is up: DRIVE sends the car in;
-        // HANDBOOK and CARS go to the showroom, each its own room; QUIT
-        // closes the game.
-        if title.ready() {
+        // HANDBOOK and CARS go to the showroom, each its own room; SETTINGS
+        // opens the settings in its place; QUIT closes the game.
+        else if title.ready() {
             let pressed = wheel::step(&mut title.wheel, rects, pointer, keys);
             match pressed.map(|i| MainChoice::ALL[i]) {
                 Some(MainChoice::Drive) => {
@@ -4507,6 +4544,7 @@ impl CarRunner {
                     self.go_to_the_showroom(ctx, Room::Handbook);
                     return;
                 }
+                Some(MainChoice::Settings) => title.open_settings(),
                 Some(MainChoice::Quit) => {
                     println!("quit");
                     ctx.request_exit();
@@ -7812,6 +7850,22 @@ impl Game for CarRunner {
     fn update(&mut self, ctx: &mut EngineCtx, dt: f32) {
         // The mouse, every step, so a click is seen as it goes down.
         let pointer = self.pointer(ctx);
+        // The FPS count, read every so often so it can be read.
+        self.fps_clock += dt;
+        if self.fps.is_none() || self.fps_clock >= config::FPS_EVERY {
+            self.fps_clock = 0.0;
+            let fps = ctx.perf().avg_fps;
+            if fps > 0.0 {
+                self.fps = Some(fps.round() as u32);
+            }
+        }
+        // Whether the web page left full screen: by Escape, as a browser
+        // takes it, so the run pauses as Escape would have. Asked every step,
+        // so each time is told once.
+        #[cfg(target_arch = "wasm32")]
+        let left_full_screen = crate::web::left_full_screen();
+        #[cfg(not(target_arch = "wasm32"))]
+        let left_full_screen = false;
         // And the touch controls, held only while driving.
         self.read_controls(ctx);
         // In the showroom, or on the way there or back.
@@ -7916,12 +7970,13 @@ impl Game for CarRunner {
             return;
         }
 
-        // Escape, or the pause button clicked, pauses the run.
+        // Escape, or the pause button clicked, pauses the run; so does the
+        // page leaving full screen, which in a browser is what Escape does.
         let on_pause = pointer.clicked
             && self
                 .pause_button_rect(&*ctx.renderer())
                 .is_some_and(|rect| pointer.over(rect));
-        if ctx.input().is_key_just_pressed(Key::Escape) || on_pause {
+        if ctx.input().is_key_just_pressed(Key::Escape) || on_pause || left_full_screen {
             self.pause(ctx);
             return;
         }
@@ -16873,8 +16928,14 @@ mod tests {
         mouse(&mut game, &mut h, [band[0], band[1] - wheel.spacing], false);
         assert_eq!(choice(&game), Some(MainChoice::Unlockables));
         h.run(&mut game, 30);
-        // On from it, a tap on the item under the band: QUIT, the last; and
-        // again, DRIVE, round the wheel from the last to the first.
+        // On from it, a tap on the item under the band: SETTINGS, then QUIT,
+        // the last; and again, DRIVE, round the wheel from the last to the
+        // first.
+        tap_at(&mut game, &mut h, [band[0], band[1] + wheel.spacing]);
+        assert_eq!(choice(&game), Some(MainChoice::Settings));
+        assert_eq!(game.state, GameState::Ready, "turned, not pressed");
+        assert!(!game.title.is_some_and(|t| t.settings_open));
+        h.run(&mut game, 30);
         tap_at(&mut game, &mut h, [band[0], band[1] + wheel.spacing]);
         assert_eq!(choice(&game), Some(MainChoice::Quit));
         assert_eq!(game.state, GameState::Ready, "turned, not pressed");
@@ -16900,6 +16961,72 @@ mod tests {
         let ran = h.frames_run();
         h.run(&mut game, 10);
         assert_eq!(h.frames_run(), ran, "pressed, the game has asked to close");
+    }
+
+    #[test]
+    fn settings_open_in_the_main_menus_place_turn_the_fps_count_on_and_off_and_go_back() {
+        let folder = std::env::temp_dir().join(format!("offramp-settings-{}", std::process::id()));
+        let path = folder.join("save.txt");
+        let _ = std::fs::remove_file(&path);
+        let (game, mut h) = on_the_title(7);
+        let mut game = game.with_save(Some(path.clone()));
+        let open = |game: &CarRunner| game.title.is_some_and(|t| t.settings_open);
+        let shown = |game: &CarRunner| game.title.map(|t| t.settings_shown());
+        // Up twice from DRIVE, round the wheel: SETTINGS, over QUIT.
+        tap(&mut game, &mut h, Key::Up);
+        tap(&mut game, &mut h, Key::Up);
+        assert_eq!(game.title.map(|t| t.choice()), Some(MainChoice::Settings));
+        tap(&mut game, &mut h, Key::Space);
+        assert!(open(&game), "SETTINGS opens them");
+        assert_eq!(game.state, GameState::Ready, "on the title still");
+        assert_eq!(
+            game.title.map(|t| t.setting()),
+            Some(SettingsChoice::FpsCount)
+        );
+        h.run(&mut game, 30);
+        assert_eq!(shown(&game), Some(1.0), "faded over");
+        // Space turns the FPS count on, kept; and the main menu's keys are
+        // not taken: nothing drives.
+        assert!(!game.show_fps, "off to begin with");
+        tap(&mut game, &mut h, Key::Space);
+        assert!(game.show_fps, "on");
+        assert!(Save::load(&path).fps, "kept");
+        assert_eq!(game.state, GameState::Ready);
+        assert_eq!(game.title.map(|t| t.choice()), Some(MainChoice::Settings));
+        // And off again with a tap on the band.
+        h.run(&mut game, 30);
+        let wheel = game.settings_menu_rects(h.renderer()).expect("their wheel");
+        let band = [
+            wheel.band[0] + wheel.band[2] * 0.5,
+            wheel.band[1] + wheel.band[3] * 0.5,
+        ];
+        tap_at(&mut game, &mut h, band);
+        assert!(!game.show_fps, "off");
+        assert!(!Save::load(&path).fps, "kept off");
+        // Down: BACK, and no further (a list); Space, back to the main menu.
+        tap(&mut game, &mut h, Key::Down);
+        tap(&mut game, &mut h, Key::Down);
+        assert_eq!(game.title.map(|t| t.setting()), Some(SettingsChoice::Back));
+        assert!(open(&game), "turned, not pressed");
+        tap(&mut game, &mut h, Key::Space);
+        assert!(!open(&game), "BACK");
+        h.run(&mut game, 30);
+        assert_eq!(shown(&game), Some(0.0), "faded back");
+        assert_eq!(game.title.map(|t| t.choice()), Some(MainChoice::Settings));
+        // Open again, first again; Escape goes back too.
+        tap(&mut game, &mut h, Key::Space);
+        assert_eq!(
+            game.title.map(|t| t.setting()),
+            Some(SettingsChoice::FpsCount)
+        );
+        tap(&mut game, &mut h, Key::Escape);
+        assert!(!open(&game), "Escape");
+        assert_eq!(game.state, GameState::Ready, "and the game runs on");
+        // A game built on the save shows the FPS count as it was left.
+        tap(&mut game, &mut h, Key::Space);
+        tap(&mut game, &mut h, Key::Space);
+        assert!(CarRunner::new().with_save(Some(path.clone())).show_fps);
+        let _ = std::fs::remove_dir_all(&folder);
     }
 
     #[test]
@@ -17383,6 +17510,7 @@ mod tests {
                 best: 15_000,
                 paint: 0,
                 top: Scoreboard::of([15_000]),
+                fps: false,
             }
         );
         assert!(

@@ -108,10 +108,17 @@ fills the screen above the browser's toolbars, and it plays by touch: a tap on t
 and on the road a steering wheel and two pedals at the foot of the screen (see [Controls](#controls)). Your four best scores and the paint you drive are kept in the page's `localStorage`.
 The address carries the flags the command line does: `?road-rage&seed=42&unlock=blue,rival`
 runs as `--road-rage --seed 42 --unlock blue,rival` would (the window's own, `--record`,
-`--device` and `--diagnostics`, do nothing there).
+`--device` and `--diagnostics`, do nothing there). One is the page's own: `?perf` shows, at
+the top of the page, the frame rate, the frame times and the main thread's share of them, the
+size the canvas draws at, and what each frame drew. A phone's 3× display draws at 2×, which
+the browser scales up the rest of the way: every pixel costs a phone's GPU, and an iPhone 13
+couldn't keep up with them all.
 
 The main menu has no QUIT, since the page is the game; QUIT on the pause menu and the
-game-over screen still goes back to the main menu. Everything draws as it does in the window,
+game-over screen still goes back to the main menu. The page's SETTINGS have a FULL SCREEN
+toggle as well as the FPS count's (the F key toggles full screen too). Leaving full screen
+mid-run pauses the run, since the browser takes Escape, the pause key, to leave it. An
+iPhone's Safari has no full screen for a page, so there the toggle isn't shown. Everything draws as it does in the window,
 the smoke, sparks, flames, tyre smoke and rain included: the engine's WebGPU renderer spawns,
 moves and draws the particles on the GPU as its Metal one does.
 
@@ -390,18 +397,26 @@ A session opens on black. Stick Shift Engine's logo fades up and away, then the 
 own sign fades up: a green guide sign reading OFF-RAMP with an exit arrow. Then the
 black lifts on the freeway seen from a drone hovering beside it, swaying a little,
 looking back down the road through a long lens at the traffic coming up it. The main
-menu comes up at the foot of the screen as a wheel: DRIVE, HANDBOOK, CARS and
-QUIT round a drum, the one picked in a band outlined in white, the ones either side
+menu comes up at the foot of the screen as a wheel: DRIVE, HANDBOOK, CARS, SETTINGS
+and QUIT round a drum, the one picked in a band outlined in white, the ones either side
 of it above and below, smaller and fainter, white lettering on nothing (a soft shadow
 under it reads over the scene). The wheel goes round: on past QUIT is DRIVE again.
-Only the OFF-RAMP sign (and, paused, the PAUSED sign; in the showroom, the CARS
-sign) is on green. Nothing skips any of it: the menu takes its keys once it is up, about
+Only the OFF-RAMP sign (and, paused, the PAUSED sign; in the settings, the SETTINGS
+sign; in the showroom, the CARS sign) is on green. Nothing skips any of it: the menu takes its keys once it is up, about
 six seconds in. `Up` and `Down` turn the wheel an item at a time (DRIVE is in the band to
 begin with), easing round; the mouse drags it round, pulled up or down, and lets it
 settle on the nearest; a tap on the item above or below turns that one into the band; and
 `Space`, or a tap on the band, presses what is in it. HANDBOOK goes to [the
-driver's handbook](#the-drivers-handbook); CARS goes to [the showroom](#cars); QUIT closes
-the game.
+driver's handbook](#the-drivers-handbook); CARS goes to [the showroom](#cars); SETTINGS
+opens the settings; QUIT closes the game.
+
+SETTINGS fades the OFF-RAMP sign and the main menu over to a green SETTINGS sign in the
+middle of the screen, over a list of toggles, each reading its setting and whether it is on:
+FPS COUNT (and, in a web page, FULL SCREEN, first), then BACK. `Space` or a tap on the band
+turns the one in it on or off; BACK, or `Escape`, fades back to the main menu. With FPS COUNT
+on, the frame rate stands small at the top of the screen, in its middle, over everything,
+from the title through every run: "60 FPS", read every half second. It is kept in the save,
+so it stays on from one launch to the next.
 
 Your car waits out of sight, far back down the road, and its lane stays open: the
 traffic keeps to its lanes on the title, and keeps coming however long you watch. Press
@@ -831,7 +846,7 @@ One line per module in [`src/`](src), and what it owns:
 | Module | Owns |
 | --- | --- |
 | [`main.rs`](src/main.rs) | The binary: CLI parsing, the windowed entry (builds the Metal backend and injects it via a factory), and the `--smoke` oracle; in a web page, the web entry (`web.rs`). |
-| [`web.rs`](src/web.rs) | The web build's entry (wasm32 only): fetches every file the game loads (listed by `build.rs`), counting them in on the page, reads the flags from the page's address, and starts the game in the page's canvas through the engine's browser host. |
+| [`web.rs`](src/web.rs) | The web build's entry (wasm32 only): fetches every file the game loads (listed by `build.rs`), counting them in on the page, reads the flags from the page's address, and starts the game in the page's canvas through the engine's browser host, at no more than 2 device pixels to a CSS pixel; `?perf` wraps the game in a readout of how it runs. Full screen: the settings' FULL SCREEN toggle and the F key ask the browser for it, and leaving it tells the game, which pauses a run. |
 | [`asset_root.rs`](src/asset_root.rs) | Finds the `assets/` directory once at startup (`$OFFRAMP_ASSETS`, an installed `share/offramp/assets`, or the checkout; in a web page, `assets/` beside it) and joins asset names onto it. |
 | [`files.rs`](src/files.rs) | The game's files, read by path: from disk natively, from the files the page fetched in a web page; a glTF imported from its bytes, and the load-once cache of imported, uploaded scenes every model goes through. |
 | [`config.rs`](src/config.rs) | Every tuning constant, grouped by area — lanes/speed/camera, the road's curves, car physics, car fit, asset file names, the city's kits, models and districts, guardrail, terrain, the far city band, HUD, the six times of day, night lights, audio mix. No logic. |
@@ -856,14 +871,14 @@ One line per module in [`src/`](src), and what it owns:
 | [`game.rs`](src/game.rs) | `CarRunner`, the `stickshift_core::Game` implementation: steering input (the arrow keys and the touch controls), the state machine, the difficulty ramp, scoring, spare lives and the revive, the day clock and the curves' ramp, streaming the road in lots along it (including where traffic and the cops spawn, and building and freeing each lot's meshes), the chase (cops spotting the player, driving the chasing cops, the PIT and losing them), the rebase bookkeeping, collision with traffic and the guardrails, the traffic step, the chase camera, every sound (the music, traffic and engine beds and what sets off each one-shot), and the wreck's steam, smoke and flames. |
 | [`lighting.rs`](src/lighting.rs) | The night lights a frame adds: the player's headlight beams, a chasing cop's flashing roof bar, the streetlights and every traffic car's beam, in priority order, fading in far ahead and inside the renderer's light budget. |
 | [`render.rs`](src/render.rs) | The render pass: pushes the time of day's sun and sky and adds the night lights, gathers this frame's transforms from the ECS world, and records the draws grouped by pipeline and texture, with glowing parts emissive after dark. Allocates no GPU resources. |
-| [`title.rs`](src/title.rs) | The title a session opens on: when each part of it is up (the engine's logo, the game's sign, the black lifting on the drone's view, the main menu), the drone's sway, and the drive-in, from the start key to the player having the car (the car's way up the road, slowing evenly to the run's speed; the camera going over from the drone to the chase; its lens widening). Pure timing and motion; `game.rs` keeps the drone's world and traffic going and points the camera, `hud.rs` draws it. |
+| [`title.rs`](src/title.rs) | The title a session opens on: when each part of it is up (the engine's logo, the game's sign, the black lifting on the drone's view, the main menu), the fade over to the settings and back, the drone's sway, and the drive-in, from the start key to the player having the car (the car's way up the road, slowing evenly to the run's speed; the camera going over from the drone to the chase; its lens widening). Pure timing and motion; `game.rs` keeps the drone's world and traffic going and points the camera, `hud.rs` draws it. |
 | [`wheel.rs`](src/wheel.rs) | A menu as a wheel (the main menu, the showroom's paints): its items round a drum turning through a band, the ones either side smaller and fainter, going round past the last to the first; turned an item at a time by the keys, dragged round by the mouse and settling on the nearest, a tap on an item above or below turning it into the band and one on the band pressing it; easing from item to item. Pure; `hud.rs` draws it, `game.rs` feeds it the input. |
 | [`handbook.rs`](src/handbook.rs) | The driver's handbook's words: three sections, each a page, its numbered rules and the road sign pictured beside each. Pure; `hud.rs` sets them on the page. |
 | [`pager.rs`](src/pager.rs) | Pages side by side, one shown at a time (the handbook's): turned a page at a time by the keys, swiped across by the mouse and settling on the nearest or, swiped far enough, the next; stopping at the first and the last, giving a little past them; easing from page to page. Pure; `hud.rs` draws it, `game.rs` feeds it the input. |
 | [`showroom.rs`](src/showroom.rs) | CARS' showroom (and the driver's handbook's, the same place, its `Room`): the move there and back (looking up from the drone, rising into the sky, the world moving on at the top, coming down still looking up and looking down at the car; the turn between the two ways it looks, made up in the sky), how opaque the main menu and the showroom's signs are, and how the car floats and turns; which paints a best score unlocks, their names and hints. Pure; `game.rs` moves the world and points the camera, `hud.rs` draws the signs. |
-| [`save.rs`](src/save.rs) | The save: the best score of any run, the scoreboard (the four best scores of any runs, best first; a tie goes under the earlier run) and the paint driven, kept from one launch to the next in a small text file in the user's application support folder (in a web page, in its `localStorage`); a missing or unreadable one is a fresh save, and one from before the scoreboard puts its best on it. |
+| [`save.rs`](src/save.rs) | The save: the best score of any run, the scoreboard (the four best scores of any runs, best first; a tie goes under the earlier run), the paint driven and whether the FPS count is shown, kept from one launch to the next in a small text file in the user's application support folder (in a web page, in its `localStorage`); a missing or unreadable one is a fresh save, and one from before the scoreboard puts its best on it. |
 | [`controls.rs`](src/controls.rs) | The touch controls: on the road, a steering wheel in the bottom-right corner and the brake and gas pedals in the bottom-left, in the room under the car at rest, so they never move. A finger touching down on the wheel takes hold of it and turns it by how far it is dragged across, to full lock at the wheel's radius; any other finger holds the pedal it is on, the brake winning over the gas; the mouse, held down, is one more finger. How they are drawn moving: the wheel eased toward the finger's turn or the car's front wheels, each pedal toward down or up. Pure; `game.rs` feeds it the touches and drives on it and the keys alike, and `hud.rs` draws it. |
-| [`menu.rs`](src/menu.rs) | The menus' choices (the main menu's DRIVE, HANDBOOK, CARS and QUIT, no QUIT in a web page, the pause menu's RESUME and QUIT, the game-over screen's RESTART and QUIT), each menu a wheel of them (`wheel.rs`), and the mouse as a step sees it. Pure; `game.rs` reads the input and does what was pressed, `hud.rs` draws them. |
+| [`menu.rs`](src/menu.rs) | The menus' choices (the main menu's DRIVE, HANDBOOK, CARS, SETTINGS and QUIT, no QUIT in a web page, the settings' toggles (FULL SCREEN in a web page, FPS COUNT) and BACK, the pause menu's RESUME and QUIT, the game-over screen's RESTART and QUIT), each menu a wheel of them (`wheel.rs`), and the mouse as a step sees it. Pure; `game.rs` reads the input and does what was pressed, `hud.rs` draws them. |
 | [`hud.rs`](src/hud.rs) | The on-screen HUD, laid out as freeway signs: loads the SDF font atlas and the engine's logo and draws the title (the engine's logo, the game's sign and the main menu's buttons, each fading as the title has it), the main menu's and the showroom's wheels, the showroom's signs (CARS, the hint to a locked paint and the U-turn sign), the pause button and the pause menu, the score plate and the spare life's and "×2" signs beside it, the POLICE PURSUIT and ROAD RAGE signs, the touch controls (the steering wheel and the pedals, as they are drawn moving), the game-over plaque and board (the run's score and the scoreboard, the run's own row lit), their night glow, and the screen washes through the engine's 2D overlay seam. Allocation-free, letter-spaced text via `StackStr` + `FontAtlas::layout`. |
 | [`signs.rs`](src/signs.rs) | The sign kit the HUD is built from: rounded plates (nine-sliced), key-cap outlines, arrows, the multiplication sign, the spare life's cross, the pictures (a warning diamond, a stop sign's octagon and more), and the discs and rim the steering wheel is built from (the same at any turn, so it turns by where they go) as signed-distance fields generated at startup, and the glow atlas for their night glow. |
 

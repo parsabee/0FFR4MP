@@ -4,13 +4,14 @@
 //! **The save**: what the game keeps from one launch to the next. The best
 //! score of any run, which unlocks the car's paints
 //! ([`crate::config::CAR_PAINTS`]); the scoreboard, the best few scores of
-//! any runs ([`Scoreboard`]); and the paint driven.
+//! any runs ([`Scoreboard`]); the paint driven; and whether the FPS count is
+//! shown.
 //!
 //! A small text file, a `key value` line each (`best 23410`, `paint 1`,
-//! `top 23410 18200 9050`), in the user's application support folder
+//! `top 23410 18200 9050`, `fps 1`), in the user's application support folder
 //! ([`default_path`]). Read once as the game is built; written when a run
-//! makes the scoreboard (or beats the best of any before it), and when the
-//! showroom is left. A file that is missing or can't be read is a fresh save;
+//! makes the scoreboard (or beats the best of any before it), when the
+//! showroom is left, and when the FPS count is turned on or off. A file that is missing or can't be read is a fresh save;
 //! a line that can't be read is passed over. The tests and the smoke run keep
 //! no save at all.
 
@@ -28,6 +29,8 @@ pub(crate) struct Save {
     /// The best scores of any runs. A save from before there was a
     /// scoreboard has none, but its best ([`Scoreboard::with_best`]).
     pub(crate) top: Scoreboard,
+    /// Whether the FPS count is shown (the settings' FPS COUNT).
+    pub(crate) fps: bool,
 }
 
 /// The scoreboard: the [`SCOREBOARD_ROWS`] best scores of any runs, best
@@ -101,6 +104,7 @@ impl Save {
                     let rest = words.map_while(|word| word.parse::<u64>().ok());
                     save.top = Scoreboard::of(std::iter::once(first).chain(rest));
                 }
+                (Some("fps"), Some(Ok(fps))) => save.fps = fps != 0,
                 _ => {}
             }
         }
@@ -108,12 +112,15 @@ impl Save {
     }
 
     /// The save as its file keeps it: the scoreboard's line only once a run
-    /// has made it.
+    /// has made it, and the FPS count's only while it is on.
     pub(crate) fn text(&self) -> String {
         let mut text = format!("best {}\npaint {}\n", self.best, self.paint);
         let top: Vec<String> = self.top.scores().map(|score| score.to_string()).collect();
         if !top.is_empty() {
             text += &format!("top {}\n", top.join(" "));
+        }
+        if self.fps {
+            text += "fps 1\n";
         }
         text
     }
@@ -198,6 +205,7 @@ mod tests {
             best: 64_210,
             paint: 3,
             top: Scoreboard::default(),
+            fps: false,
         };
         assert_eq!(Save::parse(&save.text()), save);
         assert_eq!(save.text(), "best 64210\npaint 3\n", "no scoreboard yet");
@@ -207,6 +215,10 @@ mod tests {
         };
         assert_eq!(Save::parse(&save.text()), save);
         assert_eq!(save.text(), "best 64210\npaint 3\ntop 64210 12500 980\n");
+        let save = Save { fps: true, ..save };
+        assert_eq!(Save::parse(&save.text()), save);
+        assert!(save.text().ends_with("\nfps 1\n"), "the FPS count on");
+        assert!(!Save::parse("fps 0\n").fps);
         assert_eq!(Save::parse(""), Save::default());
         assert_eq!(
             Save::parse("best lots\npaint 2\nspeed 9\n\nbest 120\ntop 90 x 120\ntop"),
@@ -214,6 +226,7 @@ mod tests {
                 best: 120,
                 paint: 2,
                 top: Scoreboard::of([90]),
+                fps: false,
             },
             "a scoreboard read as far as it can be",
         );
@@ -259,6 +272,7 @@ mod tests {
             best: 20_000,
             paint: 1,
             top: Scoreboard::of([20_000, 4_100]),
+            fps: true,
         };
         save.store(&path).expect("kept");
         assert_eq!(Save::load(&path), save);
